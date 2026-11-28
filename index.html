@@ -12,11 +12,11 @@
   <script src="supabase.js"></script>
   <script src="js/realtime.js"></script>
   <script src="js/messages.js"></script>
-  <script src="js/i18n.js?v=20261128b"></script>
+  <script src="js/i18n.js?v=20261128c"></script>
   <script src="js/app-lock.js?v=20261126f"></script>
   <script src="js/notifications.js?v=20261126f"></script>
   <script src="js/visual-customizer.js?v=20261126b"></script>
-  <script src="js/storage-manager.js?v=20261126a"></script>
+  <script src="js/storage-manager.js?v=20261128a"></script>
   <script>
     try {
       const lockSettings = JSON.parse(localStorage.getItem('carnet_app_lock') || 'null');
@@ -43,7 +43,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261128b">
+  <link rel="stylesheet" href="css/style.css?v=20261128c">
 </head>
 <body>
   <div id="app">
@@ -783,14 +783,21 @@
             <section class="media-page is-active" id="mediaPhotosPage" role="tabpanel" aria-labelledby="mediaPhotosTab">
               <div class="section-stack">
                 <div class="feature-card">
-                  <div class="section-header">
+                  <div class="section-header" id="galleryNormalHeader">
                     <div>
                       <h2 data-i18n="media.gallery">Notre galerie</h2>
                       <p class="media-section-intro" data-i18n="media.galleryIntro">Les instants précieux de notre histoire, réunis au même endroit.</p>
                     </div>
                     <div class="section-actions">
+                      <button class="btn-secondary btn-sm media-select-mode-button" id="gallerySelectModeBtn" type="button" data-i18n="selection.select">Sélectionner</button>
                       <button class="btn-primary" id="addPhotoBtn" data-i18n="media.addPhoto">+ Photo</button>
                     </div>
+                  </div>
+                  <div class="media-selection-toolbar" id="gallerySelectionToolbar" role="toolbar" aria-label="Sélection de photos" data-i18n-attr="aria-label" data-i18n-aria-label="selection.photosToolbar" hidden>
+                    <button class="media-selection-close" id="gallerySelectionExit" type="button" aria-label="Quitter la sélection" data-i18n-attr="aria-label" data-i18n-aria-label="selection.exit">×</button>
+                    <strong id="gallerySelectionCount" aria-live="polite">0 sélectionnée</strong>
+                    <button type="button" id="gallerySelectAll" data-i18n="selection.selectAll">Tout sélectionner</button>
+                    <button type="button" id="galleryDeselectAll" data-i18n="selection.deselectAll">Tout désélectionner</button>
                   </div>
                   <input type="file" id="galleryInput" accept="image/*" multiple hidden>
                   <div class="gallery-import-progress" id="galleryImportProgress" role="status" aria-live="polite" hidden>
@@ -829,12 +836,21 @@
               <div class="section-stack">
                 <div class="feature-card">
                   <section id="playlist" class="content-panel">
-                    <div class="section-header">
+                    <div class="section-header" id="musicNormalHeader">
                       <div>
                         <h2 data-i18n="media.music">Notre univers musical</h2>
                         <p class="media-section-intro" data-i18n="media.musicIntro">Les mélodies qui accompagnent votre histoire.</p>
                       </div>
-                      <button class="btn-primary" id="addTrackBtn" data-i18n="media.addTrack">+ Ajouter</button>
+                      <div class="section-actions">
+                        <button class="btn-secondary btn-sm media-select-mode-button" id="musicSelectModeBtn" type="button" data-i18n="selection.select">Sélectionner</button>
+                        <button class="btn-primary" id="addTrackBtn" data-i18n="media.addTrack">+ Ajouter</button>
+                      </div>
+                    </div>
+                    <div class="media-selection-toolbar" id="musicSelectionToolbar" role="toolbar" aria-label="Sélection de morceaux" data-i18n-attr="aria-label" data-i18n-aria-label="selection.musicToolbar" hidden>
+                      <button class="media-selection-close" id="musicSelectionExit" type="button" aria-label="Quitter la sélection" data-i18n-attr="aria-label" data-i18n-aria-label="selection.exit">×</button>
+                      <strong id="musicSelectionCount" aria-live="polite">0 sélectionné</strong>
+                      <button type="button" id="musicSelectAll" data-i18n="selection.selectAll">Tout sélectionner</button>
+                      <button type="button" id="musicDeselectAll" data-i18n="selection.deselectAll">Tout désélectionner</button>
                     </div>
                     <input type="file" id="audioInput" accept=".mp3,.wav,.ogg,.m4a,audio/mpeg,audio/wav,audio/ogg,audio/mp4" multiple hidden>
                     <div class="playlist-player" id="playlistPlayer">
@@ -888,6 +904,26 @@
           </div>
         </div>
       </section>
+
+      <div class="media-bulk-action-bar" id="galleryBulkActionBar" role="toolbar" aria-label="Actions sur les photos" data-i18n-attr="aria-label" data-i18n-aria-label="selection.photosToolbar" hidden>
+        <button type="button" data-bulk-share="photos"><span aria-hidden="true">↗</span><span data-i18n="selection.share">Partager</span></button>
+        <button type="button" data-bulk-delete="photos"><span aria-hidden="true">⌫</span><span data-i18n="selection.delete">Supprimer</span></button>
+      </div>
+      <div class="media-bulk-action-bar" id="musicBulkActionBar" role="toolbar" aria-label="Actions sur les morceaux" data-i18n-attr="aria-label" data-i18n-aria-label="selection.musicToolbar" hidden>
+        <button type="button" data-bulk-share="music"><span aria-hidden="true">↗</span><span data-i18n="selection.share">Partager</span></button>
+        <button type="button" data-bulk-delete="music"><span aria-hidden="true">⌫</span><span data-i18n="selection.delete">Supprimer</span></button>
+      </div>
+      <dialog class="media-bulk-confirmation" id="mediaBulkDeleteDialog" aria-labelledby="mediaBulkDeleteTitle">
+        <div class="media-bulk-confirmation-card">
+          <span class="media-bulk-confirmation-icon" aria-hidden="true">⌫</span>
+          <h2 id="mediaBulkDeleteTitle" data-i18n="selection.confirmTitle">Confirmer la suppression</h2>
+          <p id="mediaBulkDeleteMessage"></p>
+          <div class="media-bulk-confirmation-actions">
+            <button type="button" id="mediaBulkDeleteCancel" class="btn-secondary" data-i18n="selection.cancel">Annuler</button>
+            <button type="button" id="mediaBulkDeleteConfirm" class="btn-danger" data-i18n="selection.delete">Supprimer</button>
+          </div>
+        </div>
+      </dialog>
 
       <section id="jeux" class="section">
         <div class="section-stack">
@@ -1681,6 +1717,6 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261128e"></script>
+  <script src="js/script.js?v=20261128g"></script>
 </body>
 </html>

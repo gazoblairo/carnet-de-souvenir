@@ -918,6 +918,10 @@ let profilePhotoEditorState = { zoom: 1, rotation: 0, offsetX: 0, offsetY: 0, sh
 let profilePhotoDragState = null;
 const PROFILE_PHOTO_PREVIEW_SIZE = 720;
 let playlistTracks = [];
+const mediaSelectionIds = { photos: new Set(), music: new Set() };
+const mediaSelectionMode = { photos: false, music: false };
+let pendingBulkDeleteKind = null;
+const mediaSelectionSuppressClickUntil = { photos: 0, music: 0 };
 let currentTrackIndex = -1;
 let currentAudio = null;
 let currentAudioObjectUrl = null;
@@ -934,6 +938,271 @@ let customVinylCenterArtworkBlob = null;
 let customVinylCenterArtworkObjectUrl = null;
 let customVinylCenterArtworkObjectUrlBlob = null;
 let vinylCenterArtworkPreviewObjectUrl = null;
+
+function mediaSelectionText(key, values = {}) {
+  return window.I18n?.t(`selection.${key}`, values) || key;
+}
+
+function getMediaSelectionItems(kind) {
+  return kind === 'photos' ? getGallery() : playlistTracks;
+}
+
+function updateMediaSelectionUI(kind) {
+  const photos = kind === 'photos';
+  const mode = mediaSelectionMode[kind];
+  const selected = mediaSelectionIds[kind];
+  const items = getMediaSelectionItems(kind);
+  const validIds = new Set(items.map(item => String(item.id)));
+  [...selected].forEach(id => { if (!validIds.has(id)) selected.delete(id); });
+
+  const toolbar = document.getElementById(photos ? 'gallerySelectionToolbar' : 'musicSelectionToolbar');
+  const normalHeader = document.getElementById(photos ? 'galleryNormalHeader' : 'musicNormalHeader');
+  const actionBar = document.getElementById(photos ? 'galleryBulkActionBar' : 'musicBulkActionBar');
+  const count = document.getElementById(photos ? 'gallerySelectionCount' : 'musicSelectionCount');
+  const lists = document.querySelectorAll(photos ? '#galleryGrid, #favoriteGalleryGrid' : '#playlistList');
+  const activePage = document.getElementById('mediaPagesTrack')?.dataset.activePage || 'photos';
+  const mediaSectionActive = document.getElementById('multimedia')?.classList.contains('active') !== false;
+
+  if (toolbar) toolbar.hidden = !mode;
+  if (normalHeader) normalHeader.hidden = mode;
+  if (actionBar) actionBar.hidden = !mode || selected.size === 0 || activePage !== (photos ? 'photos' : 'music') || !mediaSectionActive;
+  lists.forEach(list => list.classList.toggle('is-selecting', mode));
+  if (count) count.textContent = mediaSelectionText(photos ? 'photoCount' : 'musicCount', {
+    count: window.I18n?.formatNumber(selected.size) ?? selected.size
+  });
+
+  lists.forEach(list => list.querySelectorAll(photos ? '.gallery-item' : '.playlist-item').forEach(item => {
+    const isSelected = selected.has(String(item.dataset.id));
+    item.classList.toggle('is-selected', isSelected);
+    const checkbox = item.querySelector('.media-selection-check');
+    if (photos) item.setAttribute('aria-pressed', String(isSelected));
+    else {
+      item.removeAttribute('aria-pressed');
+      item.tabIndex = -1;
+    }
+    if (checkbox) {
+      checkbox.textContent = isSelected ? '✓' : '';
+      if (!photos) {
+        const name = item.querySelector('.playlist-title')?.textContent || '';
+        checkbox.setAttribute('role', 'checkbox');
+        checkbox.setAttribute('aria-checked', String(isSelected));
+        checkbox.setAttribute('aria-label', `${mediaSelectionText(isSelected ? 'deselectItem' : 'selectItem')} ${name}`);
+        checkbox.setAttribute('aria-hidden', String(!mode));
+        checkbox.tabIndex = mode ? 0 : -1;
+      }
+    }
+  }));
+}
+
+function updateAllMediaSelectionUI() {
+  updateMediaSelectionUI('photos');
+  updateMediaSelectionUI('music');
+}
+
+function setMediaSelectionMode(kind, enabled, initialId = null) {
+  mediaSelectionMode[kind] = enabled;
+  if (!enabled) mediaSelectionIds[kind].clear();
+  else if (initialId !== null) mediaSelectionIds[kind].add(String(initialId));
+  updateMediaSelectionUI(kind);
+  if (enabled && initialId === null) {
+    document.getElementById(kind === 'photos' ? 'gallerySelectionExit' : 'musicSelectionExit')?.focus({ preventScroll: true });
+  }
+}
+
+function toggleMediaSelection(kind, id) {
+  if (!mediaSelectionMode[kind]) return;
+  const selected = mediaSelectionIds[kind];
+  const normalizedId = String(id);
+  if (selected.has(normalizedId)) selected.delete(normalizedId);
+  else selected.add(normalizedId);
+  updateMediaSelectionUI(kind);
+}
+
+function activateMediaSelection(kind, id) {
+  if (!mediaSelectionMode[kind]) setMediaSelectionMode(kind, true, id);
+  else toggleMediaSelection(kind, id);
+}
+
+function selectAllMedia(kind) {
+  mediaSelectionMode[kind] = true;
+  mediaSelectionIds[kind] = new Set(getMediaSelectionItems(kind).map(item => String(item.id)));
+  updateMediaSelectionUI(kind);
+}
+
+function deselectAllMedia(kind) {
+  mediaSelectionMode[kind] = true;
+  mediaSelectionIds[kind].clear();
+  updateMediaSelectionUI(kind);
+}
+
+function exitMediaSelection(kind) {
+  setMediaSelectionMode(kind, false);
+}
+
+function requestBulkDelete(kind) {
+  const count = mediaSelectionIds[kind].size;
+  if (!count || pendingBulkDeleteKind) return;
+  pendingBulkDeleteKind = kind;
+  const messageKey = kind === 'photos' ? 'confirmPhotos' : 'confirmMusic';
+  document.getElementById('mediaBulkDeleteMessage').textContent = mediaSelectionText(messageKey, {
+    count: window.I18n?.formatNumber(count) ?? count
+  });
+  document.getElementById('mediaBulkDeleteDialog').showModal();
+}
+
+async function shareSelectedMedia(kind) {
+  const selected = mediaSelectionIds[kind];
+  if (!selected.size) return;
+  const items = getMediaSelectionItems(kind).filter(item => selected.has(String(item.id)));
+  let files;
+  try {
+    files = items.map(item => {
+      const blob = kind === 'photos'
+        ? (item.blob instanceof Blob ? item.blob : dataUrlToBlob(item.src))
+        : item.file;
+      if (!(blob instanceof Blob)) return null;
+      const name = item.name || `${kind === 'photos' ? 'souvenir' : 'morceau'}-${item.id}.bin`;
+      return new File([blob], name, { type: blob.type || (kind === 'photos' ? 'image/jpeg' : 'application/octet-stream') });
+    }).filter(Boolean);
+  } catch (error) {
+    console.error('Impossible de lire les fichiers sélectionnés pour le partage :', error);
+    showToast(mediaSelectionText('shareFailed'));
+    return;
+  }
+  if (!files.length) {
+    showToast(mediaSelectionText('shareFailed'));
+    return;
+  }
+
+  try {
+    if (navigator.share && navigator.canShare?.({ files })) {
+      await navigator.share({ files, title: mediaSelectionText(kind === 'photos' ? 'photosTitle' : 'musicTitle') });
+      return;
+    }
+    files.forEach(file => {
+      const url = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file.name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    });
+    showToast(mediaSelectionText('shareFallback', { count: files.length }));
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    console.error('Erreur lors du partage multiple :', error);
+    showToast(mediaSelectionText('shareFailed'));
+  }
+}
+
+async function deleteGalleryRecord(id) {
+  const db = await openGalleryDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('photos', 'readwrite');
+    tx.objectStore('photos').delete(id);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Suppression de la photo interrompue.'));
+  });
+}
+
+async function deleteSelectedPhotos() {
+  const selectedIds = [...mediaSelectionIds.photos];
+  const selectedPhotos = getGallery().filter(photo => selectedIds.includes(String(photo.id)));
+  const deleted = [];
+  const failed = [];
+  for (let index = 0; index < selectedPhotos.length; index += 1) {
+    const photo = selectedPhotos[index];
+    try {
+      await deleteGalleryRecord(photo.id);
+      deleted.push(photo);
+    } catch (error) {
+      console.error(`Impossible de supprimer ${photo.name || photo.id} :`, error);
+      failed.push(photo.name || String(photo.id));
+    }
+    if (index % 8 === 7) await new Promise(resolve => setTimeout(resolve, 0));
+  }
+
+  const deletedIds = new Set(deleted.map(photo => String(photo.id)));
+  galleryPhotosCache = getGallery().filter(photo => !deletedIds.has(String(photo.id)));
+  deleted.forEach(photo => { if (photo.src?.startsWith('blob:')) URL.revokeObjectURL(photo.src); });
+  document.getElementById('statPhotos').textContent = galleryPhotosCache.length;
+  if (currentLightboxId && deletedIds.has(String(currentLightboxId))) {
+    const next = galleryPhotosCache[0];
+    if (next) { currentLightboxId = next.id; renderLightboxPhoto(); }
+    else closeLightbox();
+  }
+  renderGallery();
+  exitMediaSelection('photos');
+  showToast(mediaSelectionText('deleteResult', {
+    deleted: window.I18n?.formatNumber(deleted.length) ?? deleted.length,
+    failed: window.I18n?.formatNumber(failed.length) ?? failed.length
+  })
+    + (failed.length ? ` ${mediaSelectionText('failedFiles')} ${failed.join(', ')}` : ''));
+}
+
+async function deleteSelectedMusic() {
+  const selectedIds = [...mediaSelectionIds.music];
+  const originalTracks = playlistTracks.slice();
+  const currentId = originalTracks[currentTrackIndex]?.id;
+  const deleted = [];
+  const failed = [];
+  let favoriteCleanupFailed = false;
+  for (let index = 0; index < selectedIds.length; index += 1) {
+    const id = selectedIds[index];
+    const track = originalTracks.find(item => String(item.id) === id);
+    if (!track) continue;
+    try {
+      await deleteAudioRecord(track.id);
+      deleted.push(track);
+    } catch (error) {
+      console.error(`Impossible de supprimer ${track.name} :`, error);
+      failed.push(track.name || String(track.id));
+    }
+    if (index % 8 === 7) await new Promise(resolve => setTimeout(resolve, 0));
+  }
+
+  const deletedIds = new Set(deleted.map(track => String(track.id)));
+  if (deletedIds.size) {
+    const preferences = getMediaPreferences();
+    const favoriteTrackIds = preferences.favoriteTrackIds.filter(id => !deletedIds.has(String(id)));
+    if (favoriteTrackIds.length !== preferences.favoriteTrackIds.length) {
+      try { save(getMediaPreferencesStorageKey(), { ...preferences, favoriteTrackIds }); }
+      catch (error) {
+        favoriteCleanupFailed = true;
+        console.error('Impossible de nettoyer les favoris des morceaux supprimés :', error);
+      }
+    }
+  }
+
+  playlistTracks = sortPlaylistTracks(await getStoredAudios());
+  const currentWasDeleted = currentId !== undefined && deletedIds.has(String(currentId));
+  if (currentWasDeleted) {
+    currentAudio?.pause();
+    if (currentAudio) { currentAudio.currentTime = 0; currentAudio.src = ''; currentAudio.load(); }
+    if (currentAudioObjectUrl) URL.revokeObjectURL(currentAudioObjectUrl);
+    currentAudioObjectUrl = null;
+    const oldIndex = originalTracks.findIndex(track => String(track.id) === String(currentId));
+    const nextTrack = originalTracks.slice(oldIndex + 1).find(track => !deletedIds.has(String(track.id)))
+      || originalTracks.slice(0, oldIndex).reverse().find(track => !deletedIds.has(String(track.id)));
+    currentTrackIndex = nextTrack ? playlistTracks.findIndex(track => String(track.id) === String(nextTrack.id)) : -1;
+    if (currentTrackIndex >= 0) await playTrack(currentTrackIndex);
+    else updatePlayerUI();
+  } else if (currentId !== undefined) {
+    currentTrackIndex = playlistTracks.findIndex(track => String(track.id) === String(currentId));
+  } else if (currentTrackIndex >= playlistTracks.length) {
+    currentTrackIndex = playlistTracks.length - 1;
+  }
+
+  await renderPlaylist();
+  exitMediaSelection('music');
+  showToast(mediaSelectionText('deleteResult', {
+    deleted: window.I18n?.formatNumber(deleted.length) ?? deleted.length,
+    failed: window.I18n?.formatNumber(failed.length) ?? failed.length
+  })
+    + (failed.length ? ` ${mediaSelectionText('failedFiles')} ${failed.join(', ')}` : ''));
+  if (favoriteCleanupFailed) showToast(mediaSelectionText('favoritesCleanupFailed'));
+}
 let immersiveArtworkRequestId = 0;
 let vinylRotationAnimation = null;
 let vinylDecelerationFrame = null;
@@ -3392,11 +3661,16 @@ function initBackup() {
   const importInput = document.getElementById('importInput');
 
   if (exportBtn) {
-    exportBtn.addEventListener('click', () => {
+    exportBtn.addEventListener('click', async () => {
+      const gallery = await Promise.all(getGallery().map(async photo => ({
+        ...photo,
+        src: photo.blob instanceof Blob ? await blobToGalleryDataUrl(photo.blob) : photo.src
+      })));
+      gallery.forEach(photo => { delete photo.blob; delete photo.size; delete photo.type; });
       const payload = {
         settings: getSettings(),
         memories: getMemories(),
-        gallery: getGallery(),
+        gallery,
         messages: getMessages(),
         messageSettings: getMessageSettings(),
         dates: getDates(),
@@ -3426,9 +3700,20 @@ function initBackup() {
       try {
         const text = await file.text();
         const payload = JSON.parse(text);
+        await galleryReadyPromise;
         if (payload.settings) save(STORAGE_KEYS.settings, payload.settings);
         if (payload.memories) save(STORAGE_KEYS.memories, payload.memories);
-        if (payload.gallery) save(STORAGE_KEYS.gallery, payload.gallery);
+        if (Array.isArray(payload.gallery)) {
+          const existingIds = new Set(getGallery().map(photo => photo.id));
+          for (const photo of payload.gallery) {
+            if (!photo?.src || existingIds.has(photo.id)) continue;
+            const blob = dataUrlToBlob(photo.src);
+            const record = { ...photo, blob, size: blob.size, type: blob.type };
+            await persistGalleryPhoto(record, blob);
+            getGallery().push(galleryRecordToPhoto(record));
+            existingIds.add(photo.id);
+          }
+        }
         if (payload.messages) save(STORAGE_KEYS.messages, payload.messages);
         if (payload.messageSettings) saveMessageSettings(payload.messageSettings);
         if (payload.dates) save(STORAGE_KEYS.dates, payload.dates);
@@ -3981,6 +4266,7 @@ function setAppActiveSection(target) {
   const navLinks = document.getElementById('navLinks');
   navLinks?.classList.remove('open');
   document.getElementById('navToggle')?.setAttribute('aria-expanded', 'false');
+  updateAllMediaSelectionUI();
 }
 
 function initMediaPageNavigation() {
@@ -4030,6 +4316,7 @@ function initMediaPageNavigation() {
       page.inert = !selected;
     });
     updateViewportHeight();
+    updateAllMediaSelectionUI();
   };
 
   tabs.forEach(tab => tab.addEventListener('click', () => selectPage(tab.dataset.mediaPage)));
@@ -4044,7 +4331,7 @@ function initMediaPageNavigation() {
 
   viewport.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0 ||
-      event.target.closest('button, input, select, textarea, a, [contenteditable="true"], audio, video, [role="button"], [role="slider"]')) return;
+      event.target.closest('button, input, select, textarea, a, [contenteditable="true"], audio, video, [role="button"], [role="slider"], [data-media-selectable]')) return;
     pointerStart = {
       id: event.pointerId,
       x: event.clientX,
@@ -4536,16 +4823,112 @@ function initMemories() {
 
 /* ===== Gallery ===== */
 
-const GALLERY_IMPORT_SAVE_BATCH_SIZE = 5;
+const GALLERY_IMPORT_SAVE_BATCH_SIZE = 1;
 let galleryImportInProgress = false;
+let galleryPhotosCache = null;
+let galleryDatabasePromise = null;
+let galleryReadyPromise = Promise.resolve();
 
-function getGallery() {
-  return load(STORAGE_KEYS.gallery, []);
+function openGalleryDatabase() {
+  if (galleryDatabasePromise) return galleryDatabasePromise;
+  galleryDatabasePromise = new Promise((resolve, reject) => {
+    if (!window.indexedDB) return reject(new Error('IndexedDB non pris en charge par ce navigateur.'));
+    const request = indexedDB.open('carnet-gallery-db', 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains('photos')) request.result.createObjectStore('photos', { keyPath: 'id' });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Impossible d’ouvrir IndexedDB.'));
+    request.onblocked = () => reject(new Error('La base de données de la Galerie est bloquée par un autre onglet.'));
+  }).catch(error => { galleryDatabasePromise = null; throw error; });
+  return galleryDatabasePromise;
 }
 
-function saveGallery(photos) {
-  save(STORAGE_KEYS.gallery, photos);
+function dataUrlToBlob(dataUrl) {
+  const match = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/.exec(dataUrl || '');
+  if (!match) throw new Error('Format d’image enregistré non reconnu.');
+  const mime = match[1] || 'application/octet-stream';
+  const bytes = match[2] ? Uint8Array.from(atob(match[3]), char => char.charCodeAt(0)) : new TextEncoder().encode(decodeURIComponent(match[3]));
+  return new Blob([bytes], { type: mime });
+}
+
+function galleryRecordToPhoto(record) {
+  return { id: record.id, name: record.name, added: record.added, favorite: record.favorite === true,
+    size: record.blob?.size || record.size || 0, type: record.blob?.type || record.type || '',
+    blob: record.blob instanceof Blob ? record.blob : null,
+    src: record.blob instanceof Blob ? URL.createObjectURL(record.blob) : record.src };
+}
+
+async function loadGalleryFromStorage() {
+  const db = await openGalleryDatabase();
+  const records = await new Promise((resolve, reject) => {
+    const tx = db.transaction('photos', 'readonly');
+    const request = tx.objectStore('photos').getAll();
+    request.onsuccess = () => resolve(request.result || []);
+    request.onerror = () => reject(request.error);
+  });
+  if (records.length) return records.sort((a, b) => (a.added || 0) - (b.added || 0)).map(galleryRecordToPhoto);
+
+  // Migrate legacy Base64 data without deleting it until every record is safely stored.
+  const legacy = load(STORAGE_KEYS.gallery, []);
+  if (!Array.isArray(legacy) || !legacy.length) return [];
+  const migrated = [];
+  for (const photo of legacy) {
+    const blob = dataUrlToBlob(photo.src);
+    migrated.push({ id: photo.id || generateId(), name: photo.name || '', added: photo.added || Date.now(), favorite: photo.favorite === true, size: blob.size, type: blob.type, blob });
+  }
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction('photos', 'readwrite');
+    const store = tx.objectStore('photos');
+    migrated.forEach(record => store.put(record));
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Migration interrompue.'));
+  });
+  localStorage.removeItem(STORAGE_KEYS.gallery);
+  return migrated.map(galleryRecordToPhoto);
+}
+
+async function persistGalleryPhoto(photo, blob) {
+  const db = await openGalleryDatabase();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction('photos', 'readwrite');
+    tx.objectStore('photos').put({ id: photo.id, name: photo.name, added: photo.added, favorite: photo.favorite === true, size: blob.size, type: blob.type, blob });
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Enregistrement interrompu.'));
+  });
+}
+
+function getGallery() {
+  return galleryPhotosCache || [];
+}
+
+async function saveGallery(photos) {
+  const db = await openGalleryDatabase();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction('photos', 'readwrite');
+    const store = tx.objectStore('photos');
+    store.clear();
+    for (const photo of photos) {
+      const blob = photo.blob instanceof Blob ? photo.blob : dataUrlToBlob(photo.src);
+      store.put({ id: photo.id, name: photo.name, added: photo.added, favorite: photo.favorite === true, size: blob.size, type: blob.type, blob });
+    }
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Enregistrement interrompu.'));
+  });
+  galleryPhotosCache = photos;
   document.getElementById('statPhotos').textContent = photos.length;
+}
+
+function blobToGalleryDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Export de photo impossible.'));
+    reader.onerror = () => reject(reader.error || new Error('Export de photo impossible.'));
+    reader.readAsDataURL(blob);
+  });
 }
 
 function renderGallery() {
@@ -4558,12 +4941,14 @@ function renderGallery() {
 
   if (photos.length === 0) {
     empty.hidden = false;
+    updateMediaSelectionUI('photos');
     return;
   }
 
   empty.hidden = true;
 
   photos.forEach(photo => grid.appendChild(createGalleryItem(photo)));
+  updateMediaSelectionUI('photos');
 }
 
 function createGalleryItem(photo) {
@@ -4573,6 +4958,13 @@ function createGalleryItem(photo) {
   item.tabIndex = 0;
   item.setAttribute('role', 'button');
   item.setAttribute('aria-label', galleryText('openImage'));
+  item.setAttribute('aria-pressed', String(mediaSelectionIds.photos.has(String(photo.id))));
+
+  const selectionCheck = document.createElement('span');
+  selectionCheck.className = 'media-selection-check';
+  selectionCheck.setAttribute('aria-hidden', 'true');
+  selectionCheck.textContent = mediaSelectionIds.photos.has(String(photo.id)) ? '✓' : '';
+  item.appendChild(selectionCheck);
 
   const image = document.createElement('img');
   image.src = photo.src;
@@ -4581,7 +4973,11 @@ function createGalleryItem(photo) {
   item.appendChild(image);
 
   const openPhoto = () => {
-    if (Date.now() < suppressGalleryClickUntil) return;
+    if (Date.now() < suppressGalleryClickUntil || Date.now() < mediaSelectionSuppressClickUntil.photos) return;
+    if (mediaSelectionMode.photos) {
+      toggleMediaSelection('photos', photo.id);
+      return;
+    }
     openLightbox(photo.id);
   };
   item.addEventListener('click', openPhoto);
@@ -4592,17 +4988,19 @@ function createGalleryItem(photo) {
   });
   item.addEventListener('contextmenu', event => {
     event.preventDefault();
+    if (mediaSelectionMode.photos) return;
     openGalleryActionMenu(photo.id, { x: event.clientX, y: event.clientY });
   });
   item.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || !['touch', 'pen'].includes(event.pointerType)) return;
+    if (event.button !== 0 || event.target.closest('button')) return;
     const startX = event.clientX;
     const startY = event.clientY;
     galleryLongPressStart = { x: startX, y: startY };
     clearTimeout(galleryLongPressTimer);
     galleryLongPressTimer = setTimeout(() => {
       suppressGalleryClickUntil = Date.now() + 700;
-      openGalleryActionMenu(photo.id, { x: startX, y: startY });
+      mediaSelectionSuppressClickUntil.photos = Date.now() + 700;
+      activateMediaSelection('photos', photo.id);
     }, 560);
   });
   item.addEventListener('pointermove', event => {
@@ -4635,13 +5033,19 @@ function renderFavoriteGallery(photos = getGallery()) {
   favorites.forEach(photo => grid.appendChild(createGalleryItem(photo)));
 }
 
-function togglePhotoFavorite(id) {
+async function togglePhotoFavorite(id) {
   const photos = getGallery();
   const photo = photos.find(item => item.id === id);
   if (!photo) return;
 
   photo.favorite = photo.favorite !== true;
-  saveGallery(photos);
+  try {
+    await saveGallery(photos);
+  } catch (error) {
+    photo.favorite = !photo.favorite;
+    console.error('Impossible d’enregistrer le favori de la photo :', error);
+    showToast(window.I18n?.t('gallery.importStorageError', { count: 0 }) || 'Impossible d’enregistrer la Galerie.');
+  }
   renderGallery();
   if (currentLightboxId === id) renderLightboxPhoto();
 }
@@ -4722,10 +5126,16 @@ function closeLightbox() {
   document.getElementById('galleryViewerMenuTrigger').setAttribute('aria-expanded', 'false');
 }
 
-function deletePhoto(id) {
+async function deletePhoto(id) {
   const originalIndex = getGallery().findIndex(photo => photo.id === id);
   const photos = getGallery().filter(p => p.id !== id);
-  saveGallery(photos);
+  try {
+    await saveGallery(photos);
+  } catch (error) {
+    console.error('Impossible de supprimer la photo de la Galerie :', error);
+    showToast(window.I18n?.t('gallery.importStorageError', { count: getGallery().length }) || 'Impossible d’enregistrer la Galerie.');
+    return false;
+  }
   renderGallery();
   if (currentLightboxId === id) {
     if (photos.length) {
@@ -4737,6 +5147,7 @@ function deletePhoto(id) {
     }
   }
   showToast(`✅ ${galleryText('deleted')}`);
+  return true;
 }
 
 function openGalleryActionMenu(photoId, position, inViewer = false) {
@@ -4848,19 +5259,10 @@ function showGalleryInfo(photoId) {
 }
 
 function readGalleryFile(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== 'string') {
-        reject(new Error(`Le fichier ${file.name} n’a pas pu être lu comme une image.`));
-        return;
-      }
-      resolve(reader.result);
-    };
-    reader.onerror = () => reject(reader.error || new Error(`Impossible de lire le fichier ${file.name}.`));
-    reader.onabort = () => reject(new Error(`La lecture du fichier ${file.name} a été interrompue.`));
-    reader.readAsDataURL(file);
-  });
+  if (!(file instanceof Blob) || (file.type && !file.type.startsWith('image/'))) {
+    return Promise.reject(new Error(`Le fichier ${file.name} n’est pas une image lisible.`));
+  }
+  return Promise.resolve(file);
 }
 
 function updateGalleryImportProgress(current, total) {
@@ -4881,52 +5283,38 @@ async function importGalleryFiles(files, input, addPhotoButton) {
   galleryImportInProgress = true;
   input.value = '';
   if (addPhotoButton) addPhotoButton.disabled = true;
+  await galleryReadyPromise;
   updateGalleryImportProgress(0, files.length);
 
-  const originalPhotos = getGallery();
-  const photos = originalPhotos.slice();
+  const photos = getGallery().slice();
   let savedPhotoCount = 0;
-  let pendingBatchCount = 0;
   let failedCount = 0;
-  let storageError = null;
+  const failedFiles = [];
 
   try {
     for (let index = 0; index < files.length; index += 1) {
       const file = files[index];
       try {
-        const src = await readGalleryFile(file);
-        photos.push({ id: generateId(), src, name: file.name, added: Date.now() });
-        pendingBatchCount += 1;
+        const blob = await readGalleryFile(file);
+        const photo = { id: generateId(), blob, size: blob.size, type: blob.type, src: URL.createObjectURL(blob), name: file.name, added: Date.now() };
+        await persistGalleryPhoto(photo, blob);
+        photos.push(photo);
+        galleryPhotosCache = photos;
+        savedPhotoCount += 1;
+        document.getElementById('statPhotos').textContent = photos.length;
       } catch (error) {
         failedCount += 1;
+        failedFiles.push(file.name || `image ${index + 1}`);
         console.error(`Erreur lors de la lecture de l’image ${file.name} :`, error);
       }
 
       updateGalleryImportProgress(index + 1, files.length);
       await new Promise(resolve => setTimeout(resolve, 0));
-
-      if (pendingBatchCount >= GALLERY_IMPORT_SAVE_BATCH_SIZE || index === files.length - 1) {
-        if (!pendingBatchCount) continue;
-        try {
-          saveGallery(photos);
-          savedPhotoCount = photos.length - originalPhotos.length;
-          pendingBatchCount = 0;
-        } catch (error) {
-          console.error('Erreur lors de l’enregistrement des images de la galerie :', error);
-          photos.length = originalPhotos.length + savedPhotoCount;
-          storageError = error;
-          break;
-        }
-      }
     }
 
     renderGallery();
-    if (storageError) {
-      showToast(window.I18n?.t('gallery.importStorageError', { count: savedPhotoCount })
-        || `Import arrêté : stockage indisponible. ${savedPhotoCount} image(s) enregistrée(s).`);
-    } else if (failedCount) {
-      showToast(window.I18n?.t('gallery.importSummary', { count: savedPhotoCount, failed: failedCount })
-        || `${savedPhotoCount} image(s) ajoutée(s), ${failedCount} impossible(s) à lire.`);
+    if (failedCount) {
+      showToast(`${window.I18n?.t('gallery.importSummary', { count: savedPhotoCount, failed: failedCount }) || `${savedPhotoCount} image(s) enregistrée(s), ${failedCount} échec(s).`} ${failedFiles.join(', ')}`);
     } else if (savedPhotoCount) {
       showToast(window.I18n?.t('gallery.photosAdded', { count: savedPhotoCount })
         || `${savedPhotoCount} photo${savedPhotoCount > 1 ? 's' : ''} ajoutée${savedPhotoCount > 1 ? 's' : ''} 🖼️`);
@@ -4943,13 +5331,8 @@ async function shareGalleryPhoto(photoId) {
   const photo = getGallery().find(item => item.id === photoId);
   if (!photo) return;
   try {
-    const dataUrl = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/.exec(photo.src || '');
-    if (!dataUrl) throw new Error('Le format de cette image ne peut pas être partagé.');
-    const mimeType = dataUrl[1] || 'image/png';
-    const imageBytes = dataUrl[2]
-      ? Uint8Array.from(atob(dataUrl[3]), character => character.charCodeAt(0))
-      : new TextEncoder().encode(decodeURIComponent(dataUrl[3]));
-    const blob = new Blob([imageBytes], { type: mimeType });
+    const blob = photo.blob instanceof Blob ? photo.blob : dataUrlToBlob(photo.src);
+    const mimeType = blob.type || 'image/png';
     const extension = ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/avif': 'avif' })[mimeType] || 'img';
     const file = new File([blob], `${photo.name || `souvenir-${photo.id}`}.${extension}`, { type: blob.type || 'image/png' });
     if (navigator.share && navigator.canShare?.({ files: [file] })) {
@@ -5002,10 +5385,25 @@ function initGallery() {
   const input = document.getElementById('galleryInput');
   const addPhotoButton = document.getElementById('addPhotoBtn');
 
+  galleryReadyPromise = loadGalleryFromStorage().then(photos => {
+    galleryPhotosCache = photos;
+    renderGallery();
+    updateStats();
+  }).catch(error => {
+    console.error('Impossible de charger la Galerie depuis IndexedDB :', error);
+    galleryPhotosCache = [];
+    showToast(window.I18n?.t('gallery.importStorageError', { count: 0 }) || 'Impossible d’ouvrir le stockage de la Galerie.');
+  });
+
   input.addEventListener('change', () => {
     const files = Array.from(input.files || []);
     if (files.length) void importGalleryFiles(files, input, addPhotoButton);
   });
+
+  document.getElementById('gallerySelectModeBtn').addEventListener('click', () => setMediaSelectionMode('photos', true));
+  document.getElementById('gallerySelectionExit').addEventListener('click', () => exitMediaSelection('photos'));
+  document.getElementById('gallerySelectAll').addEventListener('click', () => selectAllMedia('photos'));
+  document.getElementById('galleryDeselectAll').addEventListener('click', () => deselectAllMedia('photos'));
 
   document.getElementById('lightboxClose').addEventListener('click', closeLightbox);
   document.getElementById('galleryViewerMenuTrigger').addEventListener('click', event => {
@@ -5524,6 +5922,7 @@ async function renderPlaylist() {
     if (!tracks.length) {
       list.innerHTML = `<div class="empty-state"><span class="empty-icon">🎵</span><p>${window.I18n?.t('media.noTracks') || 'Aucune musique pour l\'instant'}</p><p class="empty-sub">${window.I18n?.t('media.addTrackHelp') || 'Ajoutez vos pistes préférées !'}</p></div>`;
       updatePlayerPlaybackState();
+      updateMediaSelectionUI('music');
       return;
     }
 
@@ -5533,7 +5932,11 @@ async function renderPlaylist() {
       item.className = 'playlist-item';
       item.classList.toggle('is-current', index === currentTrackIndex);
       item.classList.toggle('is-playing', index === currentTrackIndex && Boolean(currentAudio && !currentAudio.paused));
+      item.dataset.id = track.id;
+      item.dataset.mediaSelectable = 'true';
+      item.tabIndex = -1;
       item.innerHTML = `
+        <span class="media-selection-check">${mediaSelectionIds.music.has(String(track.id)) ? '✓' : ''}</span>
         <div class="playlist-info">
           <span class="playlist-icon">🎶</span>
           <div>
@@ -5547,6 +5950,42 @@ async function renderPlaylist() {
         </div>
       `;
       list.appendChild(item);
+
+      const selectionCheckbox = item.querySelector('.media-selection-check');
+      selectionCheckbox.addEventListener('click', event => {
+        event.stopPropagation();
+        if (Date.now() < mediaSelectionSuppressClickUntil.music) return;
+        if (mediaSelectionMode.music) toggleMediaSelection('music', track.id);
+      });
+      selectionCheckbox.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (mediaSelectionMode.music) toggleMediaSelection('music', track.id);
+      });
+
+      item.addEventListener('click', event => {
+        if (event.target.closest('button') || Date.now() < mediaSelectionSuppressClickUntil.music) return;
+        if (mediaSelectionMode.music) toggleMediaSelection('music', track.id);
+      });
+      item.addEventListener('contextmenu', event => event.preventDefault());
+      let pressTimer = null;
+      let pressOrigin = null;
+      item.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || event.target.closest('button')) return;
+        pressOrigin = { x: event.clientX, y: event.clientY };
+        pressTimer = setTimeout(() => {
+          mediaSelectionSuppressClickUntil.music = Date.now() + 700;
+          activateMediaSelection('music', track.id);
+        }, 560);
+      });
+      item.addEventListener('pointermove', event => {
+        if (pressOrigin && (Math.abs(event.clientX - pressOrigin.x) > 10 || Math.abs(event.clientY - pressOrigin.y) > 10)) clearTimeout(pressTimer);
+      });
+      ['pointerup', 'pointercancel', 'pointerleave'].forEach(type => item.addEventListener(type, () => {
+        clearTimeout(pressTimer);
+        pressOrigin = null;
+      }));
     });
 
     list.querySelectorAll('[data-play-index]').forEach(btn => {
@@ -5566,6 +6005,7 @@ async function renderPlaylist() {
         }, 180);
       });
     });
+    updateMediaSelectionUI('music');
   } catch (error) {
     console.error('Erreur lors du chargement de la playlist :', error);
   }
@@ -6224,6 +6664,38 @@ function playPreviousTrack() {
   playTrack(previousIndex);
 }
 
+function initMediaSelection() {
+  window.addEventListener('carnet:languagechange', updateAllMediaSelectionUI);
+  document.getElementById('musicSelectModeBtn').addEventListener('click', () => setMediaSelectionMode('music', true));
+  document.getElementById('musicSelectionExit').addEventListener('click', () => exitMediaSelection('music'));
+  document.getElementById('musicSelectAll').addEventListener('click', () => selectAllMedia('music'));
+  document.getElementById('musicDeselectAll').addEventListener('click', () => deselectAllMedia('music'));
+  document.querySelectorAll('[data-bulk-share]').forEach(button => button.addEventListener('click', () => shareSelectedMedia(button.dataset.bulkShare)));
+  document.querySelectorAll('[data-bulk-delete]').forEach(button => button.addEventListener('click', () => requestBulkDelete(button.dataset.bulkDelete)));
+
+  const dialog = document.getElementById('mediaBulkDeleteDialog');
+  document.getElementById('mediaBulkDeleteCancel').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => { pendingBulkDeleteKind = null; });
+  document.getElementById('mediaBulkDeleteConfirm').addEventListener('click', async () => {
+    const kind = pendingBulkDeleteKind;
+    if (!kind) return;
+    const button = document.getElementById('mediaBulkDeleteConfirm');
+    button.disabled = true;
+    dialog.close();
+    pendingBulkDeleteKind = null;
+    try {
+      if (kind === 'photos') await deleteSelectedPhotos();
+      else await deleteSelectedMusic();
+    } catch (error) {
+      console.error('La suppression multiple a échoué :', error);
+      showToast(mediaSelectionText('deleteFailed'));
+    } finally {
+      button.disabled = false;
+    }
+  });
+  updateAllMediaSelectionUI();
+}
+
 async function initMedia() {
   const photoInput = document.getElementById('galleryInput');
   const audioInput = document.getElementById('audioInput');
@@ -6235,6 +6707,8 @@ async function initMedia() {
   const trackProgress = document.getElementById('trackProgress');
   const trackVolume = document.getElementById('trackVolume');
   const trackFavoriteButton = document.getElementById('mediaCurrentTrackFavorite');
+
+  initMediaSelection();
 
   if (addPhotoBtn && photoInput) {
     addPhotoBtn.onclick = () => photoInput.click();
@@ -6313,6 +6787,7 @@ async function initMedia() {
 }
 
 window.initMedia = initMedia;
+window.deletePhoto = deletePhoto;
 
 /* ===== Daily Challenge ===== */
 

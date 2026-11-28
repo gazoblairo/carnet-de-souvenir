@@ -206,12 +206,15 @@
 
     const databaseList = await window.indexedDB.databases();
     const existingNames = new Set(databaseList.map((database) => database.name).filter(Boolean));
-    const [audioResult, backgroundsResult] = await Promise.allSettled([
+    const [audioResult, backgroundsResult, galleryResult] = await Promise.allSettled([
       existingNames.has(DATABASES.media.name)
         ? readDatabaseStore(DATABASES.media.name, DATABASES.media.store)
         : Promise.resolve([]),
       existingNames.has(DATABASES.backgrounds.name)
         ? readDatabaseStore(DATABASES.backgrounds.name, DATABASES.backgrounds.store)
+        : Promise.resolve([]),
+      existingNames.has('carnet-gallery-db')
+        ? readDatabaseStore('carnet-gallery-db', 'photos')
         : Promise.resolve([])
     ]);
 
@@ -221,7 +224,9 @@
       backgroundsAvailable: backgroundsResult.status === 'fulfilled',
       audioRecords: audioResult.status === 'fulfilled' ? audioResult.value : [],
       backgroundRecords: backgroundsResult.status === 'fulfilled' ? backgroundsResult.value : [],
-      errors: [audioResult, backgroundsResult]
+      galleryAvailable: galleryResult.status === 'fulfilled',
+      galleryRecords: galleryResult.status === 'fulfilled' ? galleryResult.value : [],
+      errors: [audioResult, backgroundsResult, galleryResult]
         .filter((result) => result.status === 'rejected')
         .map((result) => result.reason)
     };
@@ -253,6 +258,18 @@
   }
 
   function addIndexedFiles(inventory, indexedDb) {
+    if (indexedDb.galleryAvailable) {
+      indexedDb.galleryRecords.forEach((record) => {
+        const size = Number.isFinite(record?.blob?.size) ? record.blob.size : record?.size;
+        if (Number.isFinite(size)) inventory.categories.photos += size;
+        inventory.files.push({
+          id: `photo:${String(record.id)}`, type: 'photo', name: record.name || t('storage.photoFile'),
+          size: Number.isFinite(size) ? size : null, createdAt: record.added || null,
+          mimeType: record.type || record.blob?.type || 'image/*', blob: record.blob instanceof Blob ? record.blob : null,
+          sourceId: record.id
+        });
+      });
+    }
     if (indexedDb.audioAvailable) {
       indexedDb.audioRecords.forEach((record) => {
         const file = record?.file;
@@ -546,7 +563,7 @@
       console.error('Could not inspect the application cache.', cacheResult.reason);
     }
 
-    if (indexedDb.audioAvailable || indexedDb.backgroundsAvailable) addIndexedFiles(inventory, indexedDb);
+    if (indexedDb.audioAvailable || indexedDb.backgroundsAvailable || indexedDb.galleryAvailable) addIndexedFiles(inventory, indexedDb);
     renderInventory(inventory);
     setStatus(errors.length ? 'storage.partial' : 'storage.updated');
     refreshButton.disabled = false;
@@ -700,7 +717,8 @@
           throw new Error('The gallery photo has no stable identifier.');
         }
         if (typeof window.deletePhoto !== 'function') throw new Error('Gallery deletion is unavailable.');
-        window.deletePhoto(file.sourceId);
+        const removed = await window.deletePhoto(file.sourceId);
+        if (!removed) throw new Error('Gallery deletion failed.');
       } else if (file.type === 'audio') {
         if (typeof window.renderPlaylist !== 'function' || typeof window.deleteTrack !== 'function') {
           throw new Error('Music deletion is unavailable.');
