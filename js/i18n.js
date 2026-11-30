@@ -1680,7 +1680,7 @@
       'privacy.digits4': '4 chiffres', 'privacy.digits6': '6 chiffres',
       'privacy.configurePin': 'Configurer le code PIN', 'privacy.changePin': 'Modifier le code PIN',
       'privacy.localNote': 'Le code est protégé et enregistré uniquement dans ce navigateur.',
-      'privacy.biometricUnavailable': 'Le déverrouillage par empreinte n’est pas disponible dans cette version web.',
+      'privacy.biometricUnavailable': 'WebAuthn demande une vérification sur l’appareil. Aucune donnée biométrique n’est transmise.',
       'lock.title': 'Votre carnet est verrouillé', 'lock.subtitle': 'Saisissez votre code personnel pour continuer.',
       'lock.pinLabel': 'Code PIN', 'lock.keypadLabel': 'Clavier numérique', 'lock.cancel': 'Annuler',
       'lock.backspace': 'Effacer le dernier chiffre', 'lock.promptUnlock': 'Saisissez votre code PIN.',
@@ -1698,7 +1698,7 @@
       'privacy.digits4': '4 digits', 'privacy.digits6': '6 digits',
       'privacy.configurePin': 'Set up PIN', 'privacy.changePin': 'Change PIN',
       'privacy.localNote': 'Your protected PIN is stored only in this browser.',
-      'privacy.biometricUnavailable': 'Fingerprint unlock is not available in this web version.',
+      'privacy.biometricUnavailable': 'WebAuthn asks this device to verify you. No biometric data is sent.',
       'lock.title': 'Your journal is locked', 'lock.subtitle': 'Enter your personal PIN to continue.',
       'lock.pinLabel': 'PIN', 'lock.keypadLabel': 'Number pad', 'lock.cancel': 'Cancel',
       'lock.backspace': 'Delete last digit', 'lock.promptUnlock': 'Enter your PIN.',
@@ -1716,7 +1716,7 @@
       'privacy.digits4': '4 dígitos', 'privacy.digits6': '6 dígitos',
       'privacy.configurePin': 'Configurar PIN', 'privacy.changePin': 'Cambiar PIN',
       'privacy.localNote': 'El PIN protegido solo se guarda en este navegador.',
-      'privacy.biometricUnavailable': 'El desbloqueo por huella no está disponible en esta versión web.',
+      'privacy.biometricUnavailable': 'WebAuthn solicita una verificación en el dispositivo. No se envían datos biométricos.',
       'lock.title': 'Tu diario está bloqueado', 'lock.subtitle': 'Introduce tu PIN personal para continuar.',
       'lock.pinLabel': 'PIN', 'lock.keypadLabel': 'Teclado numérico', 'lock.cancel': 'Cancelar',
       'lock.backspace': 'Borrar el último dígito', 'lock.promptUnlock': 'Introduce tu PIN.',
@@ -1734,7 +1734,7 @@
       'privacy.digits4': '4 dígitos', 'privacy.digits6': '6 dígitos',
       'privacy.configurePin': 'Configurar PIN', 'privacy.changePin': 'Alterar PIN',
       'privacy.localNote': 'O PIN protegido é guardado apenas neste navegador.',
-      'privacy.biometricUnavailable': 'O desbloqueio por impressão digital não está disponível nesta versão web.',
+      'privacy.biometricUnavailable': 'O WebAuthn pede uma verificação no dispositivo. Nenhum dado biométrico é enviado.',
       'lock.title': 'O seu diário está bloqueado', 'lock.subtitle': 'Introduza o seu PIN pessoal para continuar.',
       'lock.pinLabel': 'PIN', 'lock.keypadLabel': 'Teclado numérico', 'lock.cancel': 'Cancelar',
       'lock.backspace': 'Apagar o último dígito', 'lock.promptUnlock': 'Introduza o seu PIN.',
@@ -1752,7 +1752,7 @@
       'privacy.digits4': '4 Ziffern', 'privacy.digits6': '6 Ziffern',
       'privacy.configurePin': 'PIN einrichten', 'privacy.changePin': 'PIN ändern',
       'privacy.localNote': 'Die geschützte PIN wird nur in diesem Browser gespeichert.',
-      'privacy.biometricUnavailable': 'Entsperren per Fingerabdruck ist in dieser Webversion nicht verfügbar.',
+      'privacy.biometricUnavailable': 'WebAuthn bittet dieses Gerät um eine Bestätigung. Es werden keine biometrischen Daten übertragen.',
       'lock.title': 'Dein Tagebuch ist gesperrt', 'lock.subtitle': 'Gib deine persönliche PIN ein, um fortzufahren.',
       'lock.pinLabel': 'PIN', 'lock.keypadLabel': 'Ziffernblock', 'lock.cancel': 'Abbrechen',
       'lock.backspace': 'Letzte Ziffer löschen', 'lock.promptUnlock': 'Gib deine PIN ein.',
@@ -1770,7 +1770,7 @@
       'privacy.digits4': '4 cifre', 'privacy.digits6': '6 cifre',
       'privacy.configurePin': 'Configura PIN', 'privacy.changePin': 'Modifica PIN',
       'privacy.localNote': 'Il PIN protetto viene salvato solo in questo browser.',
-      'privacy.biometricUnavailable': 'Lo sblocco con impronta digitale non è disponibile in questa versione web.',
+      'privacy.biometricUnavailable': 'WebAuthn richiede una verifica sul dispositivo. Nessun dato biometrico viene inviato.',
       'lock.title': 'Il tuo diario è bloccato', 'lock.subtitle': 'Inserisci il tuo PIN personale per continuare.',
       'lock.pinLabel': 'PIN', 'lock.keypadLabel': 'Tastierino numerico', 'lock.cancel': 'Annulla',
       'lock.backspace': 'Elimina l’ultima cifra', 'lock.promptUnlock': 'Inserisci il tuo PIN.',
@@ -1788,7 +1788,7 @@
       'privacy.digits4': '4 أرقام', 'privacy.digits6': '6 أرقام',
       'privacy.configurePin': 'إعداد رمز PIN', 'privacy.changePin': 'تغيير رمز PIN',
       'privacy.localNote': 'يُحفظ رمز PIN المحمي في هذا المتصفح فقط.',
-      'privacy.biometricUnavailable': 'فتح التطبيق ببصمة الإصبع غير متاح في إصدار الويب هذا.',
+      'privacy.biometricUnavailable': 'يطلب WebAuthn التحقق على الجهاز. لا تُرسل أي بيانات بيومترية.',
       'lock.title': 'دفتر يومياتكما مقفل', 'lock.subtitle': 'أدخل رمز PIN الخاص بك للمتابعة.',
       'lock.pinLabel': 'رمز PIN', 'lock.keypadLabel': 'لوحة الأرقام', 'lock.cancel': 'إلغاء',
       'lock.backspace': 'حذف الرقم الأخير', 'lock.promptUnlock': 'أدخل رمز PIN.',
@@ -1806,7 +1806,7 @@
       'privacy.digits4': '4 位数字', 'privacy.digits6': '6 位数字',
       'privacy.configurePin': '设置 PIN 码', 'privacy.changePin': '更改 PIN 码',
       'privacy.localNote': '受保护的 PIN 码仅保存在此浏览器中。',
-      'privacy.biometricUnavailable': '此 Web 版本不支持指纹解锁。',
+      'privacy.biometricUnavailable': 'WebAuthn 请求设备进行验证。不会发送生物识别数据。',
       'lock.title': '日记已锁定', 'lock.subtitle': '请输入你的专属 PIN 码以继续。',
       'lock.pinLabel': 'PIN 码', 'lock.keypadLabel': '数字键盘', 'lock.cancel': '取消',
       'lock.backspace': '删除最后一位数字', 'lock.promptUnlock': '请输入 PIN 码。',
@@ -1819,8 +1819,36 @@
     }
   };
 
+  const APP_LOCK_UI_MESSAGES = {
+    fr: ['Méthode de protection', 'Code PIN', 'Empreinte / passkey de cet appareil', 'Empreinte avec PIN de secours', 'Aucune protection', 'Quand verrouiller mon application ?', 'À chaque ouverture', 'Dès que je quitte l’application', 'Après 30 secondes d’inactivité', 'Après 1 minute d’inactivité', 'Après 5 minutes d’inactivité', 'WebAuthn vérifie l’authentificateur de cet appareil. Aucune empreinte n’est transmise.', 'Le PIN et les délais restent locaux ; la clé publique WebAuthn est conservée dans Supabase sous votre compte.'],
+    en: ['Protection method', 'PIN', 'Fingerprint / device passkey', 'Fingerprint with PIN fallback', 'No protection', 'When should the app lock?', 'Every time the app opens', 'As soon as I leave the app', 'After 30 seconds of inactivity', 'After 1 minute of inactivity', 'After 5 minutes of inactivity', 'WebAuthn verifies this device’s authenticator. No fingerprint is sent.', 'PIN and timeout stay local; the WebAuthn public key is stored in Supabase under your account.'],
+    es: ['Método de protección', 'PIN', 'Huella / passkey del dispositivo', 'Huella con PIN de respaldo', 'Sin protección', '¿Cuándo debe bloquearse la aplicación?', 'Cada vez que se abra', 'Al salir de la aplicación', 'Tras 30 segundos de inactividad', 'Tras 1 minuto de inactividad', 'Tras 5 minutos de inactividad', 'WebAuthn verifica el autenticador de este dispositivo. No se envía ninguna huella.', 'El PIN y los plazos son locales; la clave pública WebAuthn se guarda en Supabase asociada a tu cuenta.'],
+    pt: ['Método de proteção', 'PIN', 'Impressão digital / passkey do dispositivo', 'Impressão digital com PIN de recuperação', 'Sem proteção', 'Quando bloquear a aplicação?', 'Sempre que abrir', 'Assim que sair da aplicação', 'Após 30 segundos de inatividade', 'Após 1 minuto de inatividade', 'Após 5 minutos de inatividade', 'O WebAuthn verifica o autenticador do dispositivo. Nenhuma impressão digital é enviada.', 'O PIN e os tempos ficam locais; a chave pública WebAuthn é guardada no Supabase associada à sua conta.'],
+    de: ['Schutzmethode', 'PIN', 'Fingerabdruck / Geräte-Passkey', 'Fingerabdruck mit PIN als Rückfalloption', 'Kein Schutz', 'Wann soll die App gesperrt werden?', 'Bei jedem Öffnen', 'Sobald ich die App verlasse', 'Nach 30 Sekunden Inaktivität', 'Nach 1 Minute Inaktivität', 'Nach 5 Minuten Inaktivität', 'WebAuthn prüft den Authentifikator dieses Geräts. Es wird kein Fingerabdruck übertragen.', 'PIN und Zeitlimit bleiben lokal; der WebAuthn-Public-Key wird in Supabase Ihrem Konto zugeordnet gespeichert.'],
+    it: ['Metodo di protezione', 'PIN', 'Impronta digitale / passkey del dispositivo', 'Impronta digitale con PIN di riserva', 'Nessuna protezione', 'Quando bloccare l’app?', 'A ogni apertura', 'Quando esco dall’app', 'Dopo 30 secondi di inattività', 'Dopo 1 minuto di inattività', 'Dopo 5 minuti di inattività', 'WebAuthn verifica l’autenticatore di questo dispositivo. Nessuna impronta viene inviata.', 'PIN e tempi restano locali; la chiave pubblica WebAuthn è salvata in Supabase associata al tuo account.'],
+    ar: ['طريقة الحماية', 'رمز PIN', 'بصمة / مفتاح مرور الجهاز', 'بصمة مع رمز PIN احتياطي', 'بلا حماية', 'متى يجب قفل التطبيق؟', 'عند كل فتح', 'عند مغادرة التطبيق', 'بعد 30 ثانية من عدم النشاط', 'بعد دقيقة من عدم النشاط', 'بعد 5 دقائق من عدم النشاط', 'يتحقق WebAuthn من مصادِق الجهاز. لا تُرسل أي بصمة.', 'يبقى PIN والمهلة محليين؛ ويُحفظ المفتاح العام لـ WebAuthn في Supabase ضمن حسابك.'],
+    zh: ['保护方式', 'PIN 码', '设备指纹 / 通行密钥', '指纹验证并保留 PIN 备用', '不设保护', '何时锁定应用？', '每次打开时', '离开应用时', '闲置 30 秒后', '闲置 1 分钟后', '闲置 5 分钟后', 'WebAuthn 验证此设备的认证器，不会发送指纹。', 'PIN 码和超时设置仅保存在本地；WebAuthn 公钥按账户存储在 Supabase。']
+  };
+  const APP_LOCK_UI_KEYS = ['privacy.methodTitle', 'privacy.methodPin', 'privacy.methodBiometric', 'privacy.methodBoth', 'privacy.methodNone', 'privacy.timeoutTitle', 'privacy.timeoutOpen', 'privacy.timeoutLeave', 'privacy.timeout30', 'privacy.timeout1', 'privacy.timeout5', 'privacy.biometricUnavailable'];
+
+  const WEB_AUTHN_KEYS = ['privacy.biometricHelp', 'privacy.biometricEnroll', 'privacy.credentialsShow', 'privacy.credentialsEmpty', 'privacy.credentialRemove', 'privacy.credentialRemoveConfirm', 'privacy.pinRequired', 'privacy.webAuthnUnsupported', 'privacy.biometricPreparing', 'privacy.biometricReady', 'privacy.registerSuccess', 'privacy.registrationCancelled', 'privacy.registrationFailed', 'privacy.authenticationFailed', 'privacy.authUnavailable', 'lock.useBiometric', 'lock.usePin'];
+  const WEB_AUTHN_MESSAGES = {
+    fr: ['WebAuthn demande une vérification sur l’appareil. Le système peut utiliser l’empreinte, le visage ou le code de l’appareil. Aucune donnée biométrique n’est transmise ni enregistrée.', 'Enregistrer cet appareil', 'Voir les appareils enregistrés', 'Aucun appareil biométrique enregistré.', 'Supprimer', 'Confirmer la suppression avec cet appareil', 'Configurez d’abord un PIN de secours.', 'Cet appareil ou ce navigateur ne prend pas en charge un authentificateur de plateforme avec vérification utilisateur.', 'Préparation de l’enregistrement sécurisé…', 'Touchez « Enregistrer cet appareil » pour confirmer avec le système.', 'Authentificateur enregistré et vérifié.', 'Enregistrement annulé.', 'Échec de l’enregistrement WebAuthn.', 'Authentification non validée. Réessayez ou utilisez le PIN.', 'Authentification Supabase ou service WebAuthn indisponible.', 'Déverrouiller avec cet appareil', 'Utiliser mon code PIN'],
+    en: ['WebAuthn asks this device to verify you. The system may use fingerprint, face, or device passcode. No biometric data is sent or stored.', 'Register this device', 'Show registered devices', 'No biometric device is registered.', 'Remove', 'Confirm removal with this device', 'Set up a recovery PIN first.', 'This device or browser does not support a platform authenticator with user verification.', 'Preparing secure registration…', 'Tap “Register this device” to confirm with your operating system.', 'Authenticator registered and verified.', 'Registration cancelled.', 'WebAuthn registration failed.', 'Authentication was not verified. Try again or use your PIN.', 'Supabase authentication or WebAuthn service is unavailable.', 'Unlock with this device', 'Use my PIN'],
+    es: ['WebAuthn solicita una verificación en el dispositivo. El sistema puede usar huella, rostro o el código del dispositivo. No se envían ni guardan datos biométricos.', 'Registrar este dispositivo', 'Ver dispositivos registrados', 'No hay ningún dispositivo biométrico registrado.', 'Eliminar', 'Confirmar la eliminación con este dispositivo', 'Configura primero un PIN de recuperación.', 'Este dispositivo o navegador no admite un autenticador de plataforma con verificación de usuario.', 'Preparando el registro seguro…', 'Pulsa «Registrar este dispositivo» para confirmar con el sistema.', 'Autenticador registrado y verificado.', 'Registro cancelado.', 'Error en el registro WebAuthn.', 'Autenticación no verificada. Inténtalo de nuevo o usa tu PIN.', 'La autenticación de Supabase o el servicio WebAuthn no están disponibles.', 'Desbloquear con este dispositivo', 'Usar mi PIN'],
+    pt: ['O WebAuthn pede uma verificação no dispositivo. O sistema pode usar impressão digital, rosto ou o código do dispositivo. Nenhum dado biométrico é enviado ou guardado.', 'Registar este dispositivo', 'Ver dispositivos registados', 'Nenhum dispositivo biométrico registado.', 'Remover', 'Confirmar remoção com este dispositivo', 'Configure primeiro um PIN de recuperação.', 'Este dispositivo ou navegador não suporta um autenticador de plataforma com verificação do utilizador.', 'A preparar o registo seguro…', 'Toque em «Registar este dispositivo» para confirmar no sistema.', 'Autenticador registado e verificado.', 'Registo cancelado.', 'Falha no registo WebAuthn.', 'Autenticação não verificada. Tente novamente ou use o PIN.', 'A autenticação Supabase ou o serviço WebAuthn está indisponível.', 'Desbloquear com este dispositivo', 'Usar o meu PIN'],
+    de: ['WebAuthn bittet dieses Gerät um eine Bestätigung. Das System kann Fingerabdruck, Gesicht oder Gerätecode verwenden. Es werden keine biometrischen Daten übertragen oder gespeichert.', 'Dieses Gerät registrieren', 'Registrierte Geräte anzeigen', 'Kein biometrisches Gerät registriert.', 'Entfernen', 'Entfernen mit diesem Gerät bestätigen', 'Richten Sie zuerst eine PIN zur Wiederherstellung ein.', 'Dieses Gerät oder dieser Browser unterstützt keinen Plattform-Authentifikator mit Benutzerverifikation.', 'Sichere Registrierung wird vorbereitet…', 'Tippen Sie auf „Dieses Gerät registrieren“, um mit dem System zu bestätigen.', 'Authentifikator registriert und geprüft.', 'Registrierung abgebrochen.', 'WebAuthn-Registrierung fehlgeschlagen.', 'Authentifizierung nicht bestätigt. Versuchen Sie es erneut oder verwenden Sie Ihre PIN.', 'Supabase-Authentifizierung oder WebAuthn-Dienst nicht verfügbar.', 'Mit diesem Gerät entsperren', 'Meine PIN verwenden'],
+    it: ['WebAuthn richiede una verifica sul dispositivo. Il sistema può usare impronta, volto o codice del dispositivo. Nessun dato biometrico viene inviato o salvato.', 'Registra questo dispositivo', 'Mostra i dispositivi registrati', 'Nessun dispositivo biometrico registrato.', 'Rimuovi', 'Conferma la rimozione con questo dispositivo', 'Configura prima un PIN di recupero.', 'Questo dispositivo o browser non supporta un autenticatore di piattaforma con verifica utente.', 'Preparazione della registrazione sicura…', 'Tocca «Registra questo dispositivo» per confermare con il sistema.', 'Autenticatore registrato e verificato.', 'Registrazione annullata.', 'Registrazione WebAuthn non riuscita.', 'Autenticazione non verificata. Riprova o usa il PIN.', 'Autenticazione Supabase o servizio WebAuthn non disponibile.', 'Sblocca con questo dispositivo', 'Usa il mio PIN'],
+    ar: ['يطلب WebAuthn التحقق على الجهاز. قد يستخدم النظام البصمة أو الوجه أو رمز الجهاز. لا تُرسل البيانات البيومترية ولا تُخزّن.', 'تسجيل هذا الجهاز', 'عرض الأجهزة المسجلة', 'لا يوجد جهاز بيومتري مسجل.', 'إزالة', 'تأكيد الإزالة باستخدام هذا الجهاز', 'أعدّ رمز PIN للاسترداد أولاً.', 'هذا الجهاز أو المتصفح لا يدعم مصادِق منصة مع التحقق من المستخدم.', 'جارٍ إعداد التسجيل الآمن…', 'اضغط «تسجيل هذا الجهاز» للتأكيد عبر النظام.', 'تم تسجيل المصادِق والتحقق منه.', 'تم إلغاء التسجيل.', 'فشل تسجيل WebAuthn.', 'لم يتم التحقق من المصادقة. حاول مجدداً أو استخدم PIN.', 'مصادقة Supabase أو خدمة WebAuthn غير متاحة.', 'إلغاء القفل بهذا الجهاز', 'استخدم رمز PIN'],
+    zh: ['WebAuthn 请求设备进行验证。系统可能使用指纹、面容或设备密码。生物识别数据不会发送或保存。', '注册此设备', '查看已注册设备', '尚未注册生物识别设备。', '移除', '使用此设备确认移除', '请先设置恢复 PIN 码。', '此设备或浏览器不支持带用户验证的平台认证器。', '正在准备安全注册…', '点击“注册此设备”并通过系统确认。', '认证器已注册并验证。', '已取消注册。', 'WebAuthn 注册失败。', '身份验证未通过。请重试或使用 PIN 码。', 'Supabase 身份验证或 WebAuthn 服务不可用。', '使用此设备解锁', '使用我的 PIN 码']
+  };
+
   Object.entries(APP_LOCK_MESSAGES).forEach(([language, messages]) => {
     Object.assign(SUPPORTED[language].messages, messages);
+    APP_LOCK_UI_KEYS.forEach((key, index) => { SUPPORTED[language].messages[key] = APP_LOCK_UI_MESSAGES[language][index]; });
+    WEB_AUTHN_KEYS.forEach((key, index) => { SUPPORTED[language].messages[key] = WEB_AUTHN_MESSAGES[language][index]; });
+    SUPPORTED[language].messages['privacy.biometricUnavailable'] = WEB_AUTHN_MESSAGES[language][0];
+    SUPPORTED[language].messages['privacy.deviceScope'] = APP_LOCK_UI_MESSAGES[language][12];
   });
 
   const NOTIFICATION_MESSAGES = {

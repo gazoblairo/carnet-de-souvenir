@@ -1,0 +1,7 @@
+{
+  "imports": {
+    "@simplewebauthn/server": "npm:@simplewebauthn/server@13.3.3",
+    "@simplewebauthn/server/helpers": "npm:@simplewebauthn/server@13.3.3/helpers",
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.119.2"
+  }
+}
