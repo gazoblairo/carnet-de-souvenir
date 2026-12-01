@@ -8,6 +8,11 @@
     listeners: []
   };
 
+  async function requireOnlineSession() {
+    if (!window.CarnetAuth?.requireSession) return false;
+    return window.CarnetAuth.requireSession('Connectez-vous pour accéder à la messagerie en ligne. Vos données locales restent disponibles.');
+  }
+
   function createConversationCode(codeA, codeB) {
     if (!codeA || !codeB) return null;
     return [codeA.trim().toUpperCase(), codeB.trim().toUpperCase()].sort().join('::');
@@ -76,7 +81,7 @@
   }
 
   async function ensureConversation() {
-    if (!window.supabaseClient || !state.conversationCode) {
+    if (!await requireOnlineSession() || !window.supabaseClient || !state.conversationCode) {
       console.error('❌ ensureConversation: Supabase client or conversation code missing');
       return null;
     }
@@ -120,6 +125,11 @@
   }
 
   async function loadMessages() {
+    if (!await requireOnlineSession()) {
+      state.ready = true;
+      notifyListeners();
+      return;
+    }
     if (!window.supabaseClient || !state.conversationCode) {
       console.warn('⚠️  loadMessages: Supabase client or conversation code missing');
       state.messages = [];
@@ -172,7 +182,7 @@
   }
 
   async function markPartnerMessagesRead() {
-    if (!window.supabaseClient || !state.myCode) return;
+    if (!window.supabaseClient || !state.myCode || !await window.CarnetAuth?.hasSession?.()) return;
 
     const unread = state.messages
       .filter(message => message.sender === 'partner' && message.status !== 'read')
@@ -202,6 +212,7 @@
   }
 
   async function sendTextMessage(text, replyId = null) {
+    if (!await requireOnlineSession()) return null;
     if (!text || !window.supabaseClient || !state.conversationCode) {
       const err = 'MessageModule is not ready or missing conversation.';
       console.error('❌', err);
@@ -241,7 +252,7 @@
   }
 
   async function updateMessage(messageId, updates) {
-    if (!messageId || !window.supabaseClient) return null;
+    if (!await requireOnlineSession() || !messageId || !window.supabaseClient) return null;
     const message = state.messages.find(item => item.id === messageId);
     if (!message) return null;
 
@@ -264,6 +275,7 @@
   }
 
   async function addReaction(messageId, reaction) {
+    if (!await requireOnlineSession()) return null;
     const message = state.messages.find(item => item.id === messageId);
     if (!message || !window.supabaseClient) return null;
 
@@ -274,7 +286,7 @@
   }
 
   async function deleteMessage(messageId, forEveryone = false) {
-    if (!messageId || !window.supabaseClient) return null;
+    if (!await requireOnlineSession() || !messageId || !window.supabaseClient) return null;
     const message = state.messages.find(item => item.id === messageId);
     if (!message) return null;
 
@@ -286,7 +298,7 @@
   }
 
   async function importMessages(messages) {
-    if (!Array.isArray(messages) || !window.supabaseClient) return;
+    if (!await requireOnlineSession() || !Array.isArray(messages) || !window.supabaseClient) return;
     const validMessages = messages.map(message => normalizeMessage({
       ...message,
       sender: message.sender || (message.author === 'Vous' ? 'me' : 'partner'),
@@ -318,6 +330,12 @@
   }
 
   async function initialize() {
+    if (!await window.CarnetAuth?.hasSession?.()) {
+      // Guest mode keeps the local app available and performs no message-table requests.
+      state.ready = true;
+      notifyListeners();
+      return;
+    }
     const pairing = getPairingState();
     if (!pairing || !pairing.linked || !pairing.partnerCode) {
       console.warn('⚠️  MessageModule: Pairing not linked. Waiting for pairing...');

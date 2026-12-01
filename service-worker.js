@@ -1,10 +1,11 @@
-const CACHE_NAME = 'carnet-v94';
+const CACHE_NAME = 'carnet-v98';
 const ASSETS = [
   '/',
   '/index.html',
-  '/css/style.css?v=20261128e',
+  '/css/style.css?v=20261201c',
   '/js/i18n.js?v=20261128e',
-  '/js/script.js?v=20261128g',
+  '/js/script.js?v=20261201c',
+  '/js/phone-auth.js?v=20261201e',
   '/js/app-lock.js?v=20261128b',
   '/js/notifications.js?v=20261126f',
   '/js/visual-customizer.js?v=20261126b',

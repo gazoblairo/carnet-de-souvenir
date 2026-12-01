@@ -11095,3 +11095,49 @@ html[data-accessibility-targets="large"] input[type="checkbox"] {
     transition: none;
   }
 }
+/* Phone/password authentication gate */
+.phone-auth-screen[hidden] { display: none; }
+.phone-auth-screen {
+  position: fixed; inset: 0; z-index: 20000; display: grid; place-items: center;
+  overflow-y: auto; padding: 24px; background: var(--bg); color: var(--text);
+}
+html[data-app-lock-boot="locked"] .phone-auth-screen { z-index: 9000; }
+.phone-auth-card {
+  width: min(100%, 440px); padding: clamp(28px, 6vw, 46px); border: 1px solid var(--border);
+  border-radius: 30px; background: var(--bg-card); box-shadow: var(--shadow-lg); backdrop-filter: blur(18px);
+}
+.phone-auth-heart { color: var(--primary); font-size: 38px; line-height: 1; text-align: center; }
+.phone-auth-brand { margin-top: 12px; color: var(--primary); font-size: .72rem; font-weight: 800; letter-spacing: .2em; text-align: center; }
+.phone-auth-card h1 { margin-top: 8px; font-size: clamp(1.5rem, 5vw, 2rem); line-height: 1.25; text-align: center; }
+.phone-auth-intro { margin: 10px 0 22px; color: var(--text-muted); text-align: center; }
+.phone-auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 5px; margin-bottom: 22px; border-radius: 14px; background: var(--border); }
+.phone-auth-tabs button { border: 0; border-radius: 10px; padding: 10px; background: transparent; color: var(--text-muted); font: inherit; font-weight: 600; cursor: pointer; }
+.phone-auth-tabs button.active { background: var(--bg-card); color: var(--primary); box-shadow: var(--shadow); }
+#phoneAuthForm { display: grid; gap: 9px; }
+#phoneAuthForm label { margin-top: 8px; font-size: .9rem; font-weight: 600; }
+#phoneAuthForm input { width: 100%; min-height: 48px; border: 1px solid var(--border); border-radius: 13px; padding: 11px 14px; background: var(--bg); color: var(--text); font: inherit; }
+#phoneAuthForm input:focus { outline: 2px solid var(--primary); outline-offset: 2px; }
+#phoneAuthForm small { color: var(--text-muted); font-size: .76rem; }
+.phone-auth-error { min-height: 1.4em; margin-top: 7px; color: #e44d68; font-size: .86rem; }
+.phone-auth-submit { min-height: 50px; margin-top: 3px; border: 0; border-radius: 14px; background: var(--primary); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+[data-theme="dark"] .phone-auth-submit { color: #26121d; }
+.phone-auth-submit:disabled { cursor: wait; opacity: .65; }
+.phone-auth-offline { width: 100%; min-height: 46px; margin-top: 10px; border: 1px solid var(--border); border-radius: 14px; background: transparent; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.phone-auth-offline:hover { border-color: var(--primary); color: var(--primary); }
+.phone-auth-open[hidden] { display: none; }
+.phone-auth-open { position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); z-index: 15000; max-width: min(92vw, 360px); min-height: 44px; padding: 10px 16px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-card); color: var(--text); box-shadow: var(--shadow); font: inherit; font-size: .84rem; font-weight: 650; cursor: pointer; }
+html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
+.phone-auth-open:hover { border-color: var(--primary); color: var(--primary); }
+.phone-auth-nav-button { min-height: 38px; padding: 0.45rem 0.8rem; border: 1px solid var(--primary); border-radius: 999px; background: var(--primary); color: #fff; font: inherit; font-size: 0.78rem; font-weight: 700; white-space: nowrap; cursor: pointer; }
+[data-theme="dark"] .phone-auth-nav-button { color: #26121d; }
+.phone-auth-nav-button:hover { filter: brightness(1.06); transform: translateY(-1px); }
+.phone-auth-footnote { margin-top: 18px; color: var(--text-muted); font-size: .75rem; text-align: center; }
+.onboarding-error { margin: 12px 0; color: #e44d68; font-size: .9rem; }
+
+@media (max-width: 480px) {
+  .phone-auth-nav-button { min-height: 36px; padding: 0.35rem 0.55rem; font-size: 0.7rem; }
+}
+
+@media (max-width: 360px) {
+  .phone-auth-nav-button { min-height: 32px; padding: 0.25rem 0.4rem; font-size: 0.64rem; }
+}

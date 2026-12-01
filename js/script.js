@@ -2602,6 +2602,8 @@ async function sendTextMessage(text) {
   const trimmed = text.trim();
   if (!trimmed || isSendingMessage) return;
 
+  if (!await window.CarnetAuth?.requireSession?.('Connectez-vous pour envoyer des messages en ligne. Vos photos, souvenirs et autres données locales restent disponibles.')) return;
+
   const composer = document.getElementById('messageComposer');
   const pairing = getPairingState();
   if (!pairing.linked) {
@@ -3533,6 +3535,8 @@ async function initMessages() {
         return;
       }
 
+      if (!await window.CarnetAuth?.requireSession?.('Connectez-vous pour lier votre carnet à celui de votre partenaire. Vos données locales restent disponibles.')) return;
+
       // Validate with Supabase
       console.log('🔍 Validating code with Supabase:', code);
       const conversationCode = [currentState.myCode, code]
@@ -3799,6 +3803,49 @@ function renderCoupleInfo(settings) {
   updateMessageHeader();
 }
 
+const coupleCheckByUser = new Map();
+const coupleCheckInFlight = new Map();
+let onboardingSubmitInProgress = false;
+
+async function verifyCoupleForSession(session, openIfMissing = true) {
+  const userId = session?.user?.id;
+  const client = window.supabaseClient;
+  if (!userId || !client || window.CarnetAuth?.isGuestMode?.()) return 'guest';
+  if (coupleCheckByUser.has(userId)) return coupleCheckByUser.get(userId);
+  if (coupleCheckInFlight.has(userId)) return coupleCheckInFlight.get(userId);
+
+  const check = (async () => {
+    try {
+      // RLS must scope visible couples to the authenticated user; select * avoids assuming
+      // a column layout that is not defined in this frontend repository.
+      const { data, error } = await client.from('couples').select('*').limit(1).maybeSingle();
+      if (error) throw error;
+      const status = data ? 'existing' : 'missing';
+      coupleCheckByUser.set(userId, status);
+      if (data) {
+        window.carnetCouple = data;
+        window.carnetCoupleUserId = userId;
+      } else {
+        if (window.carnetCoupleUserId === userId) {
+          delete window.carnetCouple;
+          delete window.carnetCoupleUserId;
+        }
+        // openOnboardingModal pre-fills names and photos from the existing local settings.
+        if (openIfMissing && document.getElementById('onboardingModal')?.hidden) openOnboardingModal();
+      }
+      return status;
+    } catch (error) {
+      console.error('Could not check the signed-in user couple.', error);
+      showToast('Impossible de vérifier votre espace couple. Vérifiez votre connexion puis réessayez.');
+      return 'error';
+    } finally {
+      coupleCheckInFlight.delete(userId);
+    }
+  })();
+  coupleCheckInFlight.set(userId, check);
+  return check;
+}
+
 function openOnboardingModal() {
   const modal = document.getElementById('onboardingModal');
   const settings = getSettings();
@@ -3839,8 +3886,10 @@ function initOnboarding() {
 
   bindEnterToFormSubmit(form);
 
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (onboardingSubmitInProgress) return;
+    onboardingSubmitInProgress = true;
     const settings = {
       firstName1: document.getElementById('onboardFirstName1').value.trim(),
       firstName2: document.getElementById('onboardFirstName2').value.trim(),
@@ -3853,11 +3902,106 @@ function initOnboarding() {
       showNicknames: false
     };
 
+    const errorMessage = document.getElementById('onboardingError');
+    const submitButton = form.querySelector('[type="submit"]');
+    if (errorMessage) {
+      errorMessage.hidden = true;
+      errorMessage.textContent = '';
+    }
+
+    let session = null;
+    const client = window.supabaseClient;
+    if (client?.auth) {
+      try {
+        const { data, error } = await client.auth.getSession();
+        if (error) throw error;
+        session = data.session;
+      } catch (error) {
+        console.warn('Could not verify the session before onboarding.', error);
+        const guestMode = window.CarnetAuth?.isGuestMode?.() || !navigator.onLine;
+        if (!guestMode) {
+          if (errorMessage) {
+            errorMessage.textContent = 'Impossible de vérifier votre connexion. Réessayez, ou continuez en mode invité.';
+            errorMessage.hidden = false;
+          } else {
+            showToast('Impossible de vérifier votre connexion. Réessayez.');
+          }
+          onboardingSubmitInProgress = false;
+          return;
+        }
+      }
+    }
+
+    if (session?.user) {
+      const coupleStatus = await verifyCoupleForSession(session, false);
+      if (coupleStatus === 'error') {
+        if (errorMessage) {
+          errorMessage.textContent = 'Impossible de vérifier votre espace couple. Vérifiez votre connexion puis réessayez.';
+          errorMessage.hidden = false;
+        }
+        onboardingSubmitInProgress = false;
+        return;
+      }
+      if (coupleStatus === 'existing' && window.carnetCoupleUserId === session.user.id) {
+        // Reuse the couple returned by the existence check; do not invoke create_couple again.
+        saveSettings(settings);
+        renderCoupleInfo(getSettings());
+        populateSettingsForm(getSettings());
+        modal.hidden = true;
+        showToast(window.I18n?.t('profile.welcomeSaved') || 'Bienvenue ! Vos informations ont été enregistrées 💕');
+        onboardingSubmitInProgress = false;
+        return;
+      }
+      if (!client?.rpc) {
+        if (errorMessage) {
+          errorMessage.textContent = 'Le service de création du profil est indisponible. Vos informations restent dans le formulaire ; réessayez.';
+          errorMessage.hidden = false;
+        }
+        onboardingSubmitInProgress = false;
+        return;
+      }
+      if (submitButton) {
+        submitButton.disabled = true;
+        submitButton.dataset.originalText = submitButton.textContent;
+        submitButton.textContent = 'Enregistrement en cours…';
+      }
+      try {
+        const displayName = `${settings.firstName1} & ${settings.firstName2}`;
+        const { data: couple, error } = await client.rpc('create_couple', { p_display_name: displayName });
+        if (error) throw error;
+        // Keep the server-returned couple available to the app; create_couple is responsible
+        // for returning the existing couple when this user already has one.
+        if (couple !== null && couple !== undefined) {
+          window.carnetCouple = couple;
+          window.dispatchEvent(new CustomEvent('carnet:couple-ready', { detail: couple }));
+        }
+        window.carnetCoupleUserId = session.user.id;
+        coupleCheckByUser.set(session.user.id, 'existing');
+      } catch (error) {
+        console.error('Couple profile creation failed:', error);
+        if (errorMessage) {
+          errorMessage.textContent = 'Impossible de créer ou récupérer votre espace couple. Vérifiez votre connexion puis réessayez. Vos informations n’ont pas été perdues.';
+          errorMessage.hidden = false;
+        } else {
+          showToast('Impossible de créer ou récupérer votre espace couple. Vérifiez votre connexion puis réessayez.');
+        }
+        onboardingSubmitInProgress = false;
+        return;
+      } finally {
+        if (submitButton) {
+          submitButton.disabled = false;
+          submitButton.textContent = submitButton.dataset.originalText || 'Démarrer';
+          delete submitButton.dataset.originalText;
+        }
+      }
+    }
+
     saveSettings(settings);
     renderCoupleInfo(getSettings());
     populateSettingsForm(getSettings());
     modal.hidden = true;
     showToast(window.I18n?.t('profile.welcomeSaved') || 'Bienvenue ! Vos informations ont été enregistrées 💕');
+    onboardingSubmitInProgress = false;
   });
 
   const stored = load(STORAGE_KEYS.settings, null);
@@ -7058,4 +7202,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   initApplicationStatus();
   initOffline();
   updateStats();
+  window.addEventListener('carnet:supabase-authenticated', (event) => {
+    verifyCoupleForSession(event.detail?.session);
+  });
+  try {
+    const { data, error } = await window.supabaseClient?.auth?.getSession?.() || {};
+    if (error) throw error;
+    if (data?.session) await verifyCoupleForSession(data.session);
+  } catch (error) {
+    console.warn('Could not verify the couple after session restoration.', error);
+  }
 });
