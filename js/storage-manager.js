@@ -415,7 +415,7 @@
   function renderRemoteStatus() {
     const status = document.getElementById('storageRemoteStatus');
     const state = window.MessageModule?.getState?.();
-    if (!state?.partnerCode) {
+    if (!state?.conversationId) {
       status.textContent = t('storage.remoteNotLinked');
       return;
     }

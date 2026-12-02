@@ -1255,6 +1255,20 @@ function generatePairingCode() {
   return `${prefix}-${suffix}`;
 }
 
+function getPairingRpcErrorMessage(error, fallback) {
+  const detail = [error?.message, error?.details, error?.hint].filter(Boolean).join(' ').toLowerCase();
+  if (/expir|expired|expiration/.test(detail)) {
+    return 'Ce code d’invitation a expiré. Demandez-en un nouveau.';
+  }
+  if (/already|déjà|another couple|different couple|autre couple|associated with a couple/.test(detail)) {
+    return 'Ce compte semble déjà associé à un autre couple. Vérifiez son jumelage existant avant de continuer.';
+  }
+  if (/invalid|not found|unknown code|used code|invalide|introuvable/.test(detail)) {
+    return 'Ce code d’invitation est invalide ou a déjà été utilisé.';
+  }
+  return fallback;
+}
+
 function openMediaDatabase() {
   return new Promise((resolve, reject) => {
     if (!window.indexedDB) {
@@ -1715,7 +1729,10 @@ function getPairingState() {
     myCode: stored.myCode || generatePairingCode(),
     linked: !!stored.linked,
     partnerCode: stored.partnerCode || '',
-    linkedAt: stored.linkedAt || null
+    linkedAt: stored.linkedAt || null,
+    invitationCode: stored.invitationCode || '',
+    coupleId: stored.coupleId || null,
+    conversationId: stored.conversationId || null
   };
 
   if (!stored.myCode || stored.myCode !== baseState.myCode) {
@@ -1748,13 +1765,17 @@ function updateMessagesPairingUI() {
   const joinTriggerButton = document.getElementById('joinPartnerTriggerBtn');
   const joinSubmitButton = document.getElementById('joinPartnerSubmitBtn');
   const partnerCodeInput = document.getElementById('partnerCodeInput');
+  const messageState = window.MessageModule?.getState?.();
   const isLinked = !!state.linked;
+  const hasConversation = isLinked || !!messageState?.conversationId;
 
   if (pairingStatus) {
     pairingStatus.textContent = isLinked
       ? (window.I18n?.t('chat.linkedStatus') || '✅ Compte lié à {code} — la messagerie est prête.')
         .replace('{code}', state.partnerCode || 'votre partenaire')
-      : window.I18n?.t('chat.pairingGate') || 'Vous devez d\'abord inviter ou rejoindre votre partenaire pour utiliser les messages.';
+      : hasConversation
+        ? 'Votre espace couple est prêt. Invitez votre partenaire pour démarrer la conversation.'
+        : window.I18n?.t('chat.pairingGate') || 'Vous devez d\'abord inviter ou rejoindre votre partenaire pour utiliser les messages.';
   }
 
   if (pairingJoinSection) {
@@ -1765,7 +1786,8 @@ function updateMessagesPairingUI() {
     pairingCodeDisplay.hidden = isLinked;
     if (!isLinked) {
       const invitationLabel = window.I18n?.t('chat.invitationCode') || 'Code d’invitation';
-      pairingCodeDisplay.innerHTML = `<strong>${escapeHtml(invitationLabel)}</strong><div>${escapeHtml(state.myCode)}</div>`;
+      const invitationValue = state.invitationCode || 'Appuyez sur « Inviter mon partenaire » pour générer un code.';
+      pairingCodeDisplay.innerHTML = `<strong>${escapeHtml(invitationLabel)}</strong><div>${escapeHtml(invitationValue)}</div>`;
     }
   }
 
@@ -1778,7 +1800,7 @@ function updateMessagesPairingUI() {
   }
 
   if (thread) {
-    thread.hidden = !isLinked;
+    thread.hidden = !hasConversation;
   }
 
   if (composer) {
@@ -1791,12 +1813,12 @@ function updateMessagesPairingUI() {
   }
 
   if (searchInput) {
-    searchInput.disabled = !isLinked;
+    searchInput.disabled = !hasConversation;
   }
 
   if (videoCallButton) {
-    videoCallButton.disabled = !isLinked;
-    videoCallButton.title = isLinked ? 'Appel vidéo' : 'Liez votre compte pour activer l’appel vidéo';
+    videoCallButton.disabled = !hasConversation;
+    videoCallButton.title = hasConversation ? 'Appel vidéo' : 'Liez votre compte pour activer l’appel vidéo';
   }
 
   if (inviteButton) {
@@ -2218,7 +2240,7 @@ function initMessageSettingsPanel() {
 
   document.getElementById('exportConversationBtn')?.addEventListener('click', () => {
     const state = window.MessageModule?.getState?.();
-    if (!state?.ready || !state.conversationCode) {
+    if (!state?.ready || !state.conversationId) {
       showToast(window.I18n?.t('chat.notLoaded') || 'La conversation n’est pas encore chargée.');
       return;
     }
@@ -2605,8 +2627,7 @@ async function sendTextMessage(text) {
   if (!await window.CarnetAuth?.requireSession?.('Connectez-vous pour envoyer des messages en ligne. Vos photos, souvenirs et autres données locales restent disponibles.')) return;
 
   const composer = document.getElementById('messageComposer');
-  const pairing = getPairingState();
-  if (!pairing.linked) {
+  if (!window.MessageModule?.getState?.().conversationId) {
     showToast(window.I18n?.t('chat.linkPartnerToSend') || 'Liez votre compte à votre partenaire pour envoyer des messages.');
     return;
   }
@@ -3404,8 +3425,8 @@ async function initMessages() {
 
   if (btn) {
     btn.addEventListener('click', async () => {
-      const state = getPairingState();
-      if (!state.linked) {
+      const messageState = window.MessageModule?.getState?.();
+      if (!messageState?.conversationId) {
         showToast(window.I18n?.t('profile.pairRequired') || 'Vous devez d\'abord lier votre compte à votre partenaire.');
         return;
       }
@@ -3484,19 +3505,37 @@ async function initMessages() {
 
   if (inviteButton) {
     inviteButton.addEventListener('click', async () => {
-      const state = savePairingState({ linked: false, partnerCode: '', linkedAt: null });
-      const code = state.myCode;
+      if (!await window.CarnetAuth?.requireSession?.('Connectez-vous pour créer une invitation.')) return;
+      const client = window.supabaseClient;
+      if (!client?.rpc) {
+        showToast(window.I18n?.t('profile.backendUnavailable') || 'Erreur : Supabase indisponible');
+        return;
+      }
+
       try {
+        const { data, error } = await client.rpc('create_couple_invitation');
+        if (error) throw error;
+        const code = typeof data === 'string' ? data.trim() : '';
+        if (!code) throw new Error('The invitation function returned no code.');
+
+        savePairingState({ invitationCode: code });
+        await window.MessageModule?.reset?.();
+        await window.MessageModule?.initialize?.();
+        updateMessagesPairingUI();
         if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(code);
-          showToast(window.I18n?.t('profile.invitationCopied') || 'Code d’invitation copié');
+          try {
+            await navigator.clipboard.writeText(code);
+            showToast(window.I18n?.t('profile.invitationCopied') || 'Code d’invitation copié');
+          } catch (error) {
+            showToast(window.I18n?.t('profile.invitationReady') || 'Code d’invitation prêt à partager');
+          }
         } else {
           showToast(window.I18n?.t('profile.invitationReady') || 'Code d’invitation prêt à partager');
         }
       } catch (error) {
-        showToast(window.I18n?.t('profile.invitationReady') || 'Code d’invitation prêt à partager');
+        console.error('Could not create a couple invitation.', error);
+        showToast(getPairingRpcErrorMessage(error, 'Impossible de créer une invitation. Vérifiez que votre compte appartient à un couple puis réessayez.'));
       }
-      updateMessagesPairingUI();
     });
   }
 
@@ -3513,77 +3552,129 @@ async function initMessages() {
 
   if (joinSubmitButton && partnerCodeInput) {
     joinSubmitButton.addEventListener('click', async () => {
-      const code = partnerCodeInput.value.trim().toUpperCase();
-      const currentState = getPairingState();
-      const validCodePattern = /^CARNET-[A-Z0-9]{6}$/;
+      const code = partnerCodeInput.value.trim();
 
       if (!code) {
-        console.warn('⚠️  No code entered');
         showToast(window.I18n?.t('profile.enterValidCode') || 'Saisissez un code valide.');
         return;
       }
 
-      if (!validCodePattern.test(code)) {
-        console.warn('⚠️  Invalid code format:', code);
-        showToast(window.I18n?.t('profile.invalidCodeFormat') || 'Code invalide. Vérifiez le format.');
-        return;
-      }
-
-      if (code === currentState.myCode.toUpperCase()) {
-        console.warn('⚠️  User entered their own code');
-        showToast(window.I18n?.t('profile.enterPartnerCode') || 'Entrez le code fourni par votre partenaire.');
-        return;
-      }
-
       if (!await window.CarnetAuth?.requireSession?.('Connectez-vous pour lier votre carnet à celui de votre partenaire. Vos données locales restent disponibles.')) return;
+      const client = window.supabaseClient;
+      if (!client?.rpc || !client?.auth) {
+        showToast(window.I18n?.t('profile.backendUnavailable') || 'Erreur : Supabase indisponible');
+        return;
+      }
 
-      // Validate with Supabase
-      console.log('🔍 Validating code with Supabase:', code);
-      const conversationCode = [currentState.myCode, code]
-        .map(c => c.trim().toUpperCase())
-        .sort()
-        .join('::');
-
+      let acceptanceRpcSucceeded = false;
       try {
-        // Check if conversation exists (Partner A created it)
-        if (!window.supabaseClient) {
-          console.error('❌ Supabase client not available');
-          showToast(window.I18n?.t('profile.backendUnavailable') || 'Erreur : Supabase indisponible');
-          return;
-        }
+        const { data: sessionResult, error: sessionError } = await client.auth.getSession();
+        if (sessionError) throw sessionError;
+        const userId = sessionResult?.session?.user?.id;
+        if (!userId) throw new Error('The authenticated user could not be identified.');
 
-        const { data: conversation, error: selectError } = await window.supabaseClient
-          .from('conversations')
-          .select('*')
-          .eq('code', conversationCode)
-          .limit(1)
+        const { data: previousMembership, error: previousMembershipError } = await client
+          .from('couple_members')
+          .select('couple_id')
+          .eq('user_id', userId)
           .maybeSingle();
+        if (previousMembershipError) throw previousMembershipError;
 
-        if (selectError) {
-          console.error('❌ Supabase validation error:', selectError.message);
-          showToast(window.I18n?.t('profile.validationFailed') || 'Erreur lors de la validation du code');
+        if (previousMembership?.couple_id) {
+          const coupleId = previousMembership.couple_id;
+          const { data: isMember, error: membershipCheckError } = await client.rpc(
+            'is_couple_member',
+            { p_couple_id: coupleId }
+          );
+          if (membershipCheckError) throw membershipCheckError;
+          if (isMember !== true) throw new Error('The server did not confirm this account as a couple member.');
+
+          const { data: conversation, error: conversationError } = await client
+            .from('conversations')
+            .select('id')
+            .eq('couple_id', coupleId)
+            .maybeSingle();
+          if (conversationError) throw conversationError;
+          if (!conversation?.id) {
+            throw new Error('The existing couple was confirmed, but its conversation was not found.');
+          }
+
+          savePairingState({
+            linked: true,
+            partnerCode: '',
+            linkedAt: new Date().toISOString(),
+            invitationCode: '',
+            coupleId,
+            conversationId: conversation.id
+          });
+          await window.MessageModule?.reset?.();
+          await window.MessageModule?.initialize?.();
+          updateMessagesPairingUI();
+          showToast('Ce compte appartient déjà à un couple. Le code saisi n’a pas été appliqué et ce jumelage est conservé.');
+          partnerCodeInput.value = '';
           return;
         }
 
-        if (!conversation) {
-          console.error('❌ Conversation not found. Partner A must create their profile first');
-          showToast(window.I18n?.t('profile.partnerProfileRequired') || 'Code invalide. Votre partenaire doit créer son profil en premier.');
-          return;
+        const { data: acceptedCoupleId, error: acceptError } = await client.rpc(
+          'accept_couple_invitation',
+          { p_code: code }
+        );
+        if (acceptError) throw acceptError;
+        acceptanceRpcSucceeded = true;
+        if (typeof acceptedCoupleId !== 'string' || !acceptedCoupleId.trim()) {
+          throw new Error('The invitation function returned no couple id.');
+        }
+        const coupleId = acceptedCoupleId.trim();
+
+        const { data: isMember, error: membershipCheckError } = await client.rpc(
+          'is_couple_member',
+          { p_couple_id: coupleId }
+        );
+        if (membershipCheckError) throw membershipCheckError;
+        if (isMember !== true) throw new Error('The server did not confirm this account as a couple member.');
+
+        const { data: membership, error: membershipError } = await client
+          .from('couple_members')
+          .select('couple_id')
+          .eq('user_id', userId)
+          .maybeSingle();
+        if (membershipError) throw membershipError;
+        if (membership?.couple_id !== coupleId) {
+          throw new Error('The confirmed membership does not match the invitation couple.');
         }
 
-        console.log('✅ Code validated successfully in Supabase');
-        savePairingState({ linked: true, partnerCode: code, linkedAt: new Date().toISOString() });
+        const { data: conversation, error: conversationError } = await client
+          .from('conversations')
+          .select('id')
+          .eq('couple_id', coupleId)
+          .maybeSingle();
+        if (conversationError) throw conversationError;
+        if (!conversation?.id) {
+          throw new Error('The couple invitation was accepted, but its conversation was not found.');
+        }
+
+        // Update browser state only after the RPC and membership/conversation checks succeed.
+        savePairingState({
+          linked: true,
+          partnerCode: '',
+          linkedAt: new Date().toISOString(),
+          invitationCode: '',
+          coupleId,
+          conversationId: conversation.id
+        });
+        await window.MessageModule?.reset?.();
+        await window.MessageModule?.initialize?.();
         updateMessagesPairingUI();
-        
-        if (window.MessageModule && typeof window.MessageModule.initialize === 'function') {
-          await window.MessageModule.initialize();
-        }
-        
         showToast(window.I18n?.t('profile.pairingEstablished') || '✅ Liaison établie avec votre partenaire !');
         partnerCodeInput.value = '';  // Clear input after success
       } catch (error) {
         console.error('❌ Linking error:', error);
-        showToast(window.I18n?.t('profile.pairingFailed') || 'Erreur lors de la liaison');
+        showToast(getPairingRpcErrorMessage(
+          error,
+          acceptanceRpcSucceeded
+            ? 'Le code a été accepté, mais la vérification de l’appartenance ou de la conversation a échoué. Réessayez ou contactez votre assistance.'
+            : 'Impossible d’accepter ce code. Il peut être invalide ou expiré, ou ce compte peut déjà être associé à un autre couple.'
+        ));
       }
     });
   }
@@ -3619,6 +3710,7 @@ async function initMessages() {
   if (window.MessageModule && typeof window.MessageModule.initialize === 'function') {
     await window.MessageModule.initialize();
   }
+  updateMessagesPairingUI();
 
   if (window.MessageModule && typeof window.MessageModule.onMessagesUpdated === 'function') {
     window.MessageModule.onMessagesUpdated(() => {
@@ -7202,8 +7294,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   initApplicationStatus();
   initOffline();
   updateStats();
-  window.addEventListener('carnet:supabase-authenticated', (event) => {
-    verifyCoupleForSession(event.detail?.session);
+  window.addEventListener('carnet:supabase-authenticated', async (event) => {
+    await verifyCoupleForSession(event.detail?.session);
+    await window.MessageModule?.initialize?.();
+    updateMessagesPairingUI();
   });
   try {
     const { data, error } = await window.supabaseClient?.auth?.getSession?.() || {};

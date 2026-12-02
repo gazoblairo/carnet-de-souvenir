@@ -172,6 +172,7 @@
         }
         if (event === 'SIGNED_IN') window.MessageModule?.initialize?.();
       } else if (event === 'SIGNED_OUT') {
+        window.MessageModule?.reset?.();
         openButton().hidden = false;
       }
     });
