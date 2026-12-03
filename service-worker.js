@@ -1,4 +1,4 @@
-const CACHE_NAME = 'carnet-v101';
+const CACHE_NAME = 'carnet-v103';
 const ASSETS = [
   '/',
   '/index.html',
@@ -11,7 +11,7 @@ const ASSETS = [
   '/js/visual-customizer.js?v=20261126b',
   '/js/storage-manager.js?v=20261202b',
   '/supabase.js',
-  '/js/realtime.js?v=20261202a',
+  '/js/realtime.js?v=20261203b',
   '/js/messages.js?v=20261202a',
   '/manifest.json?v=20261127-icon1',
   '/assets/icons/favicon.ico',
