@@ -16,7 +16,7 @@
   let onlineRefreshPromise = null;
   const activeCacheTransactions = new Set();
   const MESSAGE_CACHE_DB = 'carnet-message-cache-db';
-  const MESSAGE_CACHE_VERSION = 2;
+  const MESSAGE_CACHE_VERSION = 3;
   const MESSAGE_CACHE_BLOCKED_TIMEOUT_MS = 3000;
   const OUTBOX_LEASE_MS = 30000;
   const OUTBOX_RETRY_BASE_MS = 1000;
@@ -114,6 +114,9 @@
         if (!db.objectStoreNames.contains('contexts')) {
           db.createObjectStore('contexts', { keyPath: 'userId' });
         }
+        if (!db.objectStoreNames.contains('local_deletions')) {
+          db.createObjectStore('local_deletions', { keyPath: ['userId', 'conversationId', 'messageId'] });
+        }
         if (!db.objectStoreNames.contains('outbox')) {
           const outbox = db.createObjectStore('outbox', {
             keyPath: ['userId', 'conversationId', 'clientMessageId']
@@ -180,6 +183,84 @@
         resolve(null);
       }
     }));
+  }
+
+  function readLocalDeletions(userId, conversationId) {
+    return openMessageCache().then(db => new Promise(resolve => {
+      if (!db) return resolve(null);
+      try {
+        const request = db.transaction('local_deletions', 'readonly').objectStore('local_deletions').getAll();
+        request.onsuccess = () => resolve((request.result || [])
+          .filter(record => record.userId === userId && record.conversationId === conversationId)
+          .map(record => String(record.messageId)));
+        request.onerror = () => resolve(null);
+      } catch (error) {
+        console.warn('Could not read local message deletions:', error);
+        resolve(null);
+      }
+    }));
+  }
+
+  function isLocallyDeleted(userId, conversationId, messageId) {
+    return openMessageCache().then(db => new Promise(resolve => {
+      if (!db) return resolve(null);
+      try {
+        const request = db.transaction('local_deletions', 'readonly').objectStore('local_deletions')
+          .get([userId, conversationId, String(messageId)]);
+        request.onsuccess = () => resolve(!!request.result);
+        request.onerror = () => resolve(null);
+      } catch (error) {
+        console.warn('Could not check a local message deletion:', error);
+        resolve(null);
+      }
+    }));
+  }
+
+  function applyLocalDeletions(messages, deletedIds) {
+    if (!deletedIds?.length) return messages;
+    const ids = new Set(deletedIds.map(String));
+    return messages.map(message => ids.has(String(message.id)) ? { ...message, deletedForMe: true } : message);
+  }
+
+  async function persistLocalDeletion(context, messageId) {
+    const db = await openMessageCache();
+    if (!db || context.userId !== state.userId || context.conversationId !== state.conversationId
+      || context.generation !== initializationGeneration || context.operationVersion !== operationVersion) return false;
+    try {
+      const transaction = db.transaction(['local_deletions', 'messages', 'outbox'], 'readwrite');
+      const deletedId = String(messageId);
+      const messageStore = transaction.objectStore('messages');
+      const outboxStore = transaction.objectStore('outbox');
+      const deletionStore = transaction.objectStore('local_deletions');
+      const messageRequest = messageStore.get([context.userId, context.conversationId, deletedId]);
+      const outboxRequest = outboxStore.get([context.userId, context.conversationId, deletedId]);
+      let messageLoaded = false;
+      let outboxLoaded = false;
+      let cachedRecord = null;
+      const persistDeletedCache = () => {
+        if (!messageLoaded || !outboxLoaded) return;
+        deletionStore.put({
+          userId: context.userId, conversationId: context.conversationId, messageId: deletedId, deletedAt: Date.now()
+        });
+        const message = cachedRecord?.message || state.messages.find(item => String(item.id) === deletedId);
+        if (message) {
+          messageStore.put({
+            userId: context.userId, conversationId: context.conversationId,
+            messageId: deletedId, message: { ...message, deletedForMe: true }
+          });
+        }
+        if (outboxRequest.result) outboxStore.delete([context.userId, context.conversationId, deletedId]);
+      };
+      messageRequest.onsuccess = () => { cachedRecord = messageRequest.result || null; messageLoaded = true; persistDeletedCache(); };
+      outboxRequest.onsuccess = () => { outboxLoaded = true; persistDeletedCache(); };
+      messageRequest.onerror = outboxRequest.onerror = () => { try { transaction.abort(); } catch { /* Already inactive. */ } };
+      await transactionResult(transaction);
+      return context.userId === state.userId && context.conversationId === state.conversationId
+        && context.generation === initializationGeneration && context.operationVersion === operationVersion;
+    } catch (error) {
+      console.warn('Could not persist the local message deletion:', error);
+      return false;
+    }
   }
 
   function isCurrentQueueContext(context) {
@@ -270,22 +351,39 @@
       if (!db || !isCurrentOperation(context)) return resolve(false);
       let claimed = false;
       try {
-        const transaction = db.transaction('outbox', 'readwrite');
+        const transaction = db.transaction(['outbox', 'local_deletions', 'messages'], 'readwrite');
         const store = transaction.objectStore('outbox');
         const request = store.get([context.userId, context.conversationId, entry.clientMessageId]);
-        request.onsuccess = () => {
+        const deletionRequest = transaction.objectStore('local_deletions')
+          .get([context.userId, context.conversationId, String(entry.clientMessageId)]);
+        let outboxLoaded = false;
+        let deletionLoaded = false;
+        const considerClaim = () => {
+          if (!outboxLoaded || !deletionLoaded) return;
           if (!isCurrentOperation(context)) {
             try { transaction.abort(); } catch { /* Transaction may already have completed. */ }
             return;
           }
           const current = request.result;
+          if (deletionRequest.result) {
+            if (current) {
+              store.delete([context.userId, context.conversationId, entry.clientMessageId]);
+              transaction.objectStore('messages').put({
+                userId: context.userId, conversationId: context.conversationId,
+                messageId: String(entry.clientMessageId), message: { ...current.message, deletedForMe: true }
+              });
+            }
+            return;
+          }
           if (!current || (current.leaseUntil > Date.now() && current.leaseOwner !== leaseOwner)) return;
           current.leaseOwner = leaseOwner;
           current.leaseUntil = Date.now() + OUTBOX_LEASE_MS;
           store.put(current);
           claimed = true;
         };
-        request.onerror = () => { try { transaction.abort(); } catch { /* Already inactive. */ } };
+        request.onsuccess = () => { outboxLoaded = true; considerClaim(); };
+        deletionRequest.onsuccess = () => { deletionLoaded = true; considerClaim(); };
+        request.onerror = deletionRequest.onerror = () => { try { transaction.abort(); } catch { /* Already inactive. */ } };
         transaction.oncomplete = () => resolve(claimed);
         transaction.onerror = transaction.onabort = () => resolve(false);
       } catch (error) {
@@ -444,7 +542,9 @@
       state.userId = userId;
       state.coupleId = context.coupleId || null;
       state.conversationId = context.conversationId;
-      state.messages = mergeMessages(sameCacheScope ? state.messages : [], cachedMessages);
+      const deletedIds = await readLocalDeletions(userId, context.conversationId);
+      if (generation !== initializationGeneration) return false;
+      state.messages = mergeMessages(sameCacheScope ? state.messages : [], applyLocalDeletions(cachedMessages, deletedIds));
       state.offlineReadOnly = true;
       state.ready = true;
       notifyListeners();
@@ -466,17 +566,20 @@
     const senderId = row.sender_id || null;
     const createdAt = row.created_at ? new Date(row.created_at).getTime() : Date.now();
     const deleted = !!row.deleted_at;
+    const type = row.message_type || 'text';
+    const voiceSrc = type === 'voice' && /^data:audio\//i.test(row.content || '') ? row.content : null;
     return window.normalizeMessage({
       id: row.id || `${createdAt}-${Math.random().toString(36).slice(2, 8)}`,
       sender: senderId === state.userId ? 'me' : 'partner',
-      text: row.content || '',
-      type: row.message_type || 'text',
+      text: voiceSrc ? 'Note vocale' : row.content || '',
+      type,
       createdAt,
       time: new Date(createdAt).toLocaleTimeString(window.I18n?.getLocale() || 'fr-FR', { hour: '2-digit', minute: '2-digit' }),
       status: senderId === state.userId ? 'sent' : 'delivered',
       deliveryState: senderId === state.userId ? 'sent' : null,
       edited: !!row.edited_at,
       replyTo: row.reply_to || null,
+      metadata: voiceSrc ? { src: voiceSrc, mimeType: voiceSrc.slice(5, voiceSrc.indexOf(';')), name: 'Note vocale' } : null,
       deletedForMe: false,
       deletedForEveryone: deleted,
       author: senderId === state.userId ? 'Vous' : 'Votre moitié'
@@ -487,7 +590,7 @@
     const row = {
       conversation_id: context.conversationId,
       sender_id: context.userId,
-      content: message.text || '',
+      content: message.type === 'voice' ? (message.metadata?.src || message.text || '') : (message.text || ''),
       message_type: message.type || 'text',
       reply_to: message.replyTo || null,
       created_at: new Date(message.createdAt || Date.now()).toISOString()
@@ -702,6 +805,14 @@
           continue;
         }
 
+        const locallyDeleted = await isLocallyDeleted(context.userId, context.conversationId, entry.clientMessageId);
+        if (!isCurrentOperation(context)) return false;
+        if (locallyDeleted !== false) {
+          if (locallyDeleted === true) await persistLocalDeletion(context, entry.clientMessageId);
+          else scheduleOutboxRetry(OUTBOX_LEASE_MS);
+          continue;
+        }
+
         try {
           const result = await window.supabaseClient.from('messages')
             .insert(entry.row)
@@ -736,13 +847,13 @@
           }
 
           const retryable = isRetryableInsertError(error);
-          await setOutboxFailure(context, entry, leaseOwner, error, retryable);
-          if (retryable) scheduleOutboxRetry();
+          const retained = await setOutboxFailure(context, entry, leaseOwner, error, retryable);
+          if (retryable && retained) scheduleOutboxRetry();
         } catch (error) {
           if (!isCurrentOperation(context)) return false;
           const retryable = isRetryableInsertError(error);
-          await setOutboxFailure(context, entry, leaseOwner, error, retryable);
-          if (retryable) scheduleOutboxRetry();
+          const retained = await setOutboxFailure(context, entry, leaseOwner, error, retryable);
+          if (retryable && retained) scheduleOutboxRetry();
         }
       }
       return true;
@@ -789,9 +900,9 @@
     return { status: 'queued', saved: true, message };
   }
 
-  async function queueMessageFromUser(text, replyId, context) {
+  async function queueMessageFromUser(payload, replyId, context) {
     const createdAt = Date.now();
-    const message = window.createMessagePayload(text, 'text', null, replyId);
+    const message = window.createMessagePayload(payload.text || '', payload.type || 'text', payload.metadata || null, replyId);
     message.id = createMessageUuid();
     message.createdAt = createdAt;
     message.status = 'pending';
@@ -857,7 +968,9 @@
 
     // A successful authenticated message read is the only point that exits cache-only mode.
     if (allowReadOnlyRecovery && state.offlineReadOnly) state.offlineReadOnly = false;
-    const remoteMessages = (data || []).map(mapDbRowToMessage);
+    const deletedIds = await readLocalDeletions(userId, conversationId);
+    if (!isCurrentOperation(context, { allowReadOnly: allowReadOnlyRecovery })) return false;
+    const remoteMessages = applyLocalDeletions((data || []).map(mapDbRowToMessage), deletedIds);
     state.messages = mergeMessages(state.messages, remoteMessages);
     state.ready = true;
     notifyListeners();
@@ -889,7 +1002,9 @@
         return;
       }
     }
-    const message = mapDbRowToMessage(row);
+    const deletedIds = await readLocalDeletions(context.userId, context.conversationId);
+    if (!isCurrentOperation(context) || deletedIds === null) return;
+    const message = applyLocalDeletions([mapDbRowToMessage(row)], deletedIds)[0];
     state.messages = mergeMessages(state.messages, [message]);
     notifyListeners();
     await cacheMessages(context.userId, context.conversationId, state.messages, context);
@@ -941,12 +1056,26 @@
     await window.RealtimeModule?.unsubscribe?.();
   }
 
-  async function sendTextMessage(text, replyId = null) {
+  async function sendMessage(payload, replyId = null) {
     const context = captureOperationContext();
-    if (!isCurrentQueueContext(context) || !text || !context.conversationId || !context.userId) {
+    if (!isCurrentQueueContext(context) || !payload?.text || !context.conversationId || !context.userId) {
       throw new Error('MessageModule is not ready or missing conversation.');
     }
-    return queueMessageFromUser(text, replyId, context);
+    return queueMessageFromUser(payload, replyId, context);
+  }
+
+  async function sendTextMessage(text, replyId = null) {
+    return sendMessage({ text, type: 'text' }, replyId);
+  }
+
+  async function sendVoiceMessage(dataUrl, mimeType = 'audio/webm', duration = 0, replyId = null) {
+    if (!/^data:audio\//i.test(dataUrl || '')) throw new Error('The voice note is not available.');
+    const extension = /ogg/i.test(mimeType) ? 'ogg' : /mp4|aac/i.test(mimeType) ? 'm4a' : 'webm';
+    return sendMessage({
+      text: 'Note vocale',
+      type: 'voice',
+      metadata: { src: dataUrl, mimeType, name: `Note vocale.${extension}`, duration }
+    }, replyId);
   }
 
   async function updateMessage(messageId, updates) {
@@ -998,10 +1127,22 @@
   }
 
   async function deleteMessage(messageId, forEveryone = false) {
-    if (!await requireOnlineSession() || !messageId) return null;
-    return updateMessage(messageId, forEveryone
-      ? { deletedForEveryone: true }
-      : { deletedForMe: true });
+    if (forEveryone) {
+      if (!await requireOnlineSession() || !messageId) return null;
+      return updateMessage(messageId, { deletedForEveryone: true });
+    }
+    const context = captureOperationContext();
+    if (!messageId || !context.userId || !context.conversationId || !state.ready) return null;
+    const message = state.messages.find(item => String(item.id) === String(messageId));
+    if (!message) return null;
+    if (!await persistLocalDeletion(context, messageId)) return null;
+    state.messages = state.messages.map(item => String(item.id) === String(messageId)
+      ? { ...item, deletedForMe: true } : item);
+    notifyListeners();
+    if (window.navigator?.onLine !== false && isCurrentOperation(context)) {
+      await cacheMessages(context.userId, context.conversationId, state.messages, context);
+    }
+    return state.messages.find(item => String(item.id) === String(messageId));
   }
 
   async function importMessages(messages) {
@@ -1264,6 +1405,7 @@
     initialize,
     reset,
     sendTextMessage,
+    sendVoiceMessage,
     retryQueuedMessage,
     updateMessage,
     addReaction,

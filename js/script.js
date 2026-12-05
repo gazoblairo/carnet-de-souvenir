@@ -1595,6 +1595,13 @@ let messageTypingTimer = null;
 let activeMessageView = 'all';
 let activeMessageMediaType = null;
 let isSendingMessage = false;
+let voiceRecorder = null;
+let voiceRecorderStream = null;
+let voiceRecorderChunks = [];
+let voiceRecorderStartedAt = 0;
+let voiceRecorderTimer = null;
+let voiceRecordingCancelled = false;
+let voiceDraft = null;
 const MESSAGE_SETTINGS_DEFAULTS = {
   background: 'sunset',
   backgroundMode: 'preset',
@@ -2336,8 +2343,13 @@ function getMessageContentMarkup(message, allMessages) {
     return `<div class="message-attachment">📄 <strong>${escapeHtml(message.metadata.name)}</strong></div>`;
   }
 
-  if (message.type === 'voice' && message.metadata?.name) {
-    return `<div class="message-attachment">🎤 <strong>${escapeHtml(message.metadata.name)}</strong></div>`;
+  if (message.type === 'voice') {
+    const src = message.metadata?.src;
+    if (src && /^data:audio\//i.test(src)) {
+      const duration = Number(message.metadata?.duration);
+      return `<div class="message-attachment message-voice-attachment"><span>🎤 ${escapeHtml(message.metadata?.name || 'Note vocale')}</span><audio controls preload="none" src="${escapeHtml(src)}" aria-label="Écouter la note vocale"${Number.isFinite(duration) && duration > 0 ? ` data-duration="${duration}"` : ''}></audio></div>`;
+    }
+    return `<div class="message-attachment">🎤 <strong>${escapeHtml(message.metadata?.name || 'Note vocale')}</strong></div>`;
   }
 
   const replyMarkup = message.replyTo ? (() => {
@@ -2368,7 +2380,7 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
   const visible = messages
     .filter(message => {
       if (message.deletedForEveryone) return false;
-      if (message.deletedForMe && message.sender === 'me') return false;
+      if (message.deletedForMe) return false;
       if (activeMessageView === 'favorites' && !message.favorite) return false;
       if (activeMessageView === 'pinned' && !message.pinned) return false;
       if (activeMessageMediaType === 'file' && !['document', 'music', 'voice'].includes(message.type)) return false;
@@ -2487,6 +2499,17 @@ function resizeMessageComposer(composer) {
   composer.style.height = `${Math.min(composer.scrollHeight, 140)}px`;
 }
 
+function updateMessageSendButtonMode(composer = document.getElementById('messageComposer')) {
+  const button = document.getElementById('messageSendBtn');
+  if (!button || voiceRecorder?.state === 'recording') return;
+  const hasText = !!composer?.value.trim();
+  button.textContent = voiceDraft || hasText ? '➤' : '🎙';
+  const label = voiceDraft ? 'Envoyer la note vocale' : hasText ? 'Envoyer le message' : 'Enregistrer une note vocale';
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  button.dataset.mode = voiceDraft ? 'voice-send' : hasText ? 'send' : 'record';
+}
+
 function setTypingIndicator(active, label = 'Thomas est en train d\'écrire...') {
   const typing = document.getElementById('typingIndicator');
   const typingText = document.getElementById('typingText');
@@ -2538,6 +2561,7 @@ async function handleMessageAction(action, messageId, reaction = null) {
     if (composer) {
       composer.value = target.text || '';
       composer.focus();
+      updateMessageSendButtonMode(composer);
     }
     updateComposerState();
     showToast(window.I18n?.t('chat.editingEnabled') || 'Édition activée');
@@ -2705,6 +2729,7 @@ async function sendTextMessage(text) {
     resizeMessageComposer(composer);
   }
   updateComposerState();
+  updateMessageSendButtonMode(composer);
 }
 
 function readFileAsDataUrl(file) {
@@ -3440,6 +3465,119 @@ async function initMessages() {
   const joinSubmitButton = document.getElementById('joinPartnerSubmitBtn');
   const partnerCodeInput = document.getElementById('partnerCodeInput');
   const pairingJoinSection = document.getElementById('pairingJoinSection');
+  const voiceRecordingPanel = document.getElementById('voiceRecordingPanel');
+  const voiceRecordingDuration = document.getElementById('voiceRecordingDuration');
+  const voiceRecordingPreview = document.getElementById('voiceRecordingPreview');
+  const voiceRecordingCancel = document.getElementById('voiceRecordingCancel');
+
+  const updateVoiceButton = () => updateMessageSendButtonMode(composer);
+  const formatVoiceDuration = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const stopVoiceTracks = () => {
+    voiceRecorderStream?.getTracks?.().forEach(track => track.stop());
+    voiceRecorderStream = null;
+  };
+  const cancelVoiceDraft = () => {
+    if (voiceRecorder?.state === 'recording') {
+      voiceRecordingCancelled = true;
+      voiceRecorder.stop();
+    }
+    voiceDraft = null;
+    if (voiceRecorderTimer) window.clearInterval(voiceRecorderTimer);
+    voiceRecorderTimer = null;
+    if (voiceRecordingPanel) voiceRecordingPanel.hidden = true;
+    if (voiceRecordingPreview) voiceRecordingPreview.removeAttribute('src');
+    if (composer) composer.disabled = false;
+    stopVoiceTracks();
+    updateVoiceButton();
+  };
+  const blobToDataUrl = blob => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error('Lecture audio impossible.'));
+    reader.readAsDataURL(blob);
+  });
+  const startVoiceRecording = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      showToast('L’enregistrement vocal n’est pas disponible dans ce navigateur.');
+      return;
+    }
+    btn.disabled = true;
+    try {
+      voiceRecorderStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
+        .find(type => window.MediaRecorder.isTypeSupported?.(type));
+      voiceRecorder = new window.MediaRecorder(voiceRecorderStream, mimeType ? { mimeType, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 });
+      voiceRecorderChunks = [];
+      voiceRecordingCancelled = false;
+      voiceRecorderStartedAt = Date.now();
+      voiceRecorder.addEventListener('dataavailable', event => { if (event.data?.size) voiceRecorderChunks.push(event.data); });
+      voiceRecorder.addEventListener('stop', async () => {
+        if (voiceRecorderTimer) window.clearInterval(voiceRecorderTimer);
+        voiceRecorderTimer = null;
+        stopVoiceTracks();
+        if (voiceRecordingCancelled) { btn.disabled = false; return; }
+        const blob = new Blob(voiceRecorderChunks, { type: voiceRecorder.mimeType || mimeType || 'audio/webm' });
+        if (!blob.size) {
+          if (voiceRecordingPanel) voiceRecordingPanel.hidden = true;
+          if (composer) composer.disabled = false;
+          showToast('Aucun son n’a été enregistré.');
+          btn.disabled = false;
+          updateVoiceButton();
+          return;
+        }
+        if (blob.size > 600 * 1024) {
+          if (voiceRecordingPanel) voiceRecordingPanel.hidden = true;
+          if (composer) composer.disabled = false;
+          voiceRecorderChunks = [];
+          showToast('Cette note est trop longue pour l’envoi fiable. Enregistrez un extrait plus court.');
+          btn.disabled = false;
+          updateVoiceButton();
+          return;
+        }
+        try {
+          const src = await blobToDataUrl(blob);
+          voiceDraft = { src, mimeType: blob.type || mimeType || 'audio/webm', duration: Math.max(1, Math.round((Date.now() - voiceRecorderStartedAt) / 1000)) };
+          if (voiceRecordingPreview) voiceRecordingPreview.src = src;
+          if (voiceRecordingDuration) voiceRecordingDuration.textContent = `Écouter avant l’envoi · ${formatVoiceDuration(voiceDraft.duration)}`;
+          if (voiceRecordingPanel) voiceRecordingPanel.hidden = false;
+          if (composer) composer.disabled = true;
+          btn.disabled = false;
+          updateVoiceButton();
+        } catch (error) {
+          console.warn('Could not prepare the voice note preview:', error);
+          showToast('Impossible de préparer l’écoute de cette note.');
+          if (composer) composer.disabled = false;
+          if (voiceRecordingPanel) voiceRecordingPanel.hidden = true;
+          btn.disabled = false;
+          updateVoiceButton();
+        }
+      });
+      voiceRecorder.start(250);
+      if (voiceRecordingPanel) voiceRecordingPanel.hidden = false;
+      if (voiceRecordingDuration) voiceRecordingDuration.textContent = 'Enregistrement · 0:00';
+      if (composer) composer.disabled = true;
+      btn.textContent = '■';
+      btn.disabled = false;
+      btn.setAttribute('aria-label', 'Arrêter l’enregistrement');
+      btn.title = 'Arrêter l’enregistrement';
+      btn.dataset.mode = 'recording';
+      voiceRecorderTimer = window.setInterval(() => {
+        const elapsed = Math.floor((Date.now() - voiceRecorderStartedAt) / 1000);
+        if (voiceRecordingDuration) voiceRecordingDuration.textContent = `Enregistrement · ${formatVoiceDuration(elapsed)}`;
+        if (elapsed >= 45 && voiceRecorder?.state === 'recording') {
+          btn.disabled = true;
+          voiceRecorder.stop();
+          showToast('La durée maximale de 45 secondes est atteinte. Écoutez votre note avant de l’envoyer.');
+        }
+      }, 250);
+    } catch (error) {
+      stopVoiceTracks();
+      btn.disabled = false;
+      console.warn('Could not start voice recording:', error);
+      showToast('Autorisez le microphone pour enregistrer une note vocale.');
+    }
+  };
+  voiceRecordingCancel?.addEventListener('click', cancelVoiceDraft);
 
   document.getElementById('messagesBackBtn')?.addEventListener('click', () => {
     navigateBackInApp();
@@ -3447,6 +3585,38 @@ async function initMessages() {
 
   if (btn) {
     btn.addEventListener('click', async () => {
+      if (voiceRecorder?.state === 'recording') {
+        btn.disabled = true;
+        voiceRecorder.stop();
+        return;
+      }
+      if (voiceDraft) {
+        const messageState = window.MessageModule?.getState?.();
+        if (!messageState?.conversationId) {
+          showToast(window.I18n?.t('profile.pairRequired') || 'Vous devez d’abord lier votre compte à votre partenaire.');
+          return;
+        }
+        btn.disabled = true;
+        try {
+          const result = await window.MessageModule.sendVoiceMessage(voiceDraft.src, voiceDraft.mimeType, voiceDraft.duration, activeReplyMessageId);
+          if (result?.saved) {
+            voiceDraft = null;
+            if (voiceRecordingPanel) voiceRecordingPanel.hidden = true;
+            if (voiceRecordingPreview) voiceRecordingPreview.removeAttribute('src');
+            if (composer) composer.disabled = false;
+            activeReplyMessageId = null;
+            updateComposerState();
+            showToast(result.status === 'sent' ? 'Note vocale envoyée.' : 'Note vocale enregistrée. En attente de connexion pour l’envoi.');
+          } else showToast('La note vocale n’a pas pu être sauvegardée sur cet appareil.');
+        } catch (error) {
+          console.warn('Failed to send voice note:', error);
+          showToast('Impossible d’envoyer la note vocale. Elle reste prête à être réessayée.');
+        } finally {
+          btn.disabled = false;
+          updateVoiceButton();
+        }
+        return;
+      }
       const messageState = window.MessageModule?.getState?.();
       if (!messageState?.conversationId) {
         showToast(window.I18n?.t('profile.pairRequired') || 'Vous devez d\'abord lier votre compte à votre partenaire.');
@@ -3460,7 +3630,7 @@ async function initMessages() {
           showToast(window.I18n?.t('profile.sendFailed') || 'Impossible d\'envoyer le message.');
         }
       } else {
-        composer?.focus();
+        await startVoiceRecording();
       }
     });
   }
@@ -3477,11 +3647,12 @@ async function initMessages() {
         }
       }
     });
-    composer.addEventListener('input', () => resizeMessageComposer(composer));
+    composer.addEventListener('input', () => { resizeMessageComposer(composer); updateVoiceButton(); });
     composer.addEventListener('focus', () => {
       requestAnimationFrame(() => composer.scrollIntoView({ block: 'nearest' }));
     });
   }
+  updateVoiceButton();
 
   const updateMessagesViewportHeight = () => {
     const viewport = window.visualViewport;
@@ -3502,6 +3673,7 @@ async function initMessages() {
       if (composer) {
         composer.value += button.dataset.emoji || '';
         resizeMessageComposer(composer);
+        updateMessageSendButtonMode(composer);
         composer.focus();
       }
       button.closest('.message-emoji-picker')?.removeAttribute('open');
@@ -3729,11 +3901,6 @@ async function initMessages() {
   initMessageSettingsPanel();
   updateMessagesPairingUI();
 
-  if (window.MessageModule && typeof window.MessageModule.initialize === 'function') {
-    await window.MessageModule.initialize();
-  }
-  updateMessagesPairingUI();
-
   if (window.MessageModule && typeof window.MessageModule.onMessagesUpdated === 'function') {
     window.MessageModule.onMessagesUpdated(() => {
       renderMessages('', 'date_desc', true);
@@ -3741,6 +3908,12 @@ async function initMessages() {
       updateStats();
       updateMessageSettingsSummary();
     });
+  }
+
+  if (window.MessageModule && typeof window.MessageModule.initialize === 'function') {
+    void window.MessageModule.initialize()
+      .then(() => updateMessagesPairingUI())
+      .catch(error => console.warn('Message synchronization will continue in the background:', error));
   }
 
   updateMessageSettingsSummary();

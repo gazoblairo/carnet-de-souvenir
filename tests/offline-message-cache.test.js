@@ -155,6 +155,13 @@ function makePersistentIndexedDB() {
         userId, coupleId: null, conversationId, updatedAt: Date.now()
       });
     },
+    seedLocalDeletion(userId, conversationId, messageId) {
+      const store = stores.get('local_deletions');
+      assert.ok(store, 'the local deletion object store must be initialized first');
+      store.records.set(JSON.stringify([userId, conversationId, String(messageId)]), {
+        userId, conversationId, messageId: String(messageId), deletedAt: Date.now()
+      });
+    },
     hasMessage(userId, conversationId, messageId) {
       return stores.get('messages')?.records.has(
         JSON.stringify([userId, conversationId, String(messageId)])
@@ -327,8 +334,8 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
     normalizeMessage: message => ({
       sender: 'partner', type: 'text', status: 'sent', createdAt: Date.now(), ...message
     }),
-    createMessagePayload: (text, type, attachment, replyTo) => ({
-      id: `local-${Date.now()}`, text, type, attachment, replyTo, createdAt: Date.now()
+    createMessagePayload: (text, type, metadata, replyTo) => ({
+      id: `local-${Date.now()}`, text, type, metadata, replyTo, createdAt: Date.now()
     }),
     showToast() {},
     setTimeout(callback) {
@@ -741,6 +748,228 @@ test('un message en attente est restauré après fermeture et redémarrage hors 
   assert.equal(restored?.deliveryState, 'queued');
   assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), true);
   assert.equal(reopened.counters().insertCalls, 0);
+});
+
+test('une note vocale hors ligne garde son audio dans le cache et rejoint la file existante', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({
+    database, storage, online: false, session: makeSession('user-a'), getSessionError: new Error('offline')
+  });
+  await offline.window.MessageModule.initialize();
+
+  const src = 'data:audio/webm;base64,AAECAwQ=';
+  const queued = await offline.window.MessageModule.sendVoiceMessage(src, 'audio/webm', 4);
+  assert.equal(queued.status, 'queued');
+  assert.equal(queued.saved, true);
+  assert.equal(queued.message.type, 'voice');
+  assert.equal(queued.message.metadata.src, src);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), true);
+
+  const reopened = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await reopened.window.MessageModule.initialize();
+  const restored = reopened.window.MessageModule.getMessage(queued.message.id);
+  assert.equal(restored?.type, 'voice');
+  assert.equal(restored?.metadata?.src, src);
+  assert.equal(reopened.counters().insertCalls, 0);
+
+  offline.setGetSessionError(null);
+  offline.setOnline(true);
+  await offline.emit('online');
+  await settle();
+  assert.equal(offline.counters().insertCalls, 1);
+  assert.equal(offline.insertedRows[0].id, queued.message.id);
+  assert.equal(offline.insertedRows[0].content, src);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), false);
+
+  await offline.emit('online');
+  await settle();
+  assert.equal(offline.counters().insertCalls, 1);
+});
+
+test('un vocal en attente supprimé est retiré de l’outbox et ne part pas à la reconnexion', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await offline.window.MessageModule.initialize();
+  const queued = await offline.window.MessageModule.sendVoiceMessage('data:audio/webm;base64,AAECAwQ=', 'audio/webm', 3);
+  const unrelated = await offline.window.MessageModule.sendTextMessage('message qui doit rester en attente');
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), true);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', unrelated.message.id), true);
+
+  assert.equal((await offline.window.MessageModule.deleteMessage(queued.message.id, false)).deletedForMe, true);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), false);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', unrelated.message.id), true);
+  assert.equal(database.listOutbox('user-a', 'conversation-user-a').length, 1);
+
+  offline.setOnline(true);
+  offline.setGetSessionError(null);
+  offline.setSession(makeSession('user-a'));
+  await offline.emit('online');
+  await settle();
+  assert.equal(offline.counters().insertCalls, 1);
+  assert.equal(offline.insertedRows[0].id, unrelated.message.id);
+  assert.equal(offline.insertedRows[0].message_type, 'text');
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', unrelated.message.id), false);
+});
+
+test('un vocal supprimé reste absent de l’outbox après fermeture et réouverture', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const first = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await first.window.MessageModule.initialize();
+  const queued = await first.window.MessageModule.sendVoiceMessage('data:audio/webm;base64,AQID', 'audio/webm', 2);
+  await first.window.MessageModule.deleteMessage(queued.message.id, false);
+
+  const reopenedOffline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await reopenedOffline.window.MessageModule.initialize();
+  assert.equal(reopenedOffline.window.MessageModule.getMessage(queued.message.id).deletedForMe, true);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), false);
+
+  const reopenedOnline = makeApp({ database, storage, online: true, session: makeSession('user-a') });
+  await reopenedOnline.window.MessageModule.initialize();
+  await settle();
+  assert.equal(reopenedOnline.counters().insertCalls, 0);
+  assert.equal(database.listOutbox('user-a', 'conversation-user-a').length, 0);
+});
+
+test('la synchronisation nettoie une entrée d’outbox déjà marquée supprimée localement', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await offline.window.MessageModule.initialize();
+  const queued = await offline.window.MessageModule.sendVoiceMessage('data:audio/webm;base64,AQID', 'audio/webm', 2);
+  database.seedLocalDeletion('user-a', 'conversation-user-a', queued.message.id);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), true);
+
+  const reopened = makeApp({ database, storage, online: true, session: makeSession('user-a') });
+  await reopened.window.MessageModule.initialize();
+  await settle();
+  assert.equal(reopened.counters().insertCalls, 0);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), false);
+});
+
+test('une suppression pendant un INSERT en cours n’annule pas la requête mais bloque toute reprise après échec', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await offline.window.MessageModule.initialize();
+  const queued = await offline.window.MessageModule.sendVoiceMessage('data:audio/webm;base64,AQID', 'audio/webm', 2);
+
+  const deferredInsert = makeDeferred();
+  const online = makeApp({ database, storage, online: true, session: makeSession('user-a'), deferredInsert });
+  await online.window.MessageModule.initialize();
+  await settle();
+  assert.equal(online.insertedRows.length, 1, 'l’INSERT doit être parti avant la suppression');
+  await online.window.MessageModule.deleteMessage(queued.message.id, false);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), false);
+
+  deferredInsert.resolve({ data: null, error: { status: 503, message: 'échec temporaire après départ' } });
+  await settle();
+  assert.equal(online.window.MessageModule.getMessage(queued.message.id).deletedForMe, true);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), false);
+
+  await online.emit('online');
+  await settle();
+  assert.equal(online.counters().insertCalls, 1, 'aucune nouvelle tentative ne doit partir');
+});
+
+test('la suppression locale d’un vocal déjà envoyé ne modifie pas Supabase', async () => {
+  const app = await seedAccount(makePersistentIndexedDB(), new Map(), 'user-a');
+  const sent = await app.window.MessageModule.sendVoiceMessage('data:audio/webm;base64,AQID', 'audio/webm', 2);
+  assert.equal(sent.status, 'sent');
+  const updatesBeforeDelete = app.counters().updateCalls;
+  const deleted = await app.window.MessageModule.deleteMessage(sent.message.id, false);
+  assert.equal(deleted.deletedForMe, true);
+  assert.equal(app.counters().updateCalls, updatesBeforeDelete);
+});
+
+test('supprimer pour tout le monde conserve la mise à jour distante existante', async () => {
+  const app = await seedAccount(makePersistentIndexedDB(), new Map(), 'user-a');
+  const messageId = 'message-user-a';
+  const deleted = await app.window.MessageModule.deleteMessage(messageId, true);
+  assert.equal(app.counters().updateCalls, 1);
+  assert.equal(deleted.deletedForEveryone, true);
+});
+
+test('un vocal reçu depuis Supabase est restauré en lecteur audio', async () => {
+  const database = makePersistentIndexedDB();
+  const src = 'data:audio/webm;base64,AQIDBA==';
+  const app = makeApp({
+    database,
+    online: true,
+    session: makeSession('user-a'),
+    messagesByUser: {
+      'user-a': [{
+        id: 'voice-from-partner',
+        conversation_id: 'conversation-user-a',
+        sender_id: 'partner-user',
+        content: src,
+        message_type: 'voice',
+        created_at: '2026-01-01T00:00:00.000Z'
+      }]
+    }
+  });
+  await app.window.MessageModule.initialize();
+  const voice = app.window.MessageModule.getMessage('voice-from-partner');
+  assert.equal(voice?.sender, 'partner');
+  assert.equal(voice?.type, 'voice');
+  assert.equal(voice?.text, 'Note vocale');
+  assert.equal(voice?.metadata?.src, src);
+});
+
+test('supprimer pour vous masque localement un message envoyé et reçu, persiste et ne modifie jamais Supabase', async () => {
+  for (const [senderId, messageId] of [['user-a', 'sent-local-delete'], ['partner-user', 'received-local-delete']]) {
+    const database = makePersistentIndexedDB();
+    const storage = new Map();
+    const row = {
+      id: messageId, conversation_id: 'conversation-user-a', sender_id: senderId,
+      content: 'message conservé chez le partenaire', message_type: 'text',
+      created_at: '2026-01-01T00:00:00.000Z'
+    };
+    const app = makeApp({ database, storage, online: true, session: makeSession('user-a'), messagesByUser: { 'user-a': [row] } });
+    await app.window.MessageModule.initialize();
+    assert.equal(app.window.MessageModule.getMessage(messageId).deletedForMe, false);
+
+    const deleted = await app.window.MessageModule.deleteMessage(messageId, false);
+    assert.equal(deleted.deletedForMe, true);
+    assert.equal(app.counters().updateCalls, 0);
+
+    const reopened = makeApp({ database, storage, online: true, session: makeSession('user-a'), messagesByUser: { 'user-a': [row] } });
+    await reopened.window.MessageModule.initialize();
+    assert.equal(reopened.window.MessageModule.getMessage(messageId).deletedForMe, true);
+    assert.equal(reopened.counters().updateCalls, 0);
+
+    const partner = makeApp({ database: makePersistentIndexedDB(), online: true, session: makeSession('partner-user'), messagesByUser: { 'partner-user': [row] } });
+    await partner.window.MessageModule.initialize();
+    assert.equal(partner.window.MessageModule.getMessage(messageId).deletedForMe, false);
+    assert.equal(partner.counters().updateCalls, 0);
+  }
+});
+
+test('la suppression locale reste appliquée au rechargement et aux événements Realtime', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  const row = {
+    id: 'realtime-local-delete', conversation_id: 'conversation-user-a', sender_id: 'partner-user',
+    content: 'toujours présent à distance', message_type: 'text', created_at: '2026-01-01T00:00:00.000Z'
+  };
+  const app = makeApp({ database, storage, online: true, session: makeSession('user-a'), messagesByUser: { 'user-a': [row] } });
+  await app.window.MessageModule.initialize();
+  await app.window.MessageModule.deleteMessage(row.id, false);
+  await app.realtime({ new: row });
+  assert.equal(app.window.MessageModule.getMessage(row.id).deletedForMe, true);
+  assert.equal(app.counters().updateCalls, 0);
+
+  const reopened = makeApp({ database, storage, online: true, session: makeSession('user-a'), messagesByUser: { 'user-a': [row] } });
+  await reopened.window.MessageModule.initialize();
+  assert.equal(reopened.window.MessageModule.getMessage(row.id).deletedForMe, true);
+  assert.equal(reopened.counters().updateCalls, 0);
 });
 
 test('un message en ligne utilise son UUID dans l’INSERT et sort de la file après confirmation', async () => {

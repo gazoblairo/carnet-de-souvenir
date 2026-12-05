@@ -2871,6 +2871,7 @@ html[dir="rtl"] select {
   padding: 0.5rem;
   font-size: 0.85rem;
   z-index: 150;
+  pointer-events: none;
   animation: slideUp 0.3s ease;
 }
 
@@ -3507,6 +3508,12 @@ body::after {
 
 .section.active {
   animation: fadeInUp 0.45s ease both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .section.active {
+    animation: none;
+  }
 }
 
 @keyframes fadeInUp {
@@ -7213,6 +7220,49 @@ body.messages-open #messages.active {
   cursor: not-allowed;
 }
 
+#messages .voice-recording-panel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  width: min(100%, 900px);
+  margin: 0 auto 0.55rem;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+
+#messages .voice-recording-panel[hidden] {
+  display: none;
+}
+
+#messages .voice-recording-panel audio {
+  min-width: 0;
+  width: min(100%, 320px);
+  height: 40px;
+}
+
+#messages .voice-recording-cancel {
+  min-height: 40px;
+  padding: 0.45rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--text);
+  cursor: pointer;
+}
+
+#messages .message-voice-attachment {
+  display: grid;
+  gap: 0.45rem;
+  min-width: min(220px, 100%);
+}
+
+#messages .message-voice-attachment audio {
+  width: min(100%, 280px);
+  max-width: 100%;
+  height: 40px;
+}
+
 #messages .messages-empty {
   position: absolute;
   top: 50%;
@@ -7230,9 +7280,7 @@ body.messages-open #messages.active {
 }
 
 #messages .messages-v2-tools,
-#messages .messages-v2-pairing,
 #messages .messages-v2-gate,
-#messages .messages-empty,
 #messages .message-action-btn[data-action="pin"] {
   display: none !important;
 }
