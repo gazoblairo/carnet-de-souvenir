@@ -930,7 +930,13 @@
     }
 
     if (isCurrentOperation(context)) {
-      await flushOutgoingQueue(context);
+      // The IndexedDB transaction above is the durable acceptance point. Do not
+      // keep the composer waiting on a network request; the queue listener will
+      // publish the sent state only after Supabase confirms this exact UUID.
+      void flushOutgoingQueue(context).catch(error => {
+        console.warn('Queued message remains stored after a background sync error:', error);
+        if (isCurrentOperation(context)) scheduleOutboxRetry();
+      });
     } else if (window.navigator?.onLine !== false && state.offlineReadOnly) {
       // Local persistence is complete; session recovery still gates all remote work.
       void handleNetworkRestored();

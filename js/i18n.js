@@ -1580,7 +1580,17 @@
       'chat.invitationCode': 'Code d’invitation', 'chat.backToHome': 'Retour à l’accueil',
       'chat.editPartnerPhoto': 'Modifier la photo de profil du partenaire', 'chat.editPartnerPhotoTitle': 'Modifier la photo de profil',
       'chat.photoPreviewTitle': 'Aperçu de la photo', 'chat.selectedPhotoAlt': 'Aperçu de la photo sélectionnée', 'chat.usePhoto': 'Utiliser cette photo',
-      'chat.settingsCategories': 'Catégories des paramètres'
+      'chat.settingsCategories': 'Catégories des paramètres',
+      'chat.tab.conversations': 'Conversations', 'chat.tab.performance': 'Performances',
+      'chat.conversationOrganization': 'Conversations et organisation', 'chat.performanceTitle': 'Performances',
+      'chat.performanceHelp': 'Les messages sont chargés depuis le cache local puis synchronisés avec le serveur. Les notes vocales ne sont pas préchargées par défaut.',
+      'chat.voicePreload': 'Préchargement des notes vocales', 'chat.voicePreloadNone': 'À la demande (recommandé)',
+      'chat.voicePreloadMetadata': 'Métadonnées seulement',
+      'chat.voicePreloadCaution': 'Le préchargement des métadonnées peut consommer des données mobiles. Les sons ne démarrent jamais automatiquement.',
+      'chat.messageSpacing': 'Espacement des messages', 'chat.spacingComfortable': 'Confortable',
+      'chat.spacingCompact': 'Compact', 'chat.messageAnimations': 'Animations discrètes',
+      'chat.selectMessages': '☑ Sélectionner plusieurs messages', 'chat.copySelected': 'Copier la sélection', 'chat.finishSelection': 'Terminer',
+      'chat.messagesCopied': 'Messages copiés'
     },
     en: {
       'chat.backgroundInvalid': 'Choose a valid image file.', 'chat.backgroundTooLarge': 'This image exceeds the 20 MB limit.',
@@ -1592,7 +1602,17 @@
       'chat.invitationCode': 'Invitation code', 'chat.backToHome': 'Back to home',
       'chat.editPartnerPhoto': 'Change partner profile photo', 'chat.editPartnerPhotoTitle': 'Edit profile photo',
       'chat.photoPreviewTitle': 'Photo preview', 'chat.selectedPhotoAlt': 'Preview of the selected photo', 'chat.usePhoto': 'Use this photo',
-      'chat.settingsCategories': 'Settings categories'
+      'chat.settingsCategories': 'Settings categories',
+      'chat.tab.conversations': 'Conversations', 'chat.tab.performance': 'Performance',
+      'chat.conversationOrganization': 'Conversations and organization', 'chat.performanceTitle': 'Performance',
+      'chat.performanceHelp': 'Messages load from the local cache and then sync with the server. Voice notes are not preloaded by default.',
+      'chat.voicePreload': 'Voice note preloading', 'chat.voicePreloadNone': 'On demand (recommended)',
+      'chat.voicePreloadMetadata': 'Metadata only',
+      'chat.voicePreloadCaution': 'Preloading metadata may use mobile data. Audio never starts automatically.',
+      'chat.messageSpacing': 'Message spacing', 'chat.spacingComfortable': 'Comfortable',
+      'chat.spacingCompact': 'Compact', 'chat.messageAnimations': 'Subtle animations',
+      'chat.selectMessages': '☑ Select multiple messages', 'chat.copySelected': 'Copy selected', 'chat.finishSelection': 'Done',
+      'chat.messagesCopied': 'Messages copied'
     },
     es: {
       'chat.backgroundInvalid': 'Elige un archivo de imagen válido.', 'chat.backgroundTooLarge': 'La imagen supera el límite de 20 MB.',
@@ -1604,7 +1624,17 @@
       'chat.invitationCode': 'Código de invitación', 'chat.backToHome': 'Volver al inicio',
       'chat.editPartnerPhoto': 'Cambiar la foto de perfil de la pareja', 'chat.editPartnerPhotoTitle': 'Editar foto de perfil',
       'chat.photoPreviewTitle': 'Vista previa de la foto', 'chat.selectedPhotoAlt': 'Vista previa de la foto seleccionada', 'chat.usePhoto': 'Usar esta foto',
-      'chat.settingsCategories': 'Categorías de los ajustes'
+      'chat.settingsCategories': 'Categorías de los ajustes',
+      'chat.tab.conversations': 'Conversaciones', 'chat.tab.performance': 'Rendimiento',
+      'chat.conversationOrganization': 'Conversaciones y organización', 'chat.performanceTitle': 'Rendimiento',
+      'chat.performanceHelp': 'Los mensajes se cargan desde la caché local y luego se sincronizan con el servidor. Las notas de voz no se precargan de forma predeterminada.',
+      'chat.voicePreload': 'Precarga de notas de voz', 'chat.voicePreloadNone': 'A petición (recomendado)',
+      'chat.voicePreloadMetadata': 'Solo metadatos',
+      'chat.voicePreloadCaution': 'Precargar metadatos puede consumir datos móviles. El audio nunca se inicia automáticamente.',
+      'chat.messageSpacing': 'Espaciado de mensajes', 'chat.spacingComfortable': 'Cómodo',
+      'chat.spacingCompact': 'Compacto', 'chat.messageAnimations': 'Animaciones sutiles',
+      'chat.selectMessages': '☑ Seleccionar varios mensajes', 'chat.copySelected': 'Copiar seleccionados', 'chat.finishSelection': 'Listo',
+      'chat.messagesCopied': 'Mensajes copiados'
     },
     pt: {
       'chat.backgroundInvalid': 'Escolha um ficheiro de imagem válido.', 'chat.backgroundTooLarge': 'A imagem excede o limite de 20 MB.',
@@ -1616,7 +1646,17 @@
       'chat.invitationCode': 'Código de convite', 'chat.backToHome': 'Voltar ao início',
       'chat.editPartnerPhoto': 'Alterar a fotografia de perfil do parceiro', 'chat.editPartnerPhotoTitle': 'Editar fotografia de perfil',
       'chat.photoPreviewTitle': 'Pré-visualização da fotografia', 'chat.selectedPhotoAlt': 'Pré-visualização da fotografia selecionada', 'chat.usePhoto': 'Usar esta fotografia',
-      'chat.settingsCategories': 'Categorias das definições'
+      'chat.settingsCategories': 'Categorias das definições',
+      'chat.tab.conversations': 'Conversas', 'chat.tab.performance': 'Desempenho',
+      'chat.conversationOrganization': 'Conversas e organização', 'chat.performanceTitle': 'Desempenho',
+      'chat.performanceHelp': 'As mensagens são carregadas da cache local e sincronizadas com o servidor. As notas de voz não são pré-carregadas por predefinição.',
+      'chat.voicePreload': 'Pré-carregamento de notas de voz', 'chat.voicePreloadNone': 'A pedido (recomendado)',
+      'chat.voicePreloadMetadata': 'Apenas metadados',
+      'chat.voicePreloadCaution': 'Pré-carregar metadados pode consumir dados móveis. O áudio nunca começa automaticamente.',
+      'chat.messageSpacing': 'Espaçamento das mensagens', 'chat.spacingComfortable': 'Confortável',
+      'chat.spacingCompact': 'Compacto', 'chat.messageAnimations': 'Animações discretas',
+      'chat.selectMessages': '☑ Selecionar várias mensagens', 'chat.copySelected': 'Copiar selecionadas', 'chat.finishSelection': 'Concluir',
+      'chat.messagesCopied': 'Mensagens copiadas'
     },
     de: {
       'chat.backgroundInvalid': 'Wähle eine gültige Bilddatei aus.', 'chat.backgroundTooLarge': 'Dieses Bild überschreitet die Grenze von 20 MB.',
@@ -1628,7 +1668,17 @@
       'chat.invitationCode': 'Einladungscode', 'chat.backToHome': 'Zurück zur Startseite',
       'chat.editPartnerPhoto': 'Profilfoto des Partners ändern', 'chat.editPartnerPhotoTitle': 'Profilfoto bearbeiten',
       'chat.photoPreviewTitle': 'Fotovorschau', 'chat.selectedPhotoAlt': 'Vorschau des ausgewählten Fotos', 'chat.usePhoto': 'Dieses Foto verwenden',
-      'chat.settingsCategories': 'Einstellungskategorien'
+      'chat.settingsCategories': 'Einstellungskategorien',
+      'chat.tab.conversations': 'Unterhaltungen', 'chat.tab.performance': 'Leistung',
+      'chat.conversationOrganization': 'Unterhaltungen und Organisation', 'chat.performanceTitle': 'Leistung',
+      'chat.performanceHelp': 'Nachrichten werden aus dem lokalen Cache geladen und anschließend synchronisiert. Sprachnachrichten werden standardmäßig nicht vorgeladen.',
+      'chat.voicePreload': 'Sprachnachrichten vorladen', 'chat.voicePreloadNone': 'Bei Bedarf (empfohlen)',
+      'chat.voicePreloadMetadata': 'Nur Metadaten',
+      'chat.voicePreloadCaution': 'Das Vorladen von Metadaten kann mobile Daten verbrauchen. Audio startet nie automatisch.',
+      'chat.messageSpacing': 'Nachrichtenabstand', 'chat.spacingComfortable': 'Normal',
+      'chat.spacingCompact': 'Kompakt', 'chat.messageAnimations': 'Dezente Animationen',
+      'chat.selectMessages': '☑ Mehrere Nachrichten auswählen', 'chat.copySelected': 'Auswahl kopieren', 'chat.finishSelection': 'Fertig',
+      'chat.messagesCopied': 'Nachrichten kopiert'
     },
     it: {
       'chat.backgroundInvalid': 'Scegli un file immagine valido.', 'chat.backgroundTooLarge': 'L’immagine supera il limite di 20 MB.',
@@ -1640,7 +1690,17 @@
       'chat.invitationCode': 'Codice di invito', 'chat.backToHome': 'Torna alla home',
       'chat.editPartnerPhoto': 'Modifica la foto del profilo del partner', 'chat.editPartnerPhotoTitle': 'Modifica la foto del profilo',
       'chat.photoPreviewTitle': 'Anteprima della foto', 'chat.selectedPhotoAlt': 'Anteprima della foto selezionata', 'chat.usePhoto': 'Usa questa foto',
-      'chat.settingsCategories': 'Categorie delle impostazioni'
+      'chat.settingsCategories': 'Categorie delle impostazioni',
+      'chat.tab.conversations': 'Conversazioni', 'chat.tab.performance': 'Prestazioni',
+      'chat.conversationOrganization': 'Conversazioni e organizzazione', 'chat.performanceTitle': 'Prestazioni',
+      'chat.performanceHelp': 'I messaggi vengono caricati dalla cache locale e poi sincronizzati. I messaggi vocali non vengono precaricati per impostazione predefinita.',
+      'chat.voicePreload': 'Precaricamento dei messaggi vocali', 'chat.voicePreloadNone': 'Su richiesta (consigliato)',
+      'chat.voicePreloadMetadata': 'Solo metadati',
+      'chat.voicePreloadCaution': 'Il precaricamento dei metadati può usare i dati mobili. L’audio non si avvia mai automaticamente.',
+      'chat.messageSpacing': 'Spaziatura dei messaggi', 'chat.spacingComfortable': 'Comoda',
+      'chat.spacingCompact': 'Compatta', 'chat.messageAnimations': 'Animazioni discrete',
+      'chat.selectMessages': '☑ Seleziona più messaggi', 'chat.copySelected': 'Copia selezionati', 'chat.finishSelection': 'Fine',
+      'chat.messagesCopied': 'Messaggi copiati'
     },
     ar: {
       'chat.backgroundInvalid': 'اختر ملف صورة صالحًا.', 'chat.backgroundTooLarge': 'يتجاوز حجم الصورة الحد البالغ 20 ميغابايت.',
@@ -1652,7 +1712,17 @@
       'chat.invitationCode': 'رمز الدعوة', 'chat.backToHome': 'العودة إلى الرئيسية',
       'chat.editPartnerPhoto': 'تغيير الصورة الشخصية للشريك', 'chat.editPartnerPhotoTitle': 'تعديل الصورة الشخصية',
       'chat.photoPreviewTitle': 'معاينة الصورة', 'chat.selectedPhotoAlt': 'معاينة الصورة المحددة', 'chat.usePhoto': 'استخدم هذه الصورة',
-      'chat.settingsCategories': 'فئات الإعدادات'
+      'chat.settingsCategories': 'فئات الإعدادات',
+      'chat.tab.conversations': 'المحادثات', 'chat.tab.performance': 'الأداء',
+      'chat.conversationOrganization': 'المحادثات والتنظيم', 'chat.performanceTitle': 'الأداء',
+      'chat.performanceHelp': 'تُحمّل الرسائل من الذاكرة المحلية ثم تُزامن مع الخادم. لا تُحمّل الرسائل الصوتية مسبقًا افتراضيًا.',
+      'chat.voicePreload': 'التحميل المسبق للرسائل الصوتية', 'chat.voicePreloadNone': 'عند الطلب (موصى به)',
+      'chat.voicePreloadMetadata': 'البيانات الوصفية فقط',
+      'chat.voicePreloadCaution': 'قد يستهلك تحميل البيانات الوصفية مسبقًا بيانات الهاتف. لا يبدأ الصوت تلقائيًا أبدًا.',
+      'chat.messageSpacing': 'تباعد الرسائل', 'chat.spacingComfortable': 'مريح',
+      'chat.spacingCompact': 'مضغوط', 'chat.messageAnimations': 'حركات بسيطة',
+      'chat.selectMessages': '☑ تحديد عدة رسائل', 'chat.copySelected': 'نسخ المحدد', 'chat.finishSelection': 'تم',
+      'chat.messagesCopied': 'تم نسخ الرسائل'
     },
     zh: {
       'chat.backgroundInvalid': '请选择有效的图片文件。', 'chat.backgroundTooLarge': '图片超过 20 MB 大小限制。',
@@ -1664,7 +1734,17 @@
       'chat.invitationCode': '邀请代码', 'chat.backToHome': '返回首页',
       'chat.editPartnerPhoto': '修改伴侣头像', 'chat.editPartnerPhotoTitle': '编辑头像',
       'chat.photoPreviewTitle': '照片预览', 'chat.selectedPhotoAlt': '所选照片预览', 'chat.usePhoto': '使用此照片',
-      'chat.settingsCategories': '设置类别'
+      'chat.settingsCategories': '设置类别',
+      'chat.tab.conversations': '对话', 'chat.tab.performance': '性能',
+      'chat.conversationOrganization': '对话与整理', 'chat.performanceTitle': '性能',
+      'chat.performanceHelp': '消息先从本地缓存加载，然后与服务器同步。语音消息默认不会预加载。',
+      'chat.voicePreload': '语音消息预加载', 'chat.voicePreloadNone': '按需加载（推荐）',
+      'chat.voicePreloadMetadata': '仅加载元数据',
+      'chat.voicePreloadCaution': '预加载元数据可能会消耗移动数据。音频不会自动播放。',
+      'chat.messageSpacing': '消息间距', 'chat.spacingComfortable': '舒适',
+      'chat.spacingCompact': '紧凑', 'chat.messageAnimations': '轻柔动画',
+      'chat.selectMessages': '☑ 选择多条消息', 'chat.copySelected': '复制所选内容', 'chat.finishSelection': '完成',
+      'chat.messagesCopied': '消息已复制'
     }
   };
 

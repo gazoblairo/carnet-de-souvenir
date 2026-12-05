@@ -8446,6 +8446,14 @@ body.messages-open .navbar {
 #messages .messages-v2-thread[data-bubble-style="soft"] .message-bubble { border-radius: 20px 20px 20px 6px; }
 #messages .messages-v2-thread[data-bubble-style="soft"] .message-bubble--mine { border-radius: 20px 20px 6px 20px; }
 #messages .messages-v2-thread[data-show-times="false"] .message-bubble-footer > span:last-child { display: none; }
+#messages .messages-v2-thread[data-message-spacing="compact"] .message-bubble { margin-block: 0.2rem; }
+#messages .messages-v2-thread[data-message-spacing="comfortable"] .message-bubble { margin-block: 0.55rem; }
+#messages .messages-v2-thread[data-message-animations="false"] .message-bubble { animation: none !important; transition: none !important; }
+#messages .message-bubble.is-reply-target { outline: 2px solid var(--primary); outline-offset: 3px; }
+#messages .reply-preview { width: 100%; border: 0; color: inherit; cursor: pointer; text-align: left; font: inherit; }
+#messages .messages-selection-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 0.55rem; padding: 0.45rem 0.8rem; border-bottom: 1px solid var(--border); }
+#messages .messages-selection-toolbar[hidden] { display: none; }
+#messages .message-select-control { display: inline-flex; margin-inline-end: 0.4rem; }
 
 @media (max-width: 620px) {
   #messages .messages-settings-panel {

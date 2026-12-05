@@ -39,12 +39,26 @@ test('la navigation conserve un état de démarrage unique et respecte le mouvem
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.section\.active\s*\{\s*animation:\s*none;/);
 });
 
+test('le démarrage attend un état de session sûr mais pas les vérifications de couple ou de langue', () => {
+  const startup = script.split("document.addEventListener('DOMContentLoaded', async () => {")[1] || '';
+  assert.match(startup, /if \(appStartupModulesReady && startupAuthResolved\) finishStartup\(\)/);
+  assert.match(startup, /await authInitialization/);
+  assert.match(startup, /void Promise\.resolve\(window\.I18n\?\.init\(\)\)/);
+  assert.match(startup, /void verifyCoupleForSession\(authResult\.session\)/);
+  assert.doesNotMatch(startup, /await Promise\.race\([\s\S]*?verifyCoupleForSession/);
+  assert.doesNotMatch(startup, /setTimeout\(\(\) => finishStartup/);
+  assert.match(html, /if \(method !== 'none'.*dataset\.appLockBoot = 'locked'/);
+  assert.match(html, /id="appLockScreen"[^>]*hidden/);
+  assert.match(css, /html\[data-app-lock-boot="locked"\] #app\s*\{\s*visibility:\s*hidden;/);
+  assert.match(css, /html\[data-app-lock-boot="locked"\] #appLockScreen\s*\{\s*display:\s*flex;/);
+});
+
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261205c', 'js/script.js?v=20261205c', 'js/messages.js?v=20261205d']) {
+  for (const asset of ['css/style.css?v=20261205d', 'js/script.js?v=20261205f', 'js/i18n.js?v=20261205c', 'js/messages.js?v=20261205e']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v108'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v112'/);
 });
 
 test('la synchronisation des messages ne bloque plus l’affichage de l’application au démarrage', () => {
@@ -58,4 +72,58 @@ test('la synchronisation des messages ne bloque plus l’affichage de l’applic
 
 test('la vue masque localement les messages supprimés envoyés comme reçus', () => {
   assert.match(script, /if \(message\.deletedForMe\) return false;/);
+});
+
+test('les réglages personnels de densité et d’animations sont persistés et appliqués', () => {
+  assert.match(html, /id="messageSpacingSelect"/);
+  assert.match(html, /id="messageAnimationsToggle"/);
+  assert.match(script, /messageSpacing: 'comfortable'/);
+  assert.match(script, /saveMessageSettings\(\{ messageSpacing: event\.target\.value === 'compact' \? 'compact' : 'comfortable' \}\)/);
+  assert.match(script, /saveMessageSettings\(\{ animations: event\.target\.checked \}\)/);
+  assert.match(script, /thread\.dataset\.messageSpacing/);
+  assert.match(script, /thread\.dataset\.messageAnimations/);
+});
+
+test('le panneau regroupe les réglages en six catégories et le préchargement audio est paramétrable', () => {
+  const tabMarkup = html.split('<nav class="messages-settings-tabs"')[1]?.split('</nav>')[0] || '';
+  assert.equal((tabMarkup.match(/data-settings-tab=/g) || []).length, 6);
+  assert.match(html, /id="settingsPanelPerformance"/);
+  assert.match(html, /id="messageVoicePreload"/);
+  assert.match(script, /bindSelect\('messageVoicePreload', 'voicePreload'\)/);
+  assert.match(script, /const preload = getMessageSettings\(\)\.voicePreload === 'metadata' \? 'metadata' : 'none'/);
+  for (const key of ['chat.tab.conversations', 'chat.tab.performance', 'chat.voicePreload', 'chat.selectMessages']) {
+    assert.match(fs.readFileSync(path.join(root, 'js/i18n.js'), 'utf8'), new RegExp(`'${key}':`));
+  }
+});
+
+test('le panneau média affiche une estimation de stockage sans supprimer de données', () => {
+  const estimate = script.split('async function updateMessageStorageEstimate() {')[1]?.split('\n}')[0] || '';
+  assert.match(html, /id="messageStorageEstimate"/);
+  assert.match(estimate, /navigator\.storage\?\.estimate\?\.\(\)/);
+  assert.match(estimate, /Cette estimation couvre les données du site, pas uniquement les messages/);
+  assert.doesNotMatch(estimate, /\.delete\(|\.clear\(/);
+});
+
+test('la messagerie permet de répondre par balayage et de retrouver le message cité', () => {
+  assert.match(script, /Math\.abs\(deltaX\) >= 64/);
+  assert.match(script, /handleMessageAction\('reply', swipeStart\.id\)/);
+  assert.match(script, /data-reply-target=/);
+  assert.match(script, /scrollIntoView\(\{ behavior:/);
+});
+
+test('la sélection multiple copie les messages sans action distante', () => {
+  const copyHandler = script.split("document.getElementById('copySelectedMessages')?.addEventListener('click', async () => {")[1]?.split('\n  });')[0] || '';
+  assert.match(html, /id="startMessageSelection"/);
+  assert.match(html, /id="copySelectedMessages"/);
+  assert.match(script, /const selectedMessageIds = new Set\(\)/);
+  assert.match(script, /data-select-message=/);
+  assert.match(copyHandler, /navigator\.clipboard\.writeText\(text\)/);
+  assert.doesNotMatch(copyHandler, /supabaseClient|MessageModule/);
+});
+
+test('le filtre de liens partagés fonctionne et les médias indisponibles restent désactivés', () => {
+  assert.match(html, /data-media-filter="link"[^>]*><span/);
+  assert.match(script, /activeMessageMediaType === 'link' && !\/https\?:\\\/\\\/\/i\.test/);
+  assert.match(script, /activeMessageMediaType !== 'link' && message\.type !== activeMessageMediaType/);
+  assert.match(html, /data-media-filter="video" disabled/);
 });

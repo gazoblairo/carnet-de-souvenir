@@ -1,10 +1,10 @@
-const CACHE_NAME = 'carnet-v108';
+const CACHE_NAME = 'carnet-v112';
 const ASSETS = [
   '/',
   '/index.html',
-  '/css/style.css?v=20261205c',
-  '/js/i18n.js?v=20261205b',
-  '/js/script.js?v=20261205c',
+  '/css/style.css?v=20261205d',
+  '/js/i18n.js?v=20261205c',
+  '/js/script.js?v=20261205f',
   '/js/phone-auth.js?v=20261205b',
   '/js/app-lock.js?v=20261128b',
   '/js/notifications.js?v=20261126f',
@@ -12,7 +12,7 @@ const ASSETS = [
   '/js/storage-manager.js?v=20261202b',
   '/supabase.js',
   '/js/realtime.js?v=20261203b',
-  '/js/messages.js?v=20261205d',
+  '/js/messages.js?v=20261205e',
   '/manifest.json?v=20261127-icon1',
   '/assets/icons/favicon.ico',
   '/assets/icons/favicon-32.png',

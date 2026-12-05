@@ -892,7 +892,9 @@ test('une suppression pendant un INSERT en cours n’annule pas la requête mais
 test('la suppression locale d’un vocal déjà envoyé ne modifie pas Supabase', async () => {
   const app = await seedAccount(makePersistentIndexedDB(), new Map(), 'user-a');
   const sent = await app.window.MessageModule.sendVoiceMessage('data:audio/webm;base64,AQID', 'audio/webm', 2);
-  assert.equal(sent.status, 'sent');
+  await settle();
+  assert.equal(app.window.MessageModule.getMessage(sent.message.id).deliveryState, 'sent');
+  assert.ok(['queued', 'sent'].includes(sent.status));
   const updatesBeforeDelete = app.counters().updateCalls;
   const deleted = await app.window.MessageModule.deleteMessage(sent.message.id, false);
   assert.equal(deleted.deletedForMe, true);
@@ -1010,15 +1012,65 @@ test('un message en ligne utilise son UUID dans l’INSERT et sort de la file ap
   const database = makePersistentIndexedDB();
   const app = await seedAccount(database, new Map(), 'user-a');
   const result = await app.window.MessageModule.sendTextMessage('envoyé en ligne');
-  const inserted = app.insertedRows[0];
-
-  assert.equal(result.status, 'sent');
+  assert.ok(['queued', 'sent'].includes(result.status));
   assert.equal(result.saved, true);
+  await settle();
+  const inserted = app.insertedRows[0];
+  assert.ok(inserted);
   assert.match(inserted.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   assert.equal(result.message.id, inserted.id);
   assert.equal(database.hasOutbox('user-a', 'conversation-user-a', inserted.id), false);
   assert.equal(database.hasMessage('user-a', 'conversation-user-a', inserted.id), true);
   assert.equal(app.window.MessageModule.getMessage(inserted.id).deliveryState, 'sent');
+});
+
+test('un envoi en ligne rend la main après sauvegarde et reste en attente jusqu’à confirmation', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const deferredInsert = makeDeferred();
+  const app = makeApp({ database, storage, online: true, session: makeSession('user-a'), deferredInsert });
+  await app.window.MessageModule.initialize();
+
+  let sendResolved = false;
+  const sending = app.window.MessageModule.sendTextMessage('envoi sans bloquer le compositeur')
+    .then(result => { sendResolved = true; return result; });
+  await settle();
+
+  assert.equal(sendResolved, true, 'la sauvegarde locale ne doit pas attendre la réponse réseau');
+  const result = await sending;
+  assert.equal(result.status, 'queued');
+  assert.equal(app.window.MessageModule.getMessage(result.message.id).deliveryState, 'queued');
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', result.message.id), true);
+
+  deferredInsert.resolve({ data: { ...database.listOutbox('user-a', 'conversation-user-a')[0].row, created_at: new Date().toISOString() }, error: null });
+  await settle();
+  assert.equal(app.window.MessageModule.getMessage(result.message.id).deliveryState, 'sent');
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', result.message.id), false);
+});
+
+test('un vocal en ligne est persisté sans attendre la fin de son INSERT', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const deferredInsert = makeDeferred();
+  const app = makeApp({ database, storage, online: true, session: makeSession('user-a'), deferredInsert });
+  await app.window.MessageModule.initialize();
+
+  let sendResolved = false;
+  const sending = app.window.MessageModule.sendVoiceMessage('data:audio/webm;base64,AQID', 'audio/webm', 2)
+    .then(result => { sendResolved = true; return result; });
+  await settle();
+  assert.equal(sendResolved, true);
+  const result = await sending;
+  assert.equal(result.status, 'queued');
+  assert.equal(app.window.MessageModule.getMessage(result.message.id).deliveryState, 'queued');
+  assert.equal(database.listOutbox('user-a', 'conversation-user-a')[0].row.message_type, 'audio');
+
+  deferredInsert.resolve({ data: { ...database.listOutbox('user-a', 'conversation-user-a')[0].row, created_at: new Date().toISOString() }, error: null });
+  await settle();
+  assert.equal(app.window.MessageModule.getMessage(result.message.id).deliveryState, 'sent');
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', result.message.id), false);
 });
 
 test('la reprise envoie la file après validation distante de session et conversation', async () => {
@@ -1101,7 +1153,8 @@ test('un INSERT Realtime reçu avant sa réponse confirme le même élément de 
   deferredInsert.resolve({ data: { ...queued.row, created_at: new Date().toISOString() }, error: null });
   const result = await sending;
 
-  assert.equal(result.status, 'sent');
+  assert.equal(result.status, 'queued');
+  assert.equal(app.window.MessageModule.getMessage(queued.clientMessageId).deliveryState, 'sent');
   assert.equal(app.window.MessageModule.getMessages().filter(message => message.id === queued.clientMessageId).length, 1);
 });
 
@@ -1202,11 +1255,13 @@ test('deux demandes concurrentes sont envoyées séquentiellement', async () => 
   assert.equal(insertNumber, 1);
   firstInsert.resolve();
   const [first, second] = await Promise.all([sendOne, sendTwo]);
+  await settle();
 
   assert.equal(first.saved, true);
   assert.equal(second.saved, true);
   assert.equal(insertNumber, 2, JSON.stringify(app.insertedRows));
   assert.equal(maximumActive, 1);
+  await settle();
   assert.ok(app.insertedRows.every(rows => app.window.MessageModule.getMessage(rows.id)?.deliveryState === 'sent'));
 });
 

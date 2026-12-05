@@ -12,8 +12,8 @@
   <script src="supabase.js"></script>
   <script src="js/phone-auth.js?v=20261205b"></script>
   <script src="js/realtime.js?v=20261203b"></script>
-  <script src="js/messages.js?v=20261205d"></script>
-  <script src="js/i18n.js?v=20261205b"></script>
+  <script src="js/messages.js?v=20261205e"></script>
+  <script src="js/i18n.js?v=20261205c"></script>
   <script src="js/app-lock.js?v=20261128b"></script>
   <script src="js/notifications.js?v=20261126f"></script>
   <script src="js/visual-customizer.js?v=20261126b"></script>
@@ -53,7 +53,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261205c">
+  <link rel="stylesheet" href="css/style.css?v=20261205d">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -248,11 +248,9 @@
                     <button class="messages-settings-tab is-active" type="button" role="tab" id="settingsTabAppearance" aria-selected="true" aria-controls="settingsPanelAppearance" data-settings-tab="appearance"><span>🎨</span> <span data-i18n="chat.tab.appearance">Apparence</span></button>
                     <button class="messages-settings-tab" type="button" role="tab" id="settingsTabNotifications" aria-selected="false" aria-controls="settingsPanelNotifications" data-settings-tab="notifications"><span>🔔</span> <span data-i18n="chat.tab.notifications">Notifications</span></button>
                     <button class="messages-settings-tab" type="button" role="tab" id="settingsTabPrivacy" aria-selected="false" aria-controls="settingsPanelPrivacy" data-settings-tab="privacy"><span>🔒</span> <span data-i18n="chat.tab.privacy">Confidentialité</span></button>
-                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabMessages" aria-selected="false" aria-controls="settingsPanelMessages" data-settings-tab="messages"><span>💬</span> <span data-i18n="chat.tab.messages">Messages</span></button>
-                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabOrganization" aria-selected="false" aria-controls="settingsPanelOrganization" data-settings-tab="organization"><span>📌</span> <span data-i18n="chat.tab.organization">Organisation</span></button>
+                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabOrganization" aria-selected="false" aria-controls="settingsPanelOrganization" data-settings-tab="organization"><span>💬</span> <span data-i18n="chat.tab.conversations">Conversations</span></button>
                     <button class="messages-settings-tab" type="button" role="tab" id="settingsTabMedia" aria-selected="false" aria-controls="settingsPanelMedia" data-settings-tab="media"><span>🖼️</span> <span data-i18n="chat.tab.media">Médias et fichiers</span></button>
-                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabConversation" aria-selected="false" aria-controls="settingsPanelConversation" data-settings-tab="conversation"><span>🗑️</span> <span data-i18n="chat.tab.conversation">Conversation</span></button>
-                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabAbout" aria-selected="false" aria-controls="settingsPanelAbout" data-settings-tab="about"><span>❤️</span> <span data-i18n="chat.tab.about">À propos de nous</span></button>
+                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabPerformance" aria-selected="false" aria-controls="settingsPanelPerformance" data-settings-tab="performance"><span>⚡</span> <span data-i18n="chat.tab.performance">Performances</span></button>
                   </nav>
 
                   <div class="messages-settings-content">
@@ -394,18 +392,21 @@
                       <div class="messages-setting-row"><span data-i18n="chat.typingIndicator">Indicateur de saisie</span><input type="checkbox" disabled aria-label="Indicateur de saisie non disponible" data-i18n-attr="aria-label" data-i18n-aria-label="chat.typingUnavailable"></div>
                     </section>
 
-                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelMessages" aria-labelledby="settingsTabMessages" data-settings-panel="messages" hidden>
+                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelMessages" aria-labelledby="settingsTabAppearance" data-settings-panel="appearance" hidden>
                       <h4 data-i18n="chat.customization">Personnalisation des messages</h4>
                       <label class="messages-setting-field" for="messageBubbleStyleSelect"><span data-i18n="chat.bubbleStyle">Style des bulles</span><select id="messageBubbleStyleSelect"><option value="soft" data-i18n="chat.styleSoft">Doux</option><option value="classic" data-i18n="chat.styleClassic">Classique</option><option value="compact" data-i18n="chat.styleCompact">Compact</option></select></label>
                       <label class="messages-setting-field" for="messageTextSize"><span><span data-i18n="chat.textSize">Taille du texte</span> <output id="messageTextSizeValue">16 px</output></span><input id="messageTextSize" type="range" min="14" max="20" step="1" value="16"></label>
                       <label class="messages-setting-field" for="messageReactionSet"><span data-i18n="chat.quickReactions">Réactions rapides</span><select id="messageReactionSet"><option value="classic" data-i18n="chat.reactionsClassic">Classiques</option><option value="romantic" data-i18n="chat.reactionsRomantic">Romantiques</option><option value="playful" data-i18n="chat.reactionsPlayful">Complices</option></select></label>
+                      <label class="messages-setting-field" for="messageSpacingSelect"><span data-i18n="chat.messageSpacing">Espacement des messages</span><select id="messageSpacingSelect"><option value="comfortable" data-i18n="chat.spacingComfortable">Confortable</option><option value="compact" data-i18n="chat.spacingCompact">Compact</option></select></label>
+                      <label class="messages-setting-row" for="messageAnimationsToggle"><span data-i18n="chat.messageAnimations">Animations discrètes</span><input id="messageAnimationsToggle" type="checkbox" checked></label>
                       <label class="messages-setting-row" for="messageTimeToggle"><span data-i18n="chat.showTimes">Afficher l’heure des messages</span><input id="messageTimeToggle" type="checkbox" checked></label>
                     </section>
 
                     <section class="messages-settings-view" role="tabpanel" id="settingsPanelOrganization" aria-labelledby="settingsTabOrganization" data-settings-panel="organization" hidden>
-                      <h4 data-i18n="chat.organization">Organisation</h4>
+                      <h4 data-i18n="chat.conversationOrganization">Conversations et organisation</h4>
                       <button class="messages-settings-action" type="button" data-message-filter="favorites"><span data-i18n="chat.viewFavorites">⭐ Voir les favoris</span> <span id="settingsFavoriteCount">0</span></button>
                       <button class="messages-settings-action" type="button" data-message-filter="pinned"><span data-i18n="chat.viewPinned">📌 Voir les messages épinglés</span> <span id="settingsPinnedCount">0</span></button>
+                      <button class="messages-settings-action" id="startMessageSelection" type="button" data-i18n="chat.selectMessages">☑ Sélectionner plusieurs messages</button>
                       <label class="messages-setting-field" for="settingsConversationSearch"><span data-i18n="chat.searchConversation">⌕ Rechercher dans la conversation</span><input id="settingsConversationSearch" type="search" placeholder="Un mot, un fichier…" data-i18n-attr="placeholder" data-i18n-placeholder="chat.searchPlaceholder"></label>
                       <p class="messages-settings-scope" data-i18n="chat.organizationScope">Favoris et épingles sont associés aux messages de la conversation.</p>
                     </section>
@@ -415,11 +416,12 @@
                       <button class="messages-settings-action" type="button" data-media-filter="image"><span data-i18n="chat.photos">🖼️ Photos</span> <span id="settingsPhotoCount">0</span></button>
                       <button class="messages-settings-action" type="button" data-media-filter="document"><span data-i18n="chat.files">📄 Fichiers</span> <span id="settingsFileCount">0</span></button>
                       <button class="messages-settings-action" type="button" data-media-filter="video" disabled><span data-i18n="chat.videos">🎞️ Vidéos</span> <span id="settingsVideoCount">0</span></button>
-                      <button class="messages-settings-action" type="button" data-media-filter="link" disabled><span data-i18n="chat.links">🔗 Liens partagés</span> <span id="settingsLinkCount">0</span></button>
+                      <button class="messages-settings-action" type="button" data-media-filter="link"><span data-i18n="chat.links">🔗 Liens partagés</span> <span id="settingsLinkCount">0</span></button>
+                      <p class="messages-settings-note" id="messageStorageEstimate" role="status" aria-live="polite">Estimation du stockage de cette application indisponible.</p>
                       <p class="messages-settings-note" data-i18n="chat.downloadNote">Les téléchargements sont conservés à leur emplacement d’origine; aucun gestionnaire de téléchargement n’est disponible.</p>
                     </section>
 
-                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelConversation" aria-labelledby="settingsTabConversation" data-settings-panel="conversation" hidden>
+                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelConversation" aria-labelledby="settingsTabOrganization" data-settings-panel="organization" hidden>
                       <h4 data-i18n="chat.conversationManagement">Gestion de la conversation</h4>
                       <p class="messages-settings-note" data-i18n="chat.syncNote">Les messages sont synchronisés avec Supabase. L’historique n’est pas stocké séparément sur cet appareil.</p>
                       <button class="messages-settings-action" id="exportConversationBtn" type="button" data-i18n="chat.exportConversation">⇩ Exporter la conversation (JSON)</button>
@@ -428,13 +430,20 @@
                       <p class="messages-settings-scope" data-i18n="chat.noDeleteNote">Aucune suppression de message n’est effectuée depuis ce panneau.</p>
                     </section>
 
-                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelAbout" aria-labelledby="settingsTabAbout" data-settings-panel="about" hidden>
+                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelAbout" aria-labelledby="settingsTabOrganization" data-settings-panel="organization" hidden>
                       <h4 data-i18n="chat.about">À propos de nous</h4>
                       <div class="messages-about-stat"><span data-i18n="chat.linkedSince">Conversation liée depuis</span><strong id="settingsConversationDate" data-i18n="chat.dateUnavailable">Date indisponible</strong></div>
                       <div class="messages-about-stat"><span data-i18n="chat.messagesLoaded">Messages chargés</span><strong id="settingsMessageCount">0</strong></div>
                       <div class="messages-about-stat"><span data-i18n="chat.sharedPhotos">Photos partagées</span><strong id="settingsSharedPhotoCount">0</strong></div>
                       <blockquote class="messages-romantic-note" data-i18n="chat.aboutQuote">« Chaque message est un petit morceau de notre histoire. »</blockquote>
                       <p class="messages-settings-scope" data-i18n="chat.countsScope">Les compteurs reflètent uniquement les messages chargés depuis la conversation.</p>
+                    </section>
+
+                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelPerformance" aria-labelledby="settingsTabPerformance" data-settings-panel="performance" hidden>
+                      <h4 data-i18n="chat.performanceTitle">Performances</h4>
+                      <p class="messages-settings-note" data-i18n="chat.performanceHelp">Les messages sont chargés depuis le cache local puis synchronisés avec le serveur. Les notes vocales ne sont pas préchargées par défaut.</p>
+                      <label class="messages-setting-field" for="messageVoicePreload"><span data-i18n="chat.voicePreload">Préchargement des notes vocales</span><select id="messageVoicePreload"><option value="none" data-i18n="chat.voicePreloadNone">À la demande (recommandé)</option><option value="metadata" data-i18n="chat.voicePreloadMetadata">Métadonnées seulement</option></select></label>
+                      <p class="messages-settings-scope" data-i18n="chat.voicePreloadCaution">Le préchargement des métadonnées peut consommer des données mobiles. Les sons ne démarrent jamais automatiquement.</p>
                     </section>
                   </div>
                 </div>
@@ -475,6 +484,11 @@
             <p data-i18n="chat.pairingGate">Vous devez d'abord inviter ou rejoindre votre partenaire pour utiliser les messages.</p>
           </div>
 
+          <div class="messages-selection-toolbar" id="messageSelectionToolbar" hidden>
+            <span id="messageSelectionCount" aria-live="polite">0 sélectionnés</span>
+            <button type="button" id="copySelectedMessages" disabled data-i18n="chat.copySelected">Copier</button>
+            <button type="button" id="cancelMessageSelection" data-i18n="chat.finishSelection">Terminer</button>
+          </div>
           <div class="messages-v2-thread" id="modernMessagesList"></div>
           <div class="typing-indicator" id="typingIndicator" hidden>
             <span></span><span></span><span></span>
@@ -1817,6 +1831,6 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261205c"></script>
+  <script src="js/script.js?v=20261205f"></script>
 </body>
 </html>

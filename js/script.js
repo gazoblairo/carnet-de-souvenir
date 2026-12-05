@@ -1594,6 +1594,8 @@ let activeEditMessageId = null;
 let messageTypingTimer = null;
 let activeMessageView = 'all';
 let activeMessageMediaType = null;
+let messageSelectionMode = false;
+const selectedMessageIds = new Set();
 let isSendingMessage = false;
 let voiceRecorder = null;
 let voiceRecorderStream = null;
@@ -1610,7 +1612,10 @@ const MESSAGE_SETTINGS_DEFAULTS = {
   theme: DEFAULT_SETTINGS.theme,
   textSize: 16,
   reactionSet: 'classic',
-  showTimes: true
+  showTimes: true,
+  messageSpacing: 'comfortable',
+  animations: true,
+  voicePreload: 'none'
 };
 const MESSAGE_REACTION_SETS = {
   classic: ['❤️', '😂', '😍', '👍'],
@@ -1851,6 +1856,8 @@ function applyMessageSettings() {
     thread.dataset.bubbleStyle = settings.bubbleStyle;
     thread.dataset.textSize = String(settings.textSize);
     thread.dataset.showTimes = String(settings.showTimes);
+    thread.dataset.messageSpacing = settings.messageSpacing === 'compact' ? 'compact' : 'comfortable';
+    thread.dataset.messageAnimations = String(settings.animations !== false);
     thread.style.setProperty('--message-text-size', `${settings.textSize}px`);
     const shell = thread.closest('.messages-v2-shell');
     if (shell) shell.dataset.background = settings.background;
@@ -1947,6 +1954,12 @@ function updateMessageSettingsControls(settings = getMessageSettings()) {
   });
   const timeToggle = document.getElementById('messageTimeToggle');
   if (timeToggle) timeToggle.checked = !!settings.showTimes;
+  const spacingSelect = document.getElementById('messageSpacingSelect');
+  if (spacingSelect) spacingSelect.value = settings.messageSpacing === 'compact' ? 'compact' : 'comfortable';
+  const animationsToggle = document.getElementById('messageAnimationsToggle');
+  if (animationsToggle) animationsToggle.checked = settings.animations !== false;
+  const voicePreload = document.getElementById('messageVoicePreload');
+  if (voicePreload) voicePreload.value = settings.voicePreload === 'metadata' ? 'metadata' : 'none';
   const sizeValue = document.getElementById('messageTextSizeValue');
   if (sizeValue) sizeValue.textContent = `${settings.textSize} px`;
   document.querySelectorAll('[data-message-background]').forEach(button => {
@@ -2007,6 +2020,20 @@ function updateMessageSettingsSummary() {
 
   const createdDate = document.getElementById('settingsConversationDate');
   if (createdDate) createdDate.textContent = window.I18n?.t('chat.dateUnavailable') || 'Date indisponible';
+  void updateMessageStorageEstimate();
+}
+
+async function updateMessageStorageEstimate() {
+  const output = document.getElementById('messageStorageEstimate');
+  if (!output) return;
+  try {
+    const estimate = await navigator.storage?.estimate?.();
+    if (!Number.isFinite(estimate?.usage)) throw new Error('Storage usage estimate is unavailable.');
+    const megabytes = estimate.usage / (1024 * 1024);
+    output.textContent = `Utilisation estimée pour Notre Carnet sur cet appareil : ${megabytes < 1 ? `${Math.round(estimate.usage / 1024)} Ko` : `${megabytes.toFixed(1)} Mo`}. Cette estimation couvre les données du site, pas uniquement les messages.`;
+  } catch {
+    output.textContent = 'Estimation du stockage indisponible dans ce navigateur.';
+  }
 }
 
 async function removeMessageBackgroundFromSettings() {
@@ -2198,6 +2225,7 @@ function initMessageSettingsPanel() {
   bindSelect('messageBubbleColorSelect', 'bubbleColor');
   bindSelect('messageBubbleStyleSelect', 'bubbleStyle');
   bindSelect('messageReactionSet', 'reactionSet');
+  bindSelect('messageVoicePreload', 'voicePreload');
   document.getElementById('conversationThemeSelect')?.addEventListener('change', event => {
     saveSettings({ theme: event.target.value });
     saveMessageSettings({ theme: event.target.value });
@@ -2208,10 +2236,20 @@ function initMessageSettingsPanel() {
   document.getElementById('messageTimeToggle')?.addEventListener('change', event => {
     saveMessageSettings({ showTimes: event.target.checked });
   });
+  document.getElementById('messageSpacingSelect')?.addEventListener('change', event => {
+    saveMessageSettings({ messageSpacing: event.target.value === 'compact' ? 'compact' : 'comfortable' });
+  });
+  document.getElementById('messageAnimationsToggle')?.addEventListener('change', event => {
+    saveMessageSettings({ animations: event.target.checked });
+  });
   document.getElementById('restoreMessageAppearance')?.addEventListener('click', () => {
     saveSettings({ theme: DEFAULT_SETTINGS.theme });
     saveMessageSettings({ ...MESSAGE_SETTINGS_DEFAULTS, theme: DEFAULT_SETTINGS.theme });
     showToast(window.I18n?.t('chat.appearanceRestored') || 'Apparence de la conversation restaurée.');
+  });
+  document.getElementById('startMessageSelection')?.addEventListener('click', () => {
+    setMessageSelectionMode(true);
+    closePanel();
   });
 
   search?.addEventListener('input', () => {
@@ -2347,14 +2385,15 @@ function getMessageContentMarkup(message, allMessages) {
     const src = message.metadata?.src;
     if (src && /^data:audio\//i.test(src)) {
       const duration = Number(message.metadata?.duration);
-      return `<div class="message-attachment message-voice-attachment"><span>🎤 ${escapeHtml(message.metadata?.name || 'Note vocale')}</span><audio controls preload="none" src="${escapeHtml(src)}" aria-label="Écouter la note vocale"${Number.isFinite(duration) && duration > 0 ? ` data-duration="${duration}"` : ''}></audio></div>`;
+      const preload = getMessageSettings().voicePreload === 'metadata' ? 'metadata' : 'none';
+      return `<div class="message-attachment message-voice-attachment"><span>🎤 ${escapeHtml(message.metadata?.name || 'Note vocale')}</span><audio controls preload="${preload}" src="${escapeHtml(src)}" aria-label="Écouter la note vocale"${Number.isFinite(duration) && duration > 0 ? ` data-duration="${duration}"` : ''}></audio></div>`;
     }
     return `<div class="message-attachment">🎤 <strong>${escapeHtml(message.metadata?.name || 'Note vocale')}</strong></div>`;
   }
 
   const replyMarkup = message.replyTo ? (() => {
     const replied = allMessages.find(item => item.id === message.replyTo);
-    return replied ? `<div class="reply-preview">↩ ${escapeHtml(replied.text || 'Pièce jointe')}</div>` : '';
+    return replied ? `<button class="reply-preview" type="button" data-reply-target="${escapeHtml(replied.id)}">↩ ${escapeHtml(replied.text || 'Pièce jointe')}</button>` : '';
   })() : '';
 
   return `${replyMarkup}<div>${escapeHtml(message.text || 'Message')}</div>`;
@@ -2384,7 +2423,8 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
       if (activeMessageView === 'favorites' && !message.favorite) return false;
       if (activeMessageView === 'pinned' && !message.pinned) return false;
       if (activeMessageMediaType === 'file' && !['document', 'music', 'voice'].includes(message.type)) return false;
-      if (activeMessageMediaType && activeMessageMediaType !== 'file' && message.type !== activeMessageMediaType) return false;
+      if (activeMessageMediaType === 'link' && !/https?:\/\//i.test(message.text || '')) return false;
+      if (activeMessageMediaType && activeMessageMediaType !== 'file' && activeMessageMediaType !== 'link' && message.type !== activeMessageMediaType) return false;
       if (!searchValue) return true;
       const haystack = `${message.text || ''} ${message.metadata?.name || ''} ${message.author || ''}`.toLowerCase();
       return haystack.includes(searchValue);
@@ -2395,6 +2435,7 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
 
   if (!list) return;
   list.innerHTML = '';
+  updateMessageSelectionControls();
 
   if (visible.length === 0) {
     empty.hidden = false;
@@ -2424,6 +2465,9 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
     const bubble = document.createElement('article');
     bubble.className = `message-bubble ${message.sender === 'me' ? 'message-bubble--mine' : 'message-bubble--their'}${message.pinned ? ' is-pinned' : ''}${message.favorite ? ' is-favorite' : ''}`;
     bubble.dataset.messageId = message.id;
+    const selectionMarkup = messageSelectionMode
+      ? `<label class="message-select-control"><input type="checkbox" data-select-message="${escapeHtml(message.id)}" aria-label="Sélectionner ce message"${selectedMessageIds.has(String(message.id)) ? ' checked' : ''}></label>`
+      : '';
     const reactions = Object.entries(message.reactions || {})
       .map(([emoji, count]) => `<button class="message-reaction-chip" type="button" data-action="react" data-reaction="${emoji}" data-message-id="${message.id}">${emoji} ${count}</button>`)
       .join('');
@@ -2440,6 +2484,7 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
           ? '<span aria-label="Distribué">✓ Distribué</span>'
           : '<span aria-label="Envoyé">✓ Envoyé</span>';
     bubble.innerHTML = `
+      ${selectionMarkup}
       <div class="message-bubble-header">
         <span>${message.edited ? 'Modifié' : ''}</span>
         <details class="message-more-actions">
@@ -2468,6 +2513,23 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
   });
 
   list.scrollTop = preserveScroll ? previousScrollTop : list.scrollHeight;
+  updateMessageSelectionControls();
+}
+
+function updateMessageSelectionControls() {
+  const toolbar = document.getElementById('messageSelectionToolbar');
+  const count = document.getElementById('messageSelectionCount');
+  const copyButton = document.getElementById('copySelectedMessages');
+  if (toolbar) toolbar.hidden = !messageSelectionMode;
+  if (count) count.textContent = `${selectedMessageIds.size} sélectionné${selectedMessageIds.size > 1 ? 's' : ''}`;
+  if (copyButton) copyButton.disabled = selectedMessageIds.size === 0;
+}
+
+function setMessageSelectionMode(enabled) {
+  messageSelectionMode = !!enabled;
+  if (!messageSelectionMode) selectedMessageIds.clear();
+  renderMessages('', 'date_desc', true);
+  updateMessageSelectionControls();
 }
 
 function updateComposerState() {
@@ -2715,7 +2777,11 @@ async function sendTextMessage(text) {
         || currentMessageState.conversationId !== initialMessageState.conversationId) return;
       if (result.status === 'sent') showToast(window.I18n?.t('chat.messageSent') || 'Message envoyé ✨');
       else if (result.status === 'failed') showToast('Message sauvegardé, mais envoi en échec. Vous pourrez réessayer.');
-      else showToast('Message sauvegardé. En attente de connexion pour l’envoi.');
+      else if (currentMessageState.offlineReadOnly || navigator.onLine === false) {
+        showToast('Message sauvegardé. En attente de connexion pour l’envoi.');
+      } else {
+        showToast('Message sauvegardé. Synchronisation en cours…');
+      }
     } finally {
       isSendingMessage = false;
       if (sendButton) sendButton.disabled = false;
@@ -3606,7 +3672,12 @@ async function initMessages() {
             if (composer) composer.disabled = false;
             activeReplyMessageId = null;
             updateComposerState();
-            showToast(result.status === 'sent' ? 'Note vocale envoyée.' : 'Note vocale enregistrée. En attente de connexion pour l’envoi.');
+            const currentState = window.MessageModule.getState();
+            showToast(result.status === 'sent'
+              ? 'Note vocale envoyée.'
+              : currentState.offlineReadOnly || navigator.onLine === false
+                ? 'Note vocale enregistrée. En attente de connexion pour l’envoi.'
+                : 'Note vocale enregistrée. Synchronisation en cours…');
           } else showToast('La note vocale n’a pas pu être sauvegardée sur cet appareil.');
         } catch (error) {
           console.warn('Failed to send voice note:', error);
@@ -3689,13 +3760,79 @@ async function initMessages() {
   });
 
   if (thread) {
+    thread.addEventListener('change', event => {
+      const checkbox = event.target.closest('[data-select-message]');
+      if (!checkbox) return;
+      if (checkbox.checked) selectedMessageIds.add(String(checkbox.dataset.selectMessage));
+      else selectedMessageIds.delete(String(checkbox.dataset.selectMessage));
+      updateMessageSelectionControls();
+    });
     thread.addEventListener('click', (event) => {
+      const replyPreview = event.target.closest('[data-reply-target]');
+      if (replyPreview) {
+        const targetId = replyPreview.dataset.replyTarget;
+        const searchInput = document.getElementById('messageSearch');
+        const settingsSearchInput = document.getElementById('settingsConversationSearch');
+        if (searchInput) searchInput.value = '';
+        if (settingsSearchInput) settingsSearchInput.value = '';
+        activeMessageView = 'all';
+        activeMessageMediaType = null;
+        document.querySelectorAll('.message-filter-chip').forEach(item => item.classList.toggle('active', item.dataset.view === 'all'));
+        renderMessages();
+        window.setTimeout(() => {
+          const target = Array.from(thread.querySelectorAll('.message-bubble')).find(item => item.dataset.messageId === targetId);
+          target?.scrollIntoView({ behavior: getMessageSettings().animations === false ? 'auto' : 'smooth', block: 'center' });
+          target?.classList.add('is-reply-target');
+          window.setTimeout(() => target?.classList.remove('is-reply-target'), 1200);
+        }, 0);
+        return;
+      }
       const button = event.target.closest('[data-action]');
       if (!button) return;
       const { action, messageId, reaction } = button.dataset;
       handleMessageAction(action, messageId, reaction);
     });
+    thread.addEventListener('contextmenu', event => {
+      const bubble = event.target.closest('.message-bubble');
+      if (!bubble || event.target.closest('audio, button, a, input, summary')) return;
+      event.preventDefault();
+      const actions = bubble.querySelector('.message-more-actions');
+      if (actions) actions.open = true;
+    });
+    let swipeStart = null;
+    thread.addEventListener('pointerdown', event => {
+      const bubble = event.target.closest('.message-bubble');
+      if (!bubble || event.target.closest('audio, button, a, input, summary')) {
+        swipeStart = null;
+        return;
+      }
+      swipeStart = { id: bubble.dataset.messageId, x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    });
+    thread.addEventListener('pointerup', event => {
+      if (!swipeStart || swipeStart.pointerId !== event.pointerId) return;
+      const deltaX = event.clientX - swipeStart.x;
+      const deltaY = event.clientY - swipeStart.y;
+      if (Math.abs(deltaX) >= 64 && Math.abs(deltaY) <= 40) handleMessageAction('reply', swipeStart.id);
+      swipeStart = null;
+    });
+    thread.addEventListener('pointercancel', () => { swipeStart = null; });
   }
+
+  document.getElementById('cancelMessageSelection')?.addEventListener('click', () => setMessageSelectionMode(false));
+  document.getElementById('copySelectedMessages')?.addEventListener('click', async () => {
+    const selected = getMessages().filter(message => selectedMessageIds.has(String(message.id))
+      && !message.deletedForMe && !message.deletedForEveryone);
+    const text = selected.map(message => message.text || message.metadata?.name || 'Note vocale').join('\n');
+    if (!text) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard access is unavailable.');
+      await navigator.clipboard.writeText(text);
+      showToast(window.I18n?.t('chat.messagesCopied') || 'Messages copiés');
+      setMessageSelectionMode(false);
+    } catch {
+      showToast('Impossible de copier ces messages dans ce navigateur.');
+    }
+  });
 
   if (inviteButton) {
     inviteButton.addEventListener('click', async () => {
@@ -7442,6 +7579,7 @@ function formatDate(dateStr) {
 
 document.addEventListener('DOMContentLoaded', async () => {
   let startupFinished = false;
+  let startupAuthResolved = false;
   const startupRoot = document.documentElement;
   const startupScreen = document.getElementById('appStartupScreen');
   const finishStartup = (reason = 'ready') => {
@@ -7455,12 +7593,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (reason !== 'ready') console.warn(`Application startup continued with local data after ${reason}.`);
     window.dispatchEvent(new CustomEvent('carnet:app-ready', { detail: { reason } }));
   };
-  const startupTimeout = window.setTimeout(() => finishStartup('startup timeout'), 15000);
+  const maybeFinishStartup = () => {
+    if (appStartupModulesReady && startupAuthResolved) finishStartup();
+  };
+  const startupTimeout = window.setTimeout(() => {
+    if (startupFinished || startupAuthResolved) return;
+    const startupMessage = document.getElementById('appStartupMessage');
+    if (startupMessage) startupMessage.textContent = 'Vérification sécurisée de votre session…';
+  }, 15000);
   const authInitialization = window.CarnetAuth?.initialize?.()
     || Promise.resolve({ status: 'error', error: new Error('Authentication module is unavailable.') });
 
   window.addEventListener('carnet:supabase-authenticated', async (event) => {
     const session = event.detail?.session;
+    if (session?.user?.id) {
+      startupAuthResolved = true;
+      maybeFinishStartup();
+    }
     await verifyCoupleForSession(session);
     if (appStartupModulesReady) {
       const messageState = window.MessageModule?.getState?.();
@@ -7472,7 +7621,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   try {
-    await window.I18n?.init();
+    void Promise.resolve(window.I18n?.init()).catch(error => {
+      console.warn('Language preferences will finish loading in the background:', error);
+    });
     window.addEventListener('carnet:languagechange', () => {
       updateCounter(getSettings().startDate);
       updateMessageHeader();
@@ -7522,17 +7673,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     initOffline();
     updateStats();
     appStartupModulesReady = true;
+    maybeFinishStartup();
 
     const authResult = await authInitialization;
+    if (['valid', 'absent', 'offline', 'error'].includes(authResult?.status)) {
+      startupAuthResolved = true;
+      maybeFinishStartup();
+    }
     if (authResult?.status === 'valid' && authResult.session?.user?.id) {
-      await Promise.race([
-        verifyCoupleForSession(authResult.session),
-        new Promise(resolve => window.setTimeout(resolve, 5000))
-      ]);
+      void verifyCoupleForSession(authResult.session);
     }
   } catch (error) {
-    console.error('Application startup failed; showing available local data.', error);
-  } finally {
-    finishStartup();
+    console.error('Application startup initialization failed.', error);
   }
 });
