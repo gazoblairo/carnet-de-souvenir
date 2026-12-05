@@ -54,11 +54,11 @@ test('le démarrage attend un état de session sûr mais pas les vérifications 
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261205f', 'js/script.js?v=20261205g', 'js/i18n.js?v=20261205c', 'js/messages.js?v=20261205e']) {
+  for (const asset of ['css/style.css?v=20261205f', 'js/script.js?v=20261205g', 'js/i18n.js?v=20261205c', 'js/messages.js?v=20261205e', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v114'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v115'/);
 });
 
 test('la synchronisation des messages ne bloque plus l’affichage de l’application au démarrage', () => {
@@ -149,6 +149,20 @@ test('les menus de message s’ouvrent par appui long, se ferment et restent acc
   assert.match(script, /message\.sender === 'me' && message\.type === 'text'/);
 });
 
+test('un appui extérieur ferme le menu sans laisser le clic ou Retour naviguer vers l’accueil', () => {
+  const outsidePress = script.split('const interceptOutsideMessageMenuPress = event => {')[1]?.split('\n  };')[0] || '';
+  const menuPopstate = script.split("window.addEventListener('popstate', () => {")[1]?.split('}, true);')[0] || '';
+  const navigationPopstate = script.split("window.addEventListener('popstate', event => {")[1]?.split('\n  });')[0] || '';
+  assert.match(script, /document\.addEventListener\('pointerdown', interceptOutsideMessageMenuPress, \{ capture: true, passive: false \}\)/);
+  assert.match(script, /document\.addEventListener\('touchstart', interceptOutsideMessageMenuPress, \{ capture: true, passive: false \}\)/);
+  assert.match(outsidePress, /event\.preventDefault\(\)/);
+  assert.match(outsidePress, /event\.stopImmediatePropagation\(\)/);
+  assert.match(outsidePress, /closeMessageActionMenus\(\)/);
+  assert.match(script, /if \(sameOutsideMenuPress\(event\)\)[\s\S]*?event\.stopImmediatePropagation\(\)/);
+  assert.match(menuPopstate, /if \(messageMenuHistoryEntry\) closeMessageActionMenus\(true\)/);
+  assert.match(navigationPopstate, /if \(messageMenuBackConsumed\)\s*\{\s*messageMenuBackConsumed = false;\s*return;/);
+});
+
 test('le dernier message est affiché au rendu et un contrôle permet d’y revenir', () => {
   assert.match(html, /id="messagesJumpToLatest"/);
   assert.match(script, /list\.scrollTop = preserveScroll \? previousScrollTop : list\.scrollHeight/);
@@ -173,6 +187,27 @@ test('les bulles et lecteurs vocaux ont des styles adaptés aux thèmes, aux pet
   assert.match(css, /#messages \.reply-preview\s*\{[^}]*border-inline-start/s);
   assert.match(css, /@media \(max-width: 560px\)[\s\S]*?#messages \.message-bubble/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?#messages \.message-bubble/);
+});
+
+test('les animations vocales suivent la lecture réelle et cessent dès la pause ou la fin', () => {
+  assert.match(script, /function setMessageVoiceVisualState\(audio, isPlaying\)/);
+  assert.match(script, /audio\.classList\.toggle\('is-playing', isPlaying\)/);
+  assert.match(script, /attachment\?\.classList\.toggle\('is-playing', isPlaying\)/);
+  assert.match(script, /classList\.toggle\('is-voice-playing', isPlaying\)/);
+  assert.match(script, /currentTime \/ duration \* 100/);
+  assert.match(script, /\['loadedmetadata', 'durationchange', 'timeupdate', 'seeked'\]/);
+  assert.match(script, /if \(activeVoicePlaybackAudio && activeVoicePlaybackAudio !== audio\) \{[\s\S]*?setMessageVoiceVisualState\(previousAudio, false\);[\s\S]*?previousAudio\.pause\(\)/);
+  assert.match(css, /\.message-bubble\.is-voice-playing::after[\s\S]*?animation: messageVoiceSheen/);
+  assert.match(css, /\.message-voice-attachment\.is-playing::before[\s\S]*?animation: messageVoiceWavePulse/);
+  assert.match(css, /\.message-reactions:not\(:empty\) > \.message-reaction-chip \{ animation: messageReactionArrive/);
+  assert.match(css, /data-message-animations="false"[\s\S]*?animation: none !important/);
+});
+
+test('les réactions, sélections et bulles écrites n’ont que des transitions ou animations brèves', () => {
+  assert.match(css, /#messages \.message-bubble \{ animation-duration: 360ms/);
+  assert.match(css, /#messages \.message-select-control input:checked \{ transform: scale\(1\.08\); \}/);
+  assert.match(css, /@keyframes messageReactionArrive[\s\S]*?to \{ opacity: 1; transform: translateY\(0\) scale\(1\); \}/);
+  assert.doesNotMatch(css, /#messages \.message-bubble\s*\{[^}]*animation:[^;]*infinite/s);
 });
 
 test('le second clic arrête et envoie le vocal via l’outbox existante', () => {

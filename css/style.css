@@ -11506,6 +11506,9 @@ html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
 
 #messages .message-voice-attachment {
   position: relative;
+  --voice-progress: 0%;
+  --voice-wave-active: var(--primary);
+  --voice-wave-rest: rgba(112, 85, 121, 0.28);
   gap: 0.45rem;
   min-width: min(250px, 100%);
   padding: 0.72rem 0.78rem 0.62rem;
@@ -11516,6 +11519,8 @@ html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
 }
 
 #messages .message-bubble--mine .message-voice-attachment {
+  --voice-wave-active: rgba(255, 255, 255, 0.96);
+  --voice-wave-rest: rgba(255, 255, 255, 0.35);
   border-color: rgba(255, 255, 255, 0.2);
   background: rgba(255, 255, 255, 0.12);
 }
@@ -11531,7 +11536,11 @@ html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
   content: "▂ ▅ ▃ ▇ ▄ ▂ ▆ ▃ ▅ ▂ ▄ ▇ ▃ ▅ ▂";
   display: block;
   overflow: hidden;
-  color: var(--primary);
+  color: var(--voice-wave-active);
+  background: linear-gradient(90deg, var(--voice-wave-active) 0 var(--voice-progress), var(--voice-wave-rest) var(--voice-progress) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
   font-size: 1.04rem;
   line-height: 1.15;
   letter-spacing: 0.08em;
@@ -11547,6 +11556,7 @@ html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
 :root[data-theme="dark"] #messages .message-bubble--their .message-voice-attachment {
   border-color: rgba(229, 183, 209, 0.12);
   background: rgba(255, 255, 255, 0.045);
+  --voice-wave-rest: rgba(230, 214, 232, 0.3);
 }
 
 #messages .message-voice-attachment audio,
@@ -11577,6 +11587,19 @@ html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
   background-color: rgba(255, 94, 138, 0.15);
   border-radius: 50%;
   background-color: color-mix(in srgb, var(--primary) 15%, transparent);
+}
+
+#messages .message-voice-attachment audio::-webkit-media-controls-play-button {
+  transition: transform 200ms ease, background-color 200ms ease, box-shadow 200ms ease;
+}
+
+#messages .message-voice-attachment audio.is-playing::-webkit-media-controls-play-button {
+  transform: scale(1.06);
+  box-shadow: 0 0 0 4px rgba(255, 94, 138, 0.1);
+}
+
+:root[data-theme="dark"] #messages .message-bubble--their .message-voice-attachment audio.is-playing::-webkit-media-controls-play-button {
+  box-shadow: 0 0 0 4px rgba(223, 174, 211, 0.12);
 }
 
 #messages .voice-recording-panel {
@@ -11659,4 +11682,70 @@ html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
   #messages .message-reaction-chip { transition: none; }
   #messages .message-bubble:hover,
   #messages .message-reaction-chip:hover { transform: none; }
+}
+
+@keyframes messageVoiceSheen {
+  from { background-position: 150% 0; }
+  to { background-position: -70% 0; }
+}
+
+@keyframes messageVoiceWavePulse {
+  0%, 100% { opacity: 0.72; transform: scaleY(0.94); }
+  50% { opacity: 1; transform: scaleY(1.04); }
+}
+
+@keyframes messageReactionArrive {
+  from { opacity: 0; transform: translateY(3px) scale(0.94); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+#messages .message-bubble { animation-duration: 360ms; animation-timing-function: cubic-bezier(0.2, 0.75, 0.25, 1); }
+#messages .message-bubble.is-voice-playing {
+  isolation: isolate;
+}
+#messages .message-bubble.is-voice-playing::after {
+  content: '';
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(112deg, transparent 25%, rgba(255, 255, 255, 0.025) 38%, rgba(255, 255, 255, 0.13) 51%, rgba(255, 255, 255, 0.025) 63%, transparent 76%);
+  background-size: 230% 100%;
+  animation: messageVoiceSheen 3.2s ease-in-out infinite;
+  pointer-events: none;
+}
+#messages .message-bubble.is-voice-playing > * { position: relative; z-index: 1; }
+#messages .message-voice-attachment.is-playing::before {
+  transform-origin: center;
+  animation: messageVoiceWavePulse 1.5s ease-in-out infinite;
+}
+#messages .message-reactions:not(:empty) > .message-reaction-chip { animation: messageReactionArrive 190ms ease-out both; }
+#messages .message-bubble.is-reply-target {
+  transition: outline-color 180ms ease, box-shadow 180ms ease;
+  box-shadow: 0 0 0 4px rgba(255, 94, 138, 0.1), 0 8px 24px rgba(52, 34, 57, 0.075);
+}
+#messages .message-select-control input { transition: transform 140ms ease; }
+#messages .message-select-control input:checked { transform: scale(1.08); }
+
+#messages .messages-v2-thread[data-message-animations="false"] .message-voice-attachment.is-playing::before,
+#messages .messages-v2-thread[data-message-animations="false"] .message-bubble.is-voice-playing::after,
+#messages .messages-v2-thread[data-message-animations="false"] .message-reactions:not(:empty) > .message-reaction-chip {
+  animation: none !important;
+}
+#messages .messages-v2-thread[data-message-animations="false"] .message-reaction-chip,
+#messages .messages-v2-thread[data-message-animations="false"] .message-select-control input,
+#messages .messages-v2-thread[data-message-animations="false"] .message-voice-attachment audio::-webkit-media-controls-play-button {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #messages .message-bubble { animation: none !important; transition: none !important; }
+  #messages .message-reactions:not(:empty) > .message-reaction-chip { animation: none !important; }
+  #messages .message-voice-attachment.is-playing::before,
+  #messages .message-bubble.is-voice-playing::after,
+  #messages .message-reactions:not(:empty) > .message-reaction-chip { animation: none !important; }
+  #messages .message-select-control input,
+  #messages .message-voice-attachment audio::-webkit-media-controls-play-button { transition: none; }
+  #messages .message-select-control input:checked,
+  #messages .message-voice-attachment audio.is-playing::-webkit-media-controls-play-button { transform: none; }
 }

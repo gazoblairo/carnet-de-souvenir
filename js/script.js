@@ -952,7 +952,15 @@ function stopVoicePlaybackForMusicCommand() {
   const voiceAudio = activeVoicePlaybackAudio;
   activeVoicePlaybackAudio = null;
   voiceMusicResumeState = null;
+  setMessageVoiceVisualState(voiceAudio, false);
   voiceAudio.pause();
+}
+
+function setMessageVoiceVisualState(audio, isPlaying) {
+  const attachment = audio.closest('.message-voice-attachment');
+  audio.classList.toggle('is-playing', isPlaying);
+  attachment?.classList.toggle('is-playing', isPlaying);
+  attachment?.closest('.message-bubble')?.classList.toggle('is-voice-playing', isPlaying);
 }
 
 function beginMessageVoicePlayback(audio) {
@@ -961,17 +969,35 @@ function beginMessageVoicePlayback(audio) {
     showToast('Arrêtez l’enregistrement avant d’écouter un vocal.');
     return;
   }
-  if (activeVoicePlaybackAudio && activeVoicePlaybackAudio !== audio) activeVoicePlaybackAudio.pause();
+  if (activeVoicePlaybackAudio && activeVoicePlaybackAudio !== audio) {
+    const previousAudio = activeVoicePlaybackAudio;
+    setMessageVoiceVisualState(previousAudio, false);
+    previousAudio.pause();
+  }
   activeVoicePlaybackAudio = audio;
+  setMessageVoiceVisualState(audio, true);
+  updateMessageVoiceProgress(audio);
   pauseMusicForVoice();
 }
 
 function endMessageVoicePlayback(audio) {
+  setMessageVoiceVisualState(audio, false);
   if (audio !== activeVoicePlaybackAudio) return;
   activeVoicePlaybackAudio = null;
   window.setTimeout(() => {
     if (!activeVoicePlaybackAudio && voiceRecorder?.state !== 'recording') resumeMusicAfterVoice();
   }, 0);
+}
+
+function updateMessageVoiceProgress(audio) {
+  const attachment = audio.closest('.message-voice-attachment');
+  if (!attachment) return;
+  const duration = Number(audio.duration);
+  const currentTime = Number(audio.currentTime) || 0;
+  const progress = Number.isFinite(duration) && duration > 0
+    ? Math.max(0, Math.min(100, currentTime / duration * 100))
+    : 0;
+  attachment.style.setProperty('--voice-progress', `${progress}%`);
 }
 let artworkCacheTrackId = null;
 let artworkCacheBlob = null;
@@ -1646,6 +1672,8 @@ let messageSelectionMode = false;
 const selectedMessageIds = new Set();
 let messageMenuHistoryEntry = false;
 let longPressClickBubble = null;
+let messageMenuBackConsumed = false;
+let outsideMessageMenuPressTarget = null;
 let messagesInitialLatestPositioned = false;
 let isSendingMessage = false;
 let voiceRecorder = null;
@@ -1672,7 +1700,14 @@ function closeMessageActionMenus(fromBackNavigation = false) {
   document.querySelectorAll('.message-more-actions[open]').forEach(item => { item.open = false; });
   if (messageMenuHistoryEntry) {
     messageMenuHistoryEntry = false;
-    if (!fromBackNavigation && window.history?.state?.__messageActionMenu) window.history.back();
+    if (fromBackNavigation) {
+      messageMenuBackConsumed = true;
+      window.setTimeout(() => { messageMenuBackConsumed = false; }, 1000);
+    } else if (window.history?.state?.__messageActionMenu) {
+      messageMenuBackConsumed = true;
+      window.history.back();
+      window.setTimeout(() => { messageMenuBackConsumed = false; }, 1000);
+    }
   }
 }
 const MESSAGE_SETTINGS_DEFAULTS = {
@@ -2596,6 +2631,9 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
     if (voiceAudio) {
       voiceAudio.addEventListener('play', () => beginMessageVoicePlayback(voiceAudio));
       ['pause', 'ended', 'error'].forEach(type => voiceAudio.addEventListener(type, () => endMessageVoicePlayback(voiceAudio)));
+      ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked'].forEach(type => {
+        voiceAudio.addEventListener(type, () => updateMessageVoiceProgress(voiceAudio));
+      });
     }
   });
 
@@ -3728,8 +3766,10 @@ async function initMessages() {
       });
       voiceRecorder.start(250);
       if (activeVoicePlaybackAudio) {
-        activeVoicePlaybackAudio.pause();
+        const previousVoiceAudio = activeVoicePlaybackAudio;
         activeVoicePlaybackAudio = null;
+        setMessageVoiceVisualState(previousVoiceAudio, false);
+        previousVoiceAudio.pause();
       }
       pauseMusicForVoice();
       if (voiceRecordingPanel) voiceRecordingPanel.hidden = false;
@@ -4003,21 +4043,77 @@ async function initMessages() {
     thread.addEventListener('scroll', updateMessagesJumpButton, { passive: true });
   }
 
-  document.addEventListener('click', event => {
+  const sameOutsideMenuPress = event => {
+    if (!outsideMessageMenuPressTarget) return false;
+    return (event.composedPath?.() || []).includes(outsideMessageMenuPressTarget)
+      || outsideMessageMenuPressTarget.contains?.(event.target)
+      || event.target.contains?.(outsideMessageMenuPressTarget);
+  };
+  const interceptOutsideMessageMenuPress = event => {
     const openMenu = document.querySelector('.message-more-actions[open]');
-    if (!openMenu || event.target.closest('.message-more-actions')) return;
-    if (longPressClickBubble && event.target.closest('.message-bubble') === longPressClickBubble) {
+    if (!openMenu) {
+      outsideMessageMenuPressTarget = null;
+      return;
+    }
+    if (event.target.closest?.('.message-more-actions')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    outsideMessageMenuPressTarget = event.target;
+    window.setTimeout(() => {
+      if (outsideMessageMenuPressTarget === event.target) outsideMessageMenuPressTarget = null;
+    }, 10000);
+    closeMessageActionMenus();
+  };
+  document.addEventListener('pointerdown', interceptOutsideMessageMenuPress, { capture: true, passive: false });
+  if (!window.PointerEvent) {
+    document.addEventListener('touchstart', interceptOutsideMessageMenuPress, { capture: true, passive: false });
+  }
+  const stopOutsideMessageMenuRelease = event => {
+    if (!sameOutsideMenuPress(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    const pressTarget = outsideMessageMenuPressTarget;
+    if (event.type === 'pointercancel' || event.type === 'touchcancel') {
+      outsideMessageMenuPressTarget = null;
+    } else {
+      window.setTimeout(() => {
+        if (outsideMessageMenuPressTarget === pressTarget) outsideMessageMenuPressTarget = null;
+      }, 150);
+    }
+  };
+  document.addEventListener('pointerup', stopOutsideMessageMenuRelease, { capture: true, passive: false });
+  document.addEventListener('pointercancel', stopOutsideMessageMenuRelease, { capture: true, passive: false });
+  if (!window.PointerEvent) {
+    document.addEventListener('touchend', stopOutsideMessageMenuRelease, { capture: true, passive: false });
+    document.addEventListener('touchcancel', stopOutsideMessageMenuRelease, { capture: true, passive: false });
+  }
+  document.addEventListener('click', event => {
+    if (sameOutsideMenuPress(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      outsideMessageMenuPressTarget = null;
+      return;
+    }
+    const openMenu = document.querySelector('.message-more-actions[open]');
+    if (!openMenu || event.target.closest?.('.message-more-actions')) return;
+    if (longPressClickBubble && event.target.closest?.('.message-bubble') === longPressClickBubble) {
       longPressClickBubble = null;
       return;
     }
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
     closeMessageActionMenus();
-  });
+  }, true);
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && document.querySelector('.message-more-actions[open]')) closeMessageActionMenus();
   });
   window.addEventListener('popstate', () => {
     if (messageMenuHistoryEntry) closeMessageActionMenus(true);
-  });
+  }, true);
   document.addEventListener('toggle', event => {
     if (!event.target.matches?.('.message-more-actions')) return;
     if (event.target.open && !messageMenuHistoryEntry && window.history?.pushState) {
@@ -5256,6 +5352,10 @@ function initNavigation() {
   window.addEventListener('carnet:languagechange', () => updateSmartNavigation());
 
   window.addEventListener('popstate', event => {
+    if (messageMenuBackConsumed) {
+      messageMenuBackConsumed = false;
+      return;
+    }
     const player = document.getElementById('playlistPlayer');
     if (player?.classList.contains('is-vinyl-fullscreen')) {
       appBackSentinelActive = !!event.state?.[APP_BACK_SENTINEL_KEY];

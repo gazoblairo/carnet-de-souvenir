@@ -1,4 +1,4 @@
-const CACHE_NAME = 'carnet-v114';
+const CACHE_NAME = 'carnet-v115';
 const ASSETS = [
   '/',
   '/index.html',
@@ -7,7 +7,7 @@ const ASSETS = [
   '/js/script.js?v=20261205g',
   '/js/phone-auth.js?v=20261205b',
   '/js/app-lock.js?v=20261128b',
-  '/js/notifications.js?v=20261126f',
+  '/js/notifications.js?v=20261205a',
   '/js/visual-customizer.js?v=20261126b',
   '/js/storage-manager.js?v=20261202b',
   '/supabase.js',

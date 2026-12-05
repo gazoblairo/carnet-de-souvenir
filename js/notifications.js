@@ -1,10 +1,10 @@
 (function (window, document) {
   const STORAGE_PREFIX = 'carnet_notification_preferences:';
   const MAX_SOUND_BYTES = 1024 * 1024;
-  const CHANNELS = ['messages'];
+  const CHANNELS = ['messages', 'voice', 'media'];
   const DEFAULTS = {
     enabled: false,
-    channels: { messages: true },
+    channels: { messages: true, voice: true, media: true },
     soundEnabled: true,
     sound: 'soft',
     customSound: null,

@@ -15,7 +15,7 @@
   <script src="js/messages.js?v=20261205e"></script>
   <script src="js/i18n.js?v=20261205c"></script>
   <script src="js/app-lock.js?v=20261128b"></script>
-  <script src="js/notifications.js?v=20261126f"></script>
+  <script src="js/notifications.js?v=20261205a"></script>
   <script src="js/visual-customizer.js?v=20261126b"></script>
   <script src="js/storage-manager.js?v=20261202b"></script>
   <script>
@@ -310,14 +310,14 @@
                         <label class="notification-setting-row" for="notificationMessages">
                           <span data-i18n="notification.messages">Nouveaux messages</span><input id="notificationMessages" type="checkbox" data-notification-type="messages">
                         </label>
-                        <div class="notification-setting-row is-unavailable">
-                          <span><span data-i18n="notification.voice">Messages vocaux</span><small data-i18n="notification.voiceUnavailable">Aucun événement de message vocal reçu n’est actuellement disponible.</small></span>
-                          <input id="notificationVoice" type="checkbox" disabled aria-label="Indisponible" data-i18n-attr="aria-label" data-i18n-aria-label="notification.unavailable">
-                        </div>
-                        <div class="notification-setting-row is-unavailable">
-                          <span><span data-i18n="notification.media">Photos et médias partagés</span><small data-i18n="notification.mediaUnavailable">Les médias restent locaux; aucun événement de partage reçu n’est disponible.</small></span>
-                          <input id="notificationMedia" type="checkbox" disabled aria-label="Indisponible" data-i18n-attr="aria-label" data-i18n-aria-label="notification.unavailable">
-                        </div>
+                        <label class="notification-setting-row" for="notificationVoice">
+                          <span><span data-i18n="notification.voice">Messages vocaux</span><small data-i18n="notification.masterHelp">Mettre en pause ou reprendre les alertes activées ci-dessous.</small></span>
+                          <input id="notificationVoice" type="checkbox" data-notification-type="voice">
+                        </label>
+                        <label class="notification-setting-row" for="notificationMedia">
+                          <span><span data-i18n="notification.media">Photos et médias partagés</span><small data-i18n="notification.masterHelp">Mettre en pause ou reprendre les alertes activées ci-dessous.</small></span>
+                          <input id="notificationMedia" type="checkbox" data-notification-type="media">
+                        </label>
                         <div class="notification-setting-row is-unavailable">
                           <span><span data-i18n="notification.calls">Appels entrants</span><small data-i18n="notification.callsUnavailable">Aucune fonction d’appel n’est disponible dans l’application.</small></span>
                           <input type="checkbox" disabled aria-label="Indisponible" data-i18n-attr="aria-label" data-i18n-aria-label="notification.unavailable">
@@ -372,6 +372,8 @@
                         <fieldset class="notification-exceptions">
                           <legend data-i18n="notification.dndExceptions">Exceptions autorisées</legend>
                           <label for="notificationExceptionMessages"><span data-i18n="notification.messages">Nouveaux messages</span><input id="notificationExceptionMessages" type="checkbox" data-notification-exception="messages"></label>
+                          <label for="notificationExceptionVoice"><span data-i18n="notification.voice">Messages vocaux</span><input id="notificationExceptionVoice" type="checkbox" data-notification-exception="voice"></label>
+                          <label for="notificationExceptionMedia"><span data-i18n="notification.media">Photos et médias partagés</span><input id="notificationExceptionMedia" type="checkbox" data-notification-exception="media"></label>
                         </fieldset>
                       </section>
 
