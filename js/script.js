@@ -905,6 +905,9 @@ let previewMessageBackgroundUrl = null;
 let messageBackgroundLoadId = 0;
 let messageBackgroundSelectionId = 0;
 let messageBackgroundSaving = false;
+const messageAttachmentObjectUrls = new Map();
+let activeMessageAttachmentUrls = null;
+let messageMediaDraftSequence = 0;
 let profilePhotoDialogInitialized = false;
 let profilePhotoTargets = new Map();
 let activeProfilePhotoTarget = null;
@@ -1665,6 +1668,10 @@ function showToast(message) {
 
 let activeReplyMessageId = null;
 let activeEditMessageId = null;
+window.MessageReplyBridge = {
+  getId: () => activeReplyMessageId,
+  clear: () => { activeReplyMessageId = null; updateComposerState(); }
+};
 let messageTypingTimer = null;
 let activeMessageView = 'all';
 let activeMessageMediaType = null;
@@ -2475,12 +2482,52 @@ function getMessageDisplayName(sender) {
 }
 
 function getMessageContentMarkup(message, allMessages) {
-  if (message.type === 'image' && message.metadata?.src) {
-    return `<div class="message-attachment"><img class="message-image-preview-trigger" data-preview-message-image="${escapeHtml(message.id)}" src="${escapeHtml(message.metadata.src)}" alt="Photo envoyée" role="button" tabindex="0" aria-label="Agrandir l’image du message"></div>`;
+  if (message.type === 'sticker' && (message.metadata?.src || message.metadata?.localBlob || message.metadata?.path)) {
+    let src = message.metadata?.src || '';
+    if (!src && message.metadata?.localBlob && typeof URL?.createObjectURL === 'function') {
+      let cached = messageAttachmentObjectUrls.get(String(message.id));
+      if (!cached || cached.blob !== message.metadata.localBlob) {
+        if (cached) URL.revokeObjectURL(cached.url);
+        cached = { blob: message.metadata.localBlob, url: URL.createObjectURL(message.metadata.localBlob) };
+        messageAttachmentObjectUrls.set(String(message.id), cached);
+      }
+      activeMessageAttachmentUrls?.add(String(message.id));
+      src = cached.url;
+    }
+    const remote = !src && message.metadata?.bucket && message.metadata?.path;
+    return `<div class="message-attachment message-sticker-attachment"><img${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="sticker" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(message.metadata.bucket)}" data-media-path="${escapeHtml(message.metadata.path)}"` : ''} alt="${escapeHtml(message.metadata?.title || message.metadata?.name || 'Sticker')}" loading="lazy"><button type="button" data-save-sticker-id="${escapeHtml(message.id)}">Enregistrer</button></div>`;
+  }
+
+  if (message.type === 'image' && (message.metadata?.src || message.metadata?.localBlob || message.metadata?.path)) {
+    let src = message.metadata?.src || '';
+    if (!src && message.metadata?.localBlob && typeof URL?.createObjectURL === 'function') {
+      let cached = messageAttachmentObjectUrls.get(String(message.id));
+      if (!cached || cached.blob !== message.metadata.localBlob) {
+        if (cached) URL.revokeObjectURL(cached.url);
+        cached = { blob: message.metadata.localBlob, url: URL.createObjectURL(message.metadata.localBlob) };
+        messageAttachmentObjectUrls.set(String(message.id), cached);
+      }
+      activeMessageAttachmentUrls?.add(String(message.id));
+      src = cached.url;
+    }
+    const remote = !src && message.metadata?.bucket && message.metadata?.path;
+    return `<div class="message-attachment message-image-attachment"><img class="message-image-preview-trigger" data-preview-message-image="${escapeHtml(message.id)}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="image" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(message.metadata.bucket)}" data-media-path="${escapeHtml(message.metadata.path)}"` : ''} alt="${escapeHtml(message.metadata?.name || 'Photo envoyée')}" role="button" tabindex="0" aria-label="Agrandir l’image du message"></div>`;
   }
 
   if (message.type === 'music' && message.metadata?.name) {
-    return `<div class="message-attachment">🎵 <strong>${escapeHtml(message.metadata.name)}</strong></div>`;
+    let src = '';
+    if (message.metadata?.localBlob && typeof URL?.createObjectURL === 'function') {
+      let cached = messageAttachmentObjectUrls.get(String(message.id));
+      if (!cached || cached.blob !== message.metadata.localBlob) {
+        if (cached) URL.revokeObjectURL(cached.url);
+        cached = { blob: message.metadata.localBlob, url: URL.createObjectURL(message.metadata.localBlob) };
+        messageAttachmentObjectUrls.set(String(message.id), cached);
+      }
+      activeMessageAttachmentUrls?.add(String(message.id));
+      src = cached.url;
+    }
+    const remote = !src && message.metadata?.bucket && message.metadata?.path;
+    return `<div class="message-attachment message-music-attachment"><strong>🎵 ${escapeHtml(message.metadata.name)}</strong><audio controls preload="none" aria-label="Écouter ${escapeHtml(message.metadata.name)}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="music" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(message.metadata.bucket)}" data-media-path="${escapeHtml(message.metadata.path)}"` : ''}></audio></div>`;
   }
 
   if (message.type === 'document' && message.metadata?.name) {
@@ -2547,13 +2594,18 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
     });
 
   if (!list) return;
+  activeMessageAttachmentUrls = new Set();
   list.innerHTML = '';
   updateMessageSelectionControls();
 
   if (visible.length === 0) {
+    messageAttachmentObjectUrls.forEach((cached, id) => {
+      if (!activeMessageAttachmentUrls.has(id)) { URL.revokeObjectURL(cached.url); messageAttachmentObjectUrls.delete(id); }
+    });
     empty.hidden = false;
     if (typing) typing.hidden = true;
     updateMessagesJumpButton();
+    activeMessageAttachmentUrls = null;
     return;
   }
 
@@ -2635,11 +2687,33 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
         voiceAudio.addEventListener(type, () => updateMessageVoiceProgress(voiceAudio));
       });
     }
+    bindMessageMediaElements(bubble);
   });
+
+  messageAttachmentObjectUrls.forEach((cached, id) => {
+    if (!activeMessageAttachmentUrls.has(id)) { URL.revokeObjectURL(cached.url); messageAttachmentObjectUrls.delete(id); }
+  });
+  activeMessageAttachmentUrls = null;
 
   list.scrollTop = preserveScroll ? previousScrollTop : list.scrollHeight;
   updateMessagesJumpButton();
   updateMessageSelectionControls();
+}
+
+function bindMessageMediaElements(bubble) {
+  bubble.querySelectorAll('[data-message-media]').forEach(async element => {
+    const messageId = element.dataset.messageId;
+    const message = window.MessageModule?.getMessage?.(messageId);
+    if (message?.metadata?.localBlob || !element.isConnected) return;
+    const url = await window.MessageModule?.createSignedMediaUrl?.(element.dataset.mediaBucket, element.dataset.mediaPath);
+    if (!url || !element.isConnected) return;
+    element.src = url;
+    if (element.tagName === 'IMG') {
+      element.addEventListener('load', () => { void window.MessageModule?.cacheRemoteMedia?.(messageId); }, { once: true });
+    } else {
+      element.addEventListener('play', () => { void window.MessageModule?.cacheRemoteMedia?.(messageId); }, { once: true });
+    }
+  });
 }
 
 function updateMessageSelectionControls() {
@@ -3660,6 +3734,7 @@ function initMessageProfilePhotos() {
 }
 
 async function initMessages() {
+  window.StickerModule?.initialize?.();
   const btn = document.getElementById('messageSendBtn');
   const search = document.getElementById('messageSearch');
   const composer = document.getElementById('messageComposer');
@@ -3678,6 +3753,133 @@ async function initMessages() {
   const jumpToLatest = document.getElementById('messagesJumpToLatest');
   const imagePreviewDialog = document.getElementById('messageImagePreview');
   const imagePreview = document.getElementById('messageImagePreviewContent');
+  const attachmentDialog = document.getElementById('messageAttachmentMenu');
+  const photoInput = document.getElementById('messagePhotosInput');
+  const musicInput = document.getElementById('messageMusicInput');
+  const mediaDraftPanel = document.getElementById('messageMediaDraftPanel');
+  const mediaDraftList = document.getElementById('messageMediaDraftList');
+  const mediaDraftSendButton = document.getElementById('sendMessageMediaDrafts');
+  let mediaDrafts = [];
+
+  const clearMediaDrafts = () => {
+    mediaDrafts.forEach(draft => URL.revokeObjectURL(draft.previewUrl));
+    mediaDrafts = [];
+    if (mediaDraftList) mediaDraftList.replaceChildren();
+    if (mediaDraftPanel) mediaDraftPanel.hidden = true;
+  };
+  const renderMediaDrafts = () => {
+    if (!mediaDraftList || !mediaDraftPanel) return;
+    mediaDraftList.replaceChildren();
+    mediaDraftPanel.hidden = mediaDrafts.length === 0;
+    mediaDrafts.forEach(draft => {
+      const item = document.createElement('article');
+      item.className = 'message-media-draft-item';
+      if (draft.type === 'image') {
+        const image = document.createElement('img');
+        image.src = draft.previewUrl;
+        image.alt = draft.file.name;
+        item.appendChild(image);
+      } else {
+        const audio = document.createElement('audio');
+        audio.controls = true;
+        audio.preload = 'metadata';
+        audio.src = draft.previewUrl;
+        audio.setAttribute('aria-label', `Écouter ${draft.file.name} avant l’envoi`);
+        item.appendChild(audio);
+      }
+      const name = document.createElement('span');
+      name.className = 'message-media-draft-name';
+      name.textContent = `${draft.type === 'image' ? 'Photo' : 'Musique'} · ${draft.file.name}`;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'message-media-draft-remove';
+      remove.textContent = 'Retirer';
+      remove.setAttribute('aria-label', `Retirer ${draft.file.name}`);
+      remove.addEventListener('click', () => {
+        URL.revokeObjectURL(draft.previewUrl);
+        mediaDrafts = mediaDrafts.filter(itemDraft => itemDraft.id !== draft.id);
+        renderMediaDrafts();
+      });
+      item.append(name, remove);
+      mediaDraftList.appendChild(item);
+    });
+  };
+  const addMediaDrafts = (files, type) => {
+    const allowedExtensions = type === 'image'
+      ? ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif']
+      : ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus'];
+    const limit = type === 'image' ? 50 * 1024 * 1024 : 100 * 1024 * 1024;
+    const acceptedTypes = type === 'image'
+      ? ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif']
+      : null;
+    Array.from(files || []).forEach(file => {
+      const extension = file.name.split('.').pop().toLowerCase();
+      const valid = type === 'image'
+        ? acceptedTypes.includes(file.type) || allowedExtensions.includes(extension)
+        : file.type.startsWith('audio/') || allowedExtensions.includes(extension);
+      if (!valid || !file.size || file.size > limit) {
+        showToast(!valid ? `Format non pris en charge : ${file.name}` : `${file.name} dépasse la limite de ${type === 'image' ? '50' : '100'} Mio.`);
+        return;
+      }
+      mediaDrafts.push({
+        id: `draft-${Date.now()}-${++messageMediaDraftSequence}`,
+        file,
+        type,
+        previewUrl: URL.createObjectURL(file)
+      });
+    });
+    renderMediaDrafts();
+  };
+
+  document.getElementById('openMessageAttachments')?.addEventListener('click', () => {
+    if (!attachmentDialog?.open) attachmentDialog?.showModal();
+  });
+  document.getElementById('chooseMessagePhotos')?.addEventListener('click', () => {
+    attachmentDialog?.close();
+    photoInput?.click();
+  });
+  document.getElementById('chooseMessageMusic')?.addEventListener('click', () => {
+    attachmentDialog?.close();
+    musicInput?.click();
+  });
+  attachmentDialog?.addEventListener('click', event => {
+    if (event.target === attachmentDialog) attachmentDialog.close();
+  });
+  photoInput?.addEventListener('change', () => {
+    addMediaDrafts(photoInput.files, 'image');
+    photoInput.value = '';
+  });
+  musicInput?.addEventListener('change', () => {
+    addMediaDrafts(musicInput.files, 'music');
+    musicInput.value = '';
+  });
+  document.getElementById('cancelMessageMediaDrafts')?.addEventListener('click', clearMediaDrafts);
+  mediaDraftSendButton?.addEventListener('click', async () => {
+    if (!mediaDrafts.length || mediaDraftSendButton.disabled) return;
+    mediaDraftSendButton.disabled = true;
+    const failed = [];
+    try {
+      for (const draft of [...mediaDrafts]) {
+        const result = await window.MessageModule?.sendMediaFiles?.([draft.file], draft.type, activeReplyMessageId);
+        if (result?.messages?.length) {
+          URL.revokeObjectURL(draft.previewUrl);
+          mediaDrafts = mediaDrafts.filter(item => item.id !== draft.id);
+        } else {
+          failed.push(`${draft.file.name}: ${result?.errors?.[0]?.error || 'envoi indisponible'}`);
+        }
+      }
+    } catch (error) {
+      failed.push(String(error?.message || error));
+    } finally {
+      mediaDraftSendButton.disabled = false;
+      renderMediaDrafts();
+    }
+    if (failed.length) showToast(`Certains fichiers restent à envoyer. ${failed.join(' · ')}`);
+    else {
+      activeReplyMessageId = null;
+      showToast(navigator.onLine === false ? 'Fichier(s) enregistré(s), en attente de connexion.' : 'Fichier(s) ajouté(s) à la conversation.');
+    }
+  });
 
   const updateVoiceButton = () => updateMessageSendButtonMode(composer);
   const formatVoiceDuration = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;

@@ -1,10 +1,10 @@
-const CACHE_NAME = 'carnet-v115';
+const CACHE_NAME = 'carnet-v117';
 const ASSETS = [
   '/',
   '/index.html',
-  '/css/style.css?v=20261205f',
+  '/css/style.css?v=20261205h',
   '/js/i18n.js?v=20261205c',
-  '/js/script.js?v=20261205g',
+  '/js/script.js?v=20261205i',
   '/js/phone-auth.js?v=20261205b',
   '/js/app-lock.js?v=20261128b',
   '/js/notifications.js?v=20261205a',
@@ -12,7 +12,8 @@ const ASSETS = [
   '/js/storage-manager.js?v=20261202b',
   '/supabase.js',
   '/js/realtime.js?v=20261203b',
-  '/js/messages.js?v=20261205e',
+  '/js/messages.js?v=20261205g',
+  '/js/stickers.js?v=20261205a',
   '/manifest.json?v=20261127-icon1',
   '/assets/icons/favicon.ico',
   '/assets/icons/favicon-32.png',
@@ -57,6 +58,9 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  // Signed private Storage URLs are short-lived credentials. Keep external media
+  // requests out of the app-shell cache entirely.
+  if (new URL(event.request.url).origin !== self.location.origin) return;
 
   event.respondWith(
     caches.match(event.request)

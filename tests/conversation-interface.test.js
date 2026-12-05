@@ -54,11 +54,39 @@ test('le démarrage attend un état de session sûr mais pas les vérifications 
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261205f', 'js/script.js?v=20261205g', 'js/i18n.js?v=20261205c', 'js/messages.js?v=20261205e', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261205h', 'js/script.js?v=20261205i', 'js/i18n.js?v=20261205c', 'js/messages.js?v=20261205g', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v115'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v117'/);
+  assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
+});
+
+test('la bibliothèque permet les catégories, favoris, collection et création manuelle sans MediaPipe', () => {
+  const stickerModule = fs.readFileSync(path.join(root, 'js/stickers.js'), 'utf8');
+  for (const id of ['stickerLibraryDialog', 'catalogStickerGrid', 'personalStickerGrid', 'stickerPhotoInput', 'stickerEditorCanvas', 'stickerBrushSize', 'stickerZoom', 'stickerUndo', 'stickerRedo', 'stickerOutline', 'stickerDecoration']) {
+    assert.ok(html.includes(`id="${id}"`), `${id} doit exister`);
+  }
+  for (const category of ['romantique', 'mignon', 'drole', 'expressions']) assert.ok(html.includes(`data-sticker-category="${category}"`));
+  assert.match(stickerModule, /destination-in/);
+  assert.match(stickerModule, /destination-out/);
+  assert.match(stickerModule, /MAX_EDGE = 768/);
+  assert.doesNotMatch(stickerModule, /mediapipe|\.wasm|\.tflite/i);
+  assert.match(stickerModule, /carnet-sticker-library-db/);
+});
+
+test('les stickers reçus utilisent un média privé signé et peuvent être enregistrés sans supprimer le fichier partagé', () => {
+  const stickerModule = fs.readFileSync(path.join(root, 'js/stickers.js'), 'utf8');
+  const messageSource = fs.readFileSync(path.join(root, 'js/messages.js'), 'utf8');
+  assert.match(script, /message-sticker-attachment/);
+  assert.match(script, /data-message-media="sticker"/);
+  assert.match(script, /data-save-sticker-id/);
+  assert.match(stickerModule, /cacheRemoteMedia\(messageId\)/);
+  assert.match(stickerModule, /sendMediaFiles\(\[file\], 'sticker', replyId\)/);
+  assert.match(messageSource, /upsert: false/);
+  assert.match(script, /createSignedMediaUrl/);
+  assert.match(script, /MessageReplyBridge =/);
+  assert.match(stickerModule, /MessageReplyBridge\?\.getId/);
 });
 
 test('la synchronisation des messages ne bloque plus l’affichage de l’application au démarrage', () => {

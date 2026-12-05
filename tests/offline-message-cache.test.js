@@ -104,11 +104,16 @@ function makePersistentIndexedDB() {
               });
               return request;
             },
+            getAll(range) {
+              return requestFor(() => [...definition.records.values()]
+                .filter(record => !range || JSON.stringify([record.userId, record.conversationId]) === JSON.stringify(range.value))
+                .map(record => structuredClone(record)));
+            },
             index() {
               return {
                 getAll(range) {
                   return requestFor(() => [...definition.records.values()]
-                    .filter(record => JSON.stringify([record.userId, record.conversationId]) === JSON.stringify(range.value))
+                    .filter(record => !range || JSON.stringify([record.userId, record.conversationId]) === JSON.stringify(range.value))
                     .map(record => structuredClone(record)));
                 }
               };
@@ -209,7 +214,8 @@ function makeDeferred() {
 
 function makeApp({ database, storage = new Map(), online, session, getSessionError = null, getUserError = null,
   messagesError = null, messagesByUser = {}, deferredInsert = null, deferredUpdate = null,
-  deferredMessages = null, insertHandler = null, conversationIds = {}, remoteRowsById = new Map() }) {
+  deferredMessages = null, insertHandler = null, conversationIds = {}, remoteRowsById = new Map(),
+  storageUploadHandler = null, storageDownloadHandler = null }) {
   const elements = new Map();
   const documentReadyCallbacks = [];
   const windowListeners = new Map();
@@ -228,6 +234,9 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
   let firstDeferredMessages = deferredMessages;
   let firstDeferredInsert = deferredInsert;
   const insertedRows = [];
+  const storedMedia = new Map();
+  const storageUploads = [];
+  const signedMediaUrls = [];
 
   const getElement = id => {
     if (!elements.has(id)) {
@@ -274,6 +283,34 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
   };
   const supabaseClient = {
     auth,
+    storage: {
+      from(bucket) {
+        return {
+          async upload(path, blob, options) {
+            const upload = { bucket, path, blob, options };
+            storageUploads.push(upload);
+            if (storageUploadHandler) {
+              return storageUploadHandler(upload, storedMedia, storageUploads.length);
+            }
+            const key = `${bucket}/${path}`;
+            if (storedMedia.has(key)) return { data: null, error: { statusCode: '409', message: 'The resource already exists' } };
+            storedMedia.set(key, blob);
+            return { data: { path }, error: null };
+          },
+          async download(path) {
+            if (storageDownloadHandler) return storageDownloadHandler({ bucket, path }, storedMedia);
+            const blob = storedMedia.get(`${bucket}/${path}`);
+            return blob
+              ? { data: blob, error: null }
+              : { data: null, error: { statusCode: '404', message: 'Object not found' } };
+          },
+          async createSignedUrl(path, expiresIn) {
+            signedMediaUrls.push({ bucket, path, expiresIn });
+            return { data: { signedUrl: `https://signed.invalid/${bucket}/${encodeURIComponent(path)}` }, error: null };
+          }
+        };
+      }
+    },
     from(table) {
       fromCalls += 1;
       const query = {
@@ -401,6 +438,9 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
     pendingTimers: () => pendingWindowTimers.size,
     insertedRows,
     remoteRowsById,
+    storedMedia,
+    storageUploads,
+    signedMediaUrls,
     realtime(payload) { return window.RealtimeModule.fire(payload); },
     elements
   };
@@ -1306,4 +1346,237 @@ test('une écriture IndexedDB atomique échouée ne montre ni ne met en file le 
   assert.equal(offline.window.MessageModule.getMessages().some(message => message.text === 'non sauvegardé'), false);
   assert.equal(offline.counters().insertCalls, 0);
   assert.equal(database.listOutbox('user-a', 'conversation-user-a').length, 0);
+});
+
+function namedBlob(content, type, name) {
+  const blob = new Blob([content], { type });
+  Object.defineProperty(blob, 'name', { value: name });
+  return blob;
+}
+
+test('plusieurs photos hors ligne sont persistées et envoyées une seule fois après réouverture', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await offline.window.MessageModule.initialize();
+  const photos = [namedBlob('photo-1', 'image/jpeg', 'un.jpg'), namedBlob('photo-2', 'image/png', 'deux.png')];
+  const queued = await offline.window.MessageModule.sendMediaFiles(photos, 'image');
+  assert.equal(queued.messages.length, 2);
+  assert.equal(queued.errors.length, 0);
+  assert.equal(database.listOutbox('user-a', 'conversation-user-a').length, 2);
+  assert.equal(offline.counters().insertCalls, 0);
+  assert.equal(offline.storageUploads.length, 0);
+
+  const reopened = makeApp({ database, storage, online: true, session: makeSession('user-a') });
+  await reopened.window.MessageModule.initialize();
+  await settle();
+  assert.equal(reopened.storageUploads.length, 2);
+  assert.equal(reopened.counters().insertCalls, 2);
+  assert.equal(reopened.storageUploads.every(item => item.bucket === 'couple-photos' && item.options.upsert === false), true);
+  assert.equal(reopened.insertedRows.every(rows => rows.message_type === 'image' && rows.metadata.kind === 'image'), true);
+  assert.equal(new Set(reopened.insertedRows.map(rows => rows.id)).size, 2);
+  assert.equal(database.listOutbox('user-a', 'conversation-user-a').length, 0);
+  await reopened.emit('online');
+  await settle();
+  assert.equal(reopened.counters().insertCalls, 2, 'une reconnexion répétée ne doit pas créer de doublon');
+});
+
+test('la musique utilise audio avec metadata, tandis que les anciens audios restent des vocaux', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const musicBlob = namedBlob('music bytes', 'audio/mpeg', 'chanson.mp3');
+  const app = makeApp({ database, storage, online: true, session: makeSession('user-a') });
+  await app.window.MessageModule.initialize();
+  const result = await app.window.MessageModule.sendMediaFiles([musicBlob], 'music');
+  await settle();
+  const id = result.messages[0].id;
+  assert.equal(app.storedMedia.has(`couple-music/${app.remoteRowsById.get(id).metadata.path}`), true);
+  assert.equal(app.remoteRowsById.get(id).message_type, 'audio');
+  assert.equal(app.remoteRowsById.get(id).metadata.kind, 'music');
+  assert.equal(app.window.MessageModule.getMessage(id).type, 'music');
+
+  const incoming = makeApp({
+    database: makePersistentIndexedDB(), online: true, session: makeSession('user-a'),
+    messagesByUser: { 'user-a': [
+      { id: 'music-received', conversation_id: 'conversation-user-a', sender_id: 'partner-user', content: '🎵 piste.mp3', message_type: 'audio', metadata: { kind: 'music', bucket: 'couple-music', path: 'couple-user-a/partner-user/piste.mp3', name: 'piste.mp3', mimeType: 'audio/mpeg', size: 8 }, created_at: '2026-01-01T00:00:00Z' },
+      { id: 'old-voice', conversation_id: 'conversation-user-a', sender_id: 'partner-user', content: 'data:audio/webm;base64,AQID', message_type: 'audio', created_at: '2026-01-01T00:00:01Z' }
+    ] }
+  });
+  await incoming.window.MessageModule.initialize();
+  assert.equal(incoming.window.MessageModule.getMessage('music-received').type, 'music');
+  assert.equal(incoming.window.MessageModule.getMessage('old-voice').type, 'voice');
+});
+
+test('une erreur après upload reprend le même chemin sans upsert ni doublon', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await offline.window.MessageModule.initialize();
+  const queued = await offline.window.MessageModule.sendMediaFiles([namedBlob('content', 'image/jpeg', 'image.jpg')], 'image');
+  const id = queued.messages[0].id;
+  let first = true;
+  const online = makeApp({
+    database, storage, online: true, session: makeSession('user-a'),
+    storageUploadHandler(upload, stored) {
+      const key = `${upload.bucket}/${upload.path}`;
+      if (first) { first = false; stored.set(key, upload.blob); return { data: null, error: { statusCode: '503', message: 'response lost' } }; }
+      if (stored.has(key)) return { data: null, error: { statusCode: '409', message: 'already exists' } };
+      stored.set(key, upload.blob);
+      return { data: { path: upload.path }, error: null };
+    }
+  });
+  await online.window.MessageModule.initialize();
+  await settle();
+  assert.equal(online.counters().insertCalls, 0);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', id), true);
+  assert.equal(online.window.MessageModule.getMessage(id).deliveryState, 'failed');
+  await online.window.MessageModule.retryQueuedMessage(id);
+  await settle();
+  assert.equal(online.storageUploads.length, 2);
+  assert.equal(online.storageUploads.every(item => item.options.upsert === false), true);
+  assert.equal(online.counters().insertCalls, 1);
+  assert.equal(online.insertedRows[0].id, id);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', id), false);
+});
+
+test('la suppression locale d’une photo envoyée ne modifie pas le message distant ni le fichier', async () => {
+  const app = await seedAccount(makePersistentIndexedDB(), new Map(), 'user-a');
+  const result = await app.window.MessageModule.sendMediaFiles([namedBlob('photo', 'image/jpeg', 'photo.jpg')], 'image');
+  await settle();
+  const id = result.messages[0].id;
+  const row = app.remoteRowsById.get(id);
+  const objectKey = `couple-photos/${row.metadata.path}`;
+  assert.equal(app.storedMedia.has(objectKey), true);
+  const updates = app.counters().updateCalls;
+  assert.equal((await app.window.MessageModule.deleteMessage(id, false)).deletedForMe, true);
+  assert.equal(app.counters().updateCalls, updates);
+  assert.equal(app.storedMedia.has(objectKey), true);
+});
+
+test('un sticker envoyé hors ligne reprend la même entrée UUID au redémarrage et charge le PNG une fois', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await offline.window.MessageModule.initialize();
+  const png = namedBlob('png-bytes', 'image/png', 'bonjour.png');
+  png.stickerId = 'catalog-love-heart'; png.category = 'romantique'; png.title = 'Je t’aime';
+  const queued = await offline.window.MessageModule.sendMediaFiles([png], 'sticker');
+  assert.equal(queued.messages.length, 1);
+  const id = queued.messages[0].id;
+  assert.match(id, /^[0-9a-f-]{36}$/i);
+  assert.equal(database.listOutbox('user-a', 'conversation-user-a').length, 1);
+  assert.equal(offline.storageUploads.length, 0);
+
+  const reopened = makeApp({ database, storage, online: true, session: makeSession('user-a') });
+  await reopened.window.MessageModule.initialize();
+  await settle();
+  const row = reopened.remoteRowsById.get(id);
+  assert.equal(reopened.storageUploads.length, 1);
+  assert.equal(reopened.storageUploads[0].bucket, 'couple-photos');
+  assert.equal(reopened.storageUploads[0].options.upsert, false);
+  assert.equal(reopened.storageUploads[0].path, `couple-user-a/user-a/${id}.png`);
+  assert.equal(row.message_type, 'sticker');
+  assert.equal(row.metadata.kind, 'sticker');
+  assert.equal(row.metadata.stickerId, 'catalog-love-heart');
+  assert.equal(row.metadata.category, 'romantique');
+  assert.equal(database.listOutbox('user-a', 'conversation-user-a').length, 0);
+  await reopened.emit('online'); await settle();
+  assert.equal(reopened.counters().insertCalls, 1);
+  assert.equal(reopened.storageUploads.length, 1);
+});
+
+test('un sticker reçu via Realtime est normalisé, signé temporairement, mis en cache et supprimé localement sans toucher au distant', async () => {
+  const database = makePersistentIndexedDB();
+  const blob = namedBlob('received-png', 'image/png', 'received.png');
+  const path = 'couple-user-a/partner-user/received.png';
+  const app = await seedAccount(database, new Map(), 'user-a');
+  const row = {
+    id: 'sticker-realtime', conversation_id: 'conversation-user-a', sender_id: 'partner-user',
+    content: 'Sticker · Bisou', message_type: 'sticker',
+    metadata: { kind: 'sticker', bucket: 'couple-photos', path, name: 'bisou.png', title: 'Bisou', stickerId: 'custom-1', category: 'personal', mimeType: 'image/png', size: blob.size },
+    created_at: '2026-01-01T00:00:00Z'
+  };
+  app.storedMedia.set(`couple-photos/${path}`, blob);
+  app.remoteRowsById.set(row.id, row);
+  assert.equal(app.counters().subscribeCalls, 1);
+  await app.realtime({ new: row }); await settle();
+  const message = app.window.MessageModule.getMessage(row.id);
+  assert.equal(message?.type, 'sticker');
+  assert.equal(message.metadata.title, 'Bisou');
+  const signed = await app.window.MessageModule.createSignedMediaUrl('couple-photos', path);
+  assert.match(signed, /^https:\/\/signed\.invalid\//);
+  assert.equal(message.metadata.signedUrl, undefined);
+  const cached = await app.window.MessageModule.cacheRemoteMedia(row.id);
+  assert.equal(cached.type, 'image/png');
+  assert.equal(app.window.MessageModule.getMessage(row.id).metadata.localBlob.size, blob.size);
+
+  const updates = app.counters().updateCalls;
+  await app.window.MessageModule.deleteMessage(row.id, false);
+  assert.equal(app.counters().updateCalls, updates);
+  assert.equal(app.storedMedia.has(`couple-photos/${path}`), true);
+  assert.deepEqual(app.remoteRowsById.get(row.id), row, 'la suppression locale ne modifie pas la ligne distante');
+});
+
+test('un échec de réponse Storage reprend le sticker au même chemin sans écraser ni créer de doublon', async () => {
+  const database = makePersistentIndexedDB(); const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const png = namedBlob('final-png', 'image/png', 'sticker.png');
+  png.stickerId = 'my-sticker';
+  const offline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await offline.window.MessageModule.initialize();
+  const queued = await offline.window.MessageModule.sendMediaFiles([png], 'sticker');
+  const id = queued.messages[0].id;
+  let first = true;
+  const online = makeApp({ database, storage, online: true, session: makeSession('user-a'),
+    storageUploadHandler(upload, stored) {
+      const key = `${upload.bucket}/${upload.path}`;
+      if (first) { first = false; stored.set(key, upload.blob); return { data: null, error: { statusCode: '503', message: 'response lost' } }; }
+      if (stored.has(key)) return { data: null, error: { statusCode: '409', message: 'already exists' } };
+      stored.set(key, upload.blob); return { data: { path: upload.path }, error: null };
+    }
+  });
+  await online.window.MessageModule.initialize(); await settle();
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', id), true);
+  assert.equal(online.counters().insertCalls, 0);
+  await online.window.MessageModule.retryQueuedMessage(id); await settle();
+  assert.equal(online.storageUploads.length, 2);
+  assert.equal(online.storageUploads[0].path, online.storageUploads[1].path);
+  assert.ok(online.storageUploads.every(item => item.options.upsert === false));
+  assert.equal(online.counters().insertCalls, 1);
+  assert.equal(online.insertedRows[0].id, id);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', id), false);
+});
+
+test('un média reçu utilise une URL signée au rendu et conserve seulement le fichier en cache', async () => {
+  const database = makePersistentIndexedDB();
+  const path = 'couple-user-a/partner-user/received.mp3';
+  const audio = namedBlob('partner music', 'audio/mpeg', 'received.mp3');
+  const app = makeApp({
+    database, online: true, session: makeSession('user-a'),
+    messagesByUser: { 'user-a': [{
+      id: 'received-music', conversation_id: 'conversation-user-a', sender_id: 'partner-user',
+      content: '🎵 received.mp3', message_type: 'audio',
+      metadata: { kind: 'music', bucket: 'couple-music', path, name: 'received.mp3', mimeType: 'audio/mpeg', size: audio.size },
+      created_at: '2026-01-01T00:00:00Z'
+    }] }
+  });
+  await app.window.MessageModule.initialize();
+  const message = app.window.MessageModule.getMessage('received-music');
+  assert.equal(message.type, 'music');
+  app.storedMedia.set(`couple-music/${path}`, audio);
+
+  const signedUrl = await app.window.MessageModule.createSignedMediaUrl('couple-music', path);
+  assert.match(signedUrl, /^https:\/\/signed\.invalid\//);
+  assert.deepEqual(app.signedMediaUrls[0], { bucket: 'couple-music', path, expiresIn: 3600 });
+  assert.equal(message.metadata.signedUrl, undefined);
+  const cachedBlob = await app.window.MessageModule.cacheRemoteMedia('received-music');
+  assert.equal(cachedBlob.size, audio.size);
+  assert.equal(cachedBlob.type, audio.type);
+  assert.equal(app.window.MessageModule.getMessage('received-music').metadata.localBlob.size, audio.size);
+  assert.equal(app.window.MessageModule.getMessage('received-music').metadata.signedUrl, undefined);
+  assert.equal(app.signedMediaUrls.length, 1, 'la mise en cache du fichier ne recrée ni ne persiste l’URL signée');
 });

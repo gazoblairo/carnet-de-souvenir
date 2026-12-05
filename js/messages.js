@@ -21,6 +21,11 @@
   const OUTBOX_LEASE_MS = 30000;
   const OUTBOX_RETRY_BASE_MS = 1000;
   const OUTBOX_RETRY_MAX_MS = 60000;
+  const MEDIA_BUCKETS = Object.freeze({
+    image: { bucket: 'couple-photos', maxBytes: 50 * 1024 * 1024 },
+    music: { bucket: 'couple-music', maxBytes: 100 * 1024 * 1024 },
+    sticker: { bucket: 'couple-photos', maxBytes: 50 * 1024 * 1024 }
+  });
   let messageCacheDbPromise = null;
   let outboxRetryTimer = null;
   let outboxRetryDelay = OUTBOX_RETRY_BASE_MS;
@@ -311,11 +316,162 @@
   }
 
   function toDatabaseMessageType(type) {
-    return type === 'voice' ? 'audio' : (type || 'text');
+    return type === 'voice' || type === 'music' ? 'audio' : (type || 'text');
   }
 
-  function toLocalMessageType(type) {
+  function toLocalMessageType(type, metadata = null) {
+    if (type === 'audio' && metadata?.kind === 'music') return 'music';
     return type === 'audio' || type === 'voice' ? 'voice' : type;
+  }
+
+  function normalizeStorageMetadata(metadata) {
+    if (!metadata || typeof metadata !== 'object') return null;
+    const { kind, bucket, path, name, mimeType, size } = metadata;
+    if (!['image', 'music', 'sticker'].includes(kind) || !bucket || !path) return null;
+    const normalized = {
+      kind, bucket, path,
+      name: typeof name === 'string' ? name : '',
+      mimeType: typeof mimeType === 'string' ? mimeType : 'application/octet-stream',
+      size: Number.isFinite(Number(size)) ? Number(size) : null
+    };
+    if (kind === 'sticker') {
+      normalized.stickerId = typeof metadata.stickerId === 'string' ? metadata.stickerId : '';
+      normalized.category = typeof metadata.category === 'string' ? metadata.category : '';
+      normalized.title = typeof metadata.title === 'string' ? metadata.title : normalized.name;
+    }
+    return normalized;
+  }
+
+  function getSerializableMediaMetadata(message) {
+    if (!['image', 'music', 'sticker'].includes(message?.type)) return null;
+    return normalizeStorageMetadata(message.metadata);
+  }
+
+  function stableJson(value) {
+    if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+    if (value && typeof value === 'object') {
+      return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
+    }
+    return JSON.stringify(value);
+  }
+
+  function isDuplicateStorageError(error) {
+    return Number(error?.statusCode || error?.status) === 409
+      || /already exists|duplicate/i.test(String(error?.message || ''));
+  }
+
+  async function uploadQueuedMedia(context, entry) {
+    const metadata = normalizeStorageMetadata(entry.row?.metadata);
+    const bucketConfig = metadata && MEDIA_BUCKETS[metadata.kind];
+    const blob = entry.message?.metadata?.localBlob;
+    if (!metadata || !bucketConfig || metadata.bucket !== bucketConfig.bucket
+      || !blob || typeof blob.size !== 'number' || blob.size !== metadata.size) {
+      const error = new Error('Le fichier local de ce message n’est plus disponible.');
+      error.status = 422;
+      throw error;
+    }
+    const expectedPrefix = `${state.coupleId}/${context.userId}/`;
+    if (!state.coupleId || !metadata.path.startsWith(expectedPrefix)
+      || metadata.path.includes('..') || metadata.path.includes('\\')) {
+      const error = new Error('Le chemin du média ne correspond pas au compte actif.');
+      error.status = 403;
+      throw error;
+    }
+    if (!await verifyQueueDeliveryContext(context) || !isCurrentOperation(context)) {
+      const error = new Error('La session ou l’appartenance au couple n’a pas pu être vérifiée.');
+      error.status = 503;
+      throw error;
+    }
+
+    const storage = window.supabaseClient?.storage?.from?.(metadata.bucket);
+    if (!storage?.upload) {
+      const error = new Error('Le stockage privé des médias est indisponible.');
+      error.status = 503;
+      throw error;
+    }
+    const uploaded = await storage.upload(metadata.path, blob, {
+      contentType: metadata.mimeType,
+      upsert: false
+    });
+    if (!isCurrentOperation(context)) throw new Error('Le compte a changé pendant l’envoi du média.');
+    if (!uploaded.error) return true;
+    if (!isDuplicateStorageError(uploaded.error)) throw uploaded.error;
+
+    // A previous request may have stored the object but lost its response. Never overwrite it.
+    if (!storage.download) throw uploaded.error;
+    const existing = await storage.download(metadata.path);
+    if (!isCurrentOperation(context)) throw new Error('Le compte a changé pendant la vérification du média.');
+    if (existing.error || !existing.data
+      || existing.data.size !== blob.size
+      || (existing.data.type && existing.data.type !== metadata.mimeType)) {
+      const error = new Error('Un objet existe déjà à ce chemin, mais son contenu ne peut pas être confirmé.');
+      error.status = 409;
+      throw error;
+    }
+    return true;
+  }
+
+  async function createSignedMediaUrl(bucket, path) {
+    const config = Object.values(MEDIA_BUCKETS).find(item => item.bucket === bucket);
+    const context = captureOperationContext();
+    if (!config || !path || !isCurrentOperation(context) || !state.coupleId
+      || !path.startsWith(`${state.coupleId}/`)
+      || path.split('/').length !== 3
+      || path.split('/').some(segment => !segment || segment === '.' || segment === '..' || segment.includes('\\'))
+      || !await verifyQueueDeliveryContext(context) || !isCurrentOperation(context)) return null;
+    const storage = window.supabaseClient?.storage?.from?.(bucket);
+    if (!storage?.createSignedUrl) return null;
+    try {
+      const { data, error } = await storage.createSignedUrl(path, 60 * 60);
+      if (error || !isCurrentOperation(context)) return null;
+      return typeof data?.signedUrl === 'string' ? data.signedUrl : null;
+    } catch (error) {
+      console.warn('Could not create a temporary media URL:', error);
+      return null;
+    }
+  }
+
+  async function cacheMediaBlob(messageId, blob) {
+    const context = captureOperationContext();
+    if (!messageId || !blob || !isCurrentOperation(context)) return false;
+    const db = await openMessageCache();
+    if (!db || !isCurrentOperation(context)) return false;
+    try {
+      const transaction = db.transaction('messages', 'readwrite');
+      const store = transaction.objectStore('messages');
+      const request = store.get([context.userId, context.conversationId, String(messageId)]);
+      request.onsuccess = () => {
+        if (!isCurrentOperation(context) || !request.result?.message) return;
+        const message = request.result.message;
+        store.put({ ...request.result, message: {
+          ...message,
+          metadata: { ...(message.metadata || {}), localBlob: blob }
+        } });
+      };
+      request.onerror = () => { try { transaction.abort(); } catch { /* Already inactive. */ } };
+      await transactionResult(transaction);
+      if (!isCurrentOperation(context)) return false;
+      state.messages = state.messages.map(message => String(message.id) === String(messageId)
+        ? { ...message, metadata: { ...(message.metadata || {}), localBlob: blob } } : message);
+      return true;
+    } catch (error) {
+      console.warn('Could not cache a message attachment locally:', error);
+      return false;
+    }
+  }
+
+  async function cacheRemoteMedia(messageId) {
+    const context = captureOperationContext();
+    if (!isCurrentOperation(context) || !await verifyQueueDeliveryContext(context) || !isCurrentOperation(context)) return null;
+    const message = state.messages.find(item => String(item.id) === String(messageId));
+    const metadata = normalizeStorageMetadata(message?.metadata);
+    if (!metadata) return null;
+    if (message.metadata.localBlob) return message.metadata.localBlob;
+    const result = await window.supabaseClient.storage.from(metadata.bucket).download(metadata.path);
+    if (!isCurrentOperation(context) || result.error || !result.data
+      || (metadata.size !== null && result.data.size !== metadata.size)) return null;
+    if (!await cacheMediaBlob(messageId, result.data)) return null;
+    return result.data;
   }
 
   function normalizeOutboxEntry(entry) {
@@ -516,7 +672,9 @@
         pinned: normalized.pinned || previous.pinned,
         favorite: normalized.favorite || previous.favorite,
         deletedForMe: normalized.deletedForMe || previous.deletedForMe,
-        metadata: normalized.metadata || previous.metadata
+        metadata: normalized.metadata
+          ? { ...previous.metadata, ...normalized.metadata, localBlob: normalized.metadata.localBlob || previous.metadata?.localBlob }
+          : previous.metadata
       });
     });
     return [...byId.values()].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
@@ -579,12 +737,13 @@
     const senderId = row.sender_id || null;
     const createdAt = row.created_at ? new Date(row.created_at).getTime() : Date.now();
     const deleted = !!row.deleted_at;
-    const type = toLocalMessageType(row.message_type || 'text');
+    const mediaMetadata = normalizeStorageMetadata(row.metadata);
+    const type = toLocalMessageType(row.message_type || 'text', mediaMetadata);
     const voiceSrc = type === 'voice' && /^data:audio\//i.test(row.content || '') ? row.content : null;
     return window.normalizeMessage({
       id: row.id || `${createdAt}-${Math.random().toString(36).slice(2, 8)}`,
       sender: senderId === state.userId ? 'me' : 'partner',
-      text: voiceSrc ? 'Note vocale' : row.content || '',
+      text: voiceSrc ? 'Note vocale' : row.content || (mediaMetadata?.name ? `${type === 'music' ? '🎵' : '📷'} ${mediaMetadata.name}` : ''),
       type,
       createdAt,
       time: new Date(createdAt).toLocaleTimeString(window.I18n?.getLocale() || 'fr-FR', { hour: '2-digit', minute: '2-digit' }),
@@ -592,7 +751,9 @@
       deliveryState: senderId === state.userId ? 'sent' : null,
       edited: !!row.edited_at,
       replyTo: row.reply_to || null,
-      metadata: voiceSrc ? { src: voiceSrc, mimeType: voiceSrc.slice(5, voiceSrc.indexOf(';')), name: 'Note vocale' } : null,
+      metadata: voiceSrc
+        ? { src: voiceSrc, mimeType: voiceSrc.slice(5, voiceSrc.indexOf(';')), name: 'Note vocale' }
+        : mediaMetadata,
       deletedForMe: false,
       deletedForEveryone: deleted,
       author: senderId === state.userId ? 'Vous' : 'Votre moitié'
@@ -600,11 +761,13 @@
   }
 
   function buildDbMessage(message, context = captureOperationContext()) {
+    const mediaMetadata = getSerializableMediaMetadata(message);
     const row = {
       conversation_id: context.conversationId,
       sender_id: context.userId,
       content: message.type === 'voice' ? (message.metadata?.src || message.text || '') : (message.text || ''),
       message_type: toDatabaseMessageType(message.type),
+      ...(mediaMetadata ? { metadata: mediaMetadata } : {}),
       reply_to: message.replyTo || null,
       created_at: new Date(message.createdAt || Date.now()).toISOString()
     };
@@ -635,6 +798,7 @@
       && row.sender_id === context.userId
       && String(row.content || '') === String(entry.row.content || '')
       && toDatabaseMessageType(row.message_type || 'text') === toDatabaseMessageType(entry.row.message_type || 'text')
+      && stableJson(normalizeStorageMetadata(row.metadata)) === stableJson(normalizeStorageMetadata(entry.row.metadata))
       && String(row.reply_to || '') === String(entry.row.reply_to || '');
   }
 
@@ -827,9 +991,24 @@
         }
 
         try {
+          if (['image', 'music', 'sticker'].includes(entry.message?.type)) {
+            await uploadQueuedMedia(context, entry);
+            if (!isCurrentOperation(context)) return false;
+            const deletedAfterUpload = await isLocallyDeleted(context.userId, context.conversationId, entry.clientMessageId);
+            if (!isCurrentOperation(context)) return false;
+            if (deletedAfterUpload !== false) {
+              if (deletedAfterUpload === true) await persistLocalDeletion(context, entry.clientMessageId);
+              else scheduleOutboxRetry(OUTBOX_LEASE_MS);
+              continue;
+            }
+            if (!await verifyQueueDeliveryContext(context) || !isCurrentOperation(context)) {
+              scheduleOutboxRetry();
+              continue;
+            }
+          }
           const result = await window.supabaseClient.from('messages')
             .insert(entry.row)
-            .select('id, conversation_id, sender_id, content, message_type, reply_to, edited_at, deleted_at, created_at')
+            .select('id, conversation_id, sender_id, content, message_type, metadata, reply_to, edited_at, deleted_at, created_at')
             .single();
           if (!isCurrentOperation(context)) return false;
           if (!result.error && serverRowMatchesOutbox(result.data, entry, context)) {
@@ -844,7 +1023,7 @@
           );
           if (result.error?.code === '23505') {
             const existing = await window.supabaseClient.from('messages')
-              .select('id, conversation_id, sender_id, content, message_type, reply_to, edited_at, deleted_at, created_at')
+              .select('id, conversation_id, sender_id, content, message_type, metadata, reply_to, edited_at, deleted_at, created_at')
               .eq('id', entry.clientMessageId)
               .eq('conversation_id', context.conversationId)
               .maybeSingle();
@@ -920,6 +1099,21 @@
     message.createdAt = createdAt;
     message.status = 'pending';
     message.deliveryState = 'queued';
+    if (['image', 'music', 'sticker'].includes(message.type)) {
+      const config = MEDIA_BUCKETS[message.type];
+      const file = message.metadata?.localBlob;
+      const extension = String(message.metadata?.name || '').split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin';
+      if (!config || !state.coupleId || !file || typeof file.size !== 'number') {
+        throw new Error('Le fichier ou le contexte du couple est indisponible pour la mise en attente.');
+      }
+      message.metadata = {
+        ...message.metadata,
+        kind: message.type,
+        bucket: config.bucket,
+        path: `${state.coupleId}/${context.userId}/${message.id}.${extension}`,
+        size: file.size
+      };
+    }
 
     const saved = await persistQueuedMessage(context, message);
     if (!saved) return { status: 'failed', saved: false, message: null };
@@ -971,7 +1165,7 @@
 
     const { data, error } = await window.supabaseClient
       .from('messages')
-      .select('id, conversation_id, sender_id, content, message_type, reply_to, edited_at, deleted_at, created_at')
+      .select('id, conversation_id, sender_id, content, message_type, metadata, reply_to, edited_at, deleted_at, created_at')
       .eq('conversation_id', conversationId)
       .order('created_at', { ascending: true });
 
@@ -1095,6 +1289,63 @@
       type: 'voice',
       metadata: { src: dataUrl, mimeType, name: `Note vocale.${extension}`, duration }
     }, replyId);
+  }
+
+  async function sendMediaFiles(files, type, replyId = null) {
+    const config = MEDIA_BUCKETS[type];
+    if (!config) throw new Error('Ce type de pièce jointe n’est pas pris en charge.');
+    const context = captureOperationContext();
+    if (!isCurrentQueueContext(context) || !context.userId || !context.conversationId || !state.coupleId) {
+      throw new Error('La conversation doit être chargée avant de préparer des pièces jointes.');
+    }
+    const selected = Array.from(files || []);
+    if (!selected.length) return { saved: true, messages: [], errors: [] };
+    const messages = [];
+    const errors = [];
+    for (const file of selected) {
+      const mimeType = String(file?.type || '').toLowerCase();
+      const extension = String(file?.name || '').split('.').pop().toLowerCase();
+      const validType = type === 'sticker'
+        ? mimeType === 'image/png' && extension === 'png'
+        : type === 'image'
+        ? ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif'].includes(mimeType)
+          || ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif'].includes(extension)
+        : mimeType.startsWith('audio/')
+          || ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus'].includes(extension);
+      if (!file || !validType) {
+        errors.push({ name: file?.name || '', error: 'Format de fichier non pris en charge.' });
+        continue;
+      }
+      if (!file.size || file.size > config.maxBytes) {
+        errors.push({ name: file.name || '', error: `Le fichier dépasse la limite de ${type === 'music' ? '100' : '50'} Mio ou est vide.` });
+        continue;
+      }
+      const inferredMime = type === 'sticker' ? 'image/png' : type === 'image'
+        ? ({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif' }[extension] || mimeType)
+        : ({ mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', opus: 'audio/ogg' }[extension] || mimeType);
+      const localBlob = file.slice(0, file.size, inferredMime);
+      const payload = {
+        text: type === 'sticker' ? `Sticker · ${file.name}` : type === 'image' ? `📷 ${file.name}` : `🎵 ${file.name}`,
+        type,
+        metadata: {
+          name: file.name, mimeType: inferredMime, size: file.size, localBlob,
+          ...(type === 'sticker' ? {
+            stickerId: typeof file.stickerId === 'string' ? file.stickerId : '',
+            category: typeof file.category === 'string' ? file.category : '',
+            title: typeof file.title === 'string' ? file.title : file.name
+          } : {})
+        }
+      };
+      try {
+        const result = await queueMessageFromUser(payload, replyId, context);
+        if (!result.saved) errors.push({ name: file.name, error: 'Impossible d’enregistrer ce fichier dans la file locale.' });
+        else messages.push(result.message);
+      } catch (error) {
+        errors.push({ name: file.name, error: String(error?.message || error) });
+      }
+      if (!isCurrentQueueContext(context)) break;
+    }
+    return { saved: messages.length > 0 || errors.length === 0, messages, errors };
   }
 
   async function updateMessage(messageId, updates) {
@@ -1425,6 +1676,9 @@
     reset,
     sendTextMessage,
     sendVoiceMessage,
+    sendMediaFiles,
+    createSignedMediaUrl,
+    cacheRemoteMedia,
     retryQueuedMessage,
     updateMessage,
     addReaction,

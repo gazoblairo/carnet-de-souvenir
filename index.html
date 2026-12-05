@@ -12,7 +12,8 @@
   <script src="supabase.js"></script>
   <script src="js/phone-auth.js?v=20261205b"></script>
   <script src="js/realtime.js?v=20261203b"></script>
-  <script src="js/messages.js?v=20261205e"></script>
+  <script src="js/messages.js?v=20261205g"></script>
+  <script src="js/stickers.js?v=20261205a"></script>
   <script src="js/i18n.js?v=20261205c"></script>
   <script src="js/app-lock.js?v=20261128b"></script>
   <script src="js/notifications.js?v=20261205a"></script>
@@ -53,7 +54,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261205f">
+  <link rel="stylesheet" href="css/style.css?v=20261205h">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -511,7 +512,17 @@
               <audio id="voiceRecordingPreview" controls preload="metadata" aria-label="Écouter la note vocale avant l’envoi"></audio>
               <button type="button" class="voice-recording-cancel" id="voiceRecordingCancel">Annuler</button>
             </div>
+            <section class="message-media-draft" id="messageMediaDraftPanel" aria-label="Fichiers prêts à envoyer" hidden>
+              <div class="message-media-draft-list" id="messageMediaDraftList"></div>
+              <div class="message-media-draft-actions">
+                <button type="button" id="cancelMessageMediaDrafts">Annuler</button>
+                <button type="button" id="sendMessageMediaDrafts">Envoyer</button>
+              </div>
+            </section>
             <div class="composer-area">
+              <button type="button" class="message-attachment-trigger" id="openMessageAttachments" aria-label="Ajouter une photo, une musique ou un sticker" title="Ajouter un média">+</button>
+              <input type="file" id="messagePhotosInput" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,.jpg,.jpeg,.png,.gif,.webp,.avif" multiple hidden>
+              <input type="file" id="messageMusicInput" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.opus" hidden>
               <details class="message-emoji-picker">
                 <summary aria-label="Insérer un emoji" title="Emoji" data-i18n-attr="aria-label,title" data-i18n-aria-label="chat.insertEmoji" data-i18n-title="chat.insertEmoji">☺</summary>
                 <div class="messages-v2-quick-reactions" aria-label="Insérer une réaction" data-i18n-attr="aria-label" data-i18n-aria-label="chat.insertReaction">
@@ -1815,6 +1826,69 @@
     <button type="button" class="message-image-preview-close" aria-label="Fermer l’aperçu">✕</button>
     <img id="messageImagePreviewContent" alt="Aperçu agrandi du message">
   </dialog>
+  <dialog id="messageAttachmentMenu" class="message-attachment-menu" aria-label="Ajouter un média">
+    <div class="message-attachment-handle" aria-hidden="true"></div>
+    <h3>Ajouter à la conversation</h3>
+    <div class="message-attachment-options">
+      <button type="button" id="chooseMessagePhotos"><span aria-hidden="true">▧</span><span>Photos</span></button>
+      <button type="button" id="chooseMessageMusic"><span aria-hidden="true">♫</span><span>Musique</span></button>
+      <button type="button" id="chooseMessageStickers"><span aria-hidden="true">♡</span><span>Stickers</span></button>
+    </div>
+  </dialog>
+
+  <dialog id="stickerLibraryDialog" class="sticker-library" aria-labelledby="stickerLibraryTitle">
+    <header class="sticker-library-header">
+      <div><span class="sticker-kicker">NOTRE CARNET ❤️</span><h2 id="stickerLibraryTitle">Stickers</h2></div>
+      <button type="button" id="closeStickerLibrary" aria-label="Fermer les stickers">×</button>
+    </header>
+    <nav class="sticker-tabs" role="tablist" aria-label="Espaces stickers">
+      <button type="button" role="tab" aria-selected="true" data-sticker-tab="catalogue">Catalogue</button>
+      <button type="button" role="tab" aria-selected="false" data-sticker-tab="personal">Mes stickers</button>
+      <button type="button" role="tab" aria-selected="false" data-sticker-tab="create">Créer</button>
+    </nav>
+    <section class="sticker-pane is-active" data-sticker-pane="catalogue" aria-label="Catalogue de stickers">
+      <div class="sticker-categories" role="group" aria-label="Catégories de stickers">
+        <button type="button" class="is-active" data-sticker-category="all">Tout</button>
+        <button type="button" data-sticker-category="romantique">Romantique</button>
+        <button type="button" data-sticker-category="mignon">Mignon</button>
+        <button type="button" data-sticker-category="drole">Drôle</button>
+        <button type="button" data-sticker-category="expressions">Expressions</button>
+      </div>
+      <div class="sticker-shelf" id="recentStickersShelf" hidden><h3>Récents</h3><div class="sticker-grid" id="recentStickersGrid"></div></div>
+      <div class="sticker-shelf"><h3>Catalogue <span id="activeStickerCategoryLabel">Tous</span></h3><div class="sticker-grid" id="catalogStickerGrid"></div></div>
+      <div class="sticker-selection" id="catalogStickerSelection" hidden></div>
+    </section>
+    <section class="sticker-pane" data-sticker-pane="personal" aria-label="Mes stickers" hidden>
+      <div class="sticker-shelf"><h3>Favoris</h3><div class="sticker-grid" id="favoriteStickerGrid"></div></div>
+      <div class="sticker-shelf"><h3>Ma collection</h3><div class="sticker-grid" id="personalStickerGrid"></div></div>
+      <div class="sticker-selection" id="personalStickerSelection" hidden></div>
+    </section>
+    <section class="sticker-pane sticker-create-pane" data-sticker-pane="create" aria-label="Créer un sticker" hidden>
+      <p class="sticker-help">Choisis une photo, puis peins les zones à garder ou à effacer. La photo source reste sur cet appareil.</p>
+      <label class="sticker-photo-picker" for="stickerPhotoInput">＋ Choisir une photo</label>
+      <input type="file" id="stickerPhotoInput" accept="image/jpeg,image/png,image/webp" hidden>
+      <div class="sticker-editor" id="stickerEditor" hidden>
+        <div class="sticker-editor-toolbar" role="group" aria-label="Outils de détourage">
+          <button type="button" class="is-active" data-sticker-brush="keep" aria-pressed="true">Conserver</button>
+          <button type="button" data-sticker-brush="erase" aria-pressed="false">Effacer</button>
+          <button type="button" id="stickerPanToggle" aria-pressed="false">Déplacer</button>
+          <button type="button" id="stickerUndo" disabled aria-label="Annuler">↶</button>
+          <button type="button" id="stickerRedo" disabled aria-label="Rétablir">↷</button>
+        </div>
+        <label class="sticker-range">Taille du pinceau <input type="range" id="stickerBrushSize" min="8" max="160" value="48"><output id="stickerBrushSizeValue">48 px</output></label>
+        <label class="sticker-range">Zoom <input type="range" id="stickerZoom" min="1" max="3" step="0.1" value="1"><output id="stickerZoomValue">100%</output></label>
+        <div class="sticker-canvas-wrap"><canvas id="stickerEditorCanvas" width="720" height="480" aria-label="Aperçu du détourage, glisser pour peindre"></canvas></div>
+        <div class="sticker-decorations">
+          <label><input type="checkbox" id="stickerOutline" checked> Contour blanc</label>
+          <label>Décoration <select id="stickerDecoration"><option value="none">Aucune</option><option value="heart">Petits cœurs</option><option value="sparkles">Étoiles</option></select></label>
+        </div>
+        <label class="sticker-name-label">Nom du sticker <input type="text" id="stickerName" maxlength="48" placeholder="Mon sticker"></label>
+        <div class="sticker-editor-actions"><button type="button" id="stickerPreviewButton">Aperçu</button><button type="button" id="saveCreatedSticker" disabled>Enregistrer dans Mes stickers</button></div>
+        <div class="sticker-export-preview" id="stickerExportPreview" hidden></div>
+      </div>
+    </section>
+    <p class="sticker-library-status" id="stickerLibraryStatus" aria-live="polite"></p>
+  </dialog>
 
   <section class="app-lock-screen" id="appLockScreen" role="dialog" aria-modal="true" aria-labelledby="appLockTitle" aria-describedby="appLockSubtitle" hidden>
     <div class="app-lock-card">
@@ -1838,6 +1912,6 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261205g"></script>
+  <script src="js/script.js?v=20261205i"></script>
 </body>
 </html>
