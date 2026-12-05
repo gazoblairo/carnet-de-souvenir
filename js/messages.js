@@ -16,9 +16,15 @@
   let onlineRefreshPromise = null;
   const activeCacheTransactions = new Set();
   const MESSAGE_CACHE_DB = 'carnet-message-cache-db';
-  const MESSAGE_CACHE_VERSION = 1;
+  const MESSAGE_CACHE_VERSION = 2;
   const MESSAGE_CACHE_BLOCKED_TIMEOUT_MS = 3000;
+  const OUTBOX_LEASE_MS = 30000;
+  const OUTBOX_RETRY_BASE_MS = 1000;
+  const OUTBOX_RETRY_MAX_MS = 60000;
   let messageCacheDbPromise = null;
+  let outboxRetryTimer = null;
+  let outboxRetryDelay = OUTBOX_RETRY_BASE_MS;
+  const outboxFlushPromises = new Map();
 
   function captureOperationContext() {
     return {
@@ -47,6 +53,7 @@
     initializationPromise = null;
     initializationUserId = null;
     initializedUserId = null;
+    clearOutboxRetryTimer();
     activeCacheTransactions.forEach(transaction => {
       try { transaction.abort(); } catch { /* A completed transaction cannot be aborted. */ }
     });
@@ -106,6 +113,12 @@
         }
         if (!db.objectStoreNames.contains('contexts')) {
           db.createObjectStore('contexts', { keyPath: 'userId' });
+        }
+        if (!db.objectStoreNames.contains('outbox')) {
+          const outbox = db.createObjectStore('outbox', {
+            keyPath: ['userId', 'conversationId', 'clientMessageId']
+          });
+          outbox.createIndex('by_user_conversation', ['userId', 'conversationId'], { unique: false });
         }
       };
       request.onsuccess = () => {
@@ -167,6 +180,151 @@
         resolve(null);
       }
     }));
+  }
+
+  function isCurrentQueueContext(context) {
+    return !!context
+      && context.userId === state.userId
+      && context.conversationId === state.conversationId
+      && context.generation === initializationGeneration
+      && context.operationVersion === operationVersion;
+  }
+
+  function createMessageUuid() {
+    const crypto = window.crypto;
+    if (typeof crypto?.randomUUID === 'function') return crypto.randomUUID();
+    if (typeof crypto?.getRandomValues !== 'function') throw new Error('A secure UUID generator is unavailable.');
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = [...bytes].map(value => value.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+
+  function transactionResult(transaction) {
+    return new Promise((resolve, reject) => {
+      transaction.oncomplete = () => resolve(true);
+      transaction.onerror = () => reject(transaction.error || new Error('IndexedDB transaction failed.'));
+      transaction.onabort = () => reject(transaction.error || new Error('IndexedDB transaction was aborted.'));
+    });
+  }
+
+  function readOutbox(userId, conversationId) {
+    return openMessageCache().then(db => new Promise(resolve => {
+      if (!db || !window.IDBKeyRange) return resolve(null);
+      try {
+        const store = db.transaction('outbox', 'readonly').objectStore('outbox');
+        const request = store.index('by_user_conversation').getAll(
+          window.IDBKeyRange.only([userId, conversationId])
+        );
+        request.onsuccess = () => resolve(request.result || []);
+        request.onerror = () => {
+          console.warn('Could not read the outgoing message queue:', request.error);
+          resolve(null);
+        };
+      } catch (error) {
+        console.warn('Could not read the outgoing message queue:', error);
+        resolve(null);
+      }
+    }));
+  }
+
+  async function persistQueuedMessage(context, message) {
+    if (!isCurrentQueueContext(context) || !context.userId || !context.conversationId || !message?.id) return false;
+    const db = await openMessageCache();
+    if (!db || !isCurrentQueueContext(context)) return false;
+
+    const row = { id: message.id, ...buildDbMessage(message, context) };
+    const outboxEntry = {
+      userId: context.userId,
+      conversationId: context.conversationId,
+      clientMessageId: message.id,
+      row,
+      message,
+      createdAt: message.createdAt,
+      attempts: 0,
+      nextAttemptAt: 0,
+      leaseOwner: null,
+      leaseUntil: 0
+    };
+    let transaction;
+    try {
+      transaction = db.transaction(['messages', 'outbox'], 'readwrite');
+      transaction.objectStore('messages').put({
+        userId: context.userId,
+        conversationId: context.conversationId,
+        messageId: String(message.id),
+        message
+      });
+      transaction.objectStore('outbox').put(outboxEntry);
+      await transactionResult(transaction);
+      return true;
+    } catch (error) {
+      console.error('Could not persist the outgoing message locally:', error);
+      return false;
+    }
+  }
+
+  function claimOutboxEntry(context, entry, leaseOwner) {
+    return openMessageCache().then(db => new Promise(resolve => {
+      if (!db || !isCurrentOperation(context)) return resolve(false);
+      let claimed = false;
+      try {
+        const transaction = db.transaction('outbox', 'readwrite');
+        const store = transaction.objectStore('outbox');
+        const request = store.get([context.userId, context.conversationId, entry.clientMessageId]);
+        request.onsuccess = () => {
+          if (!isCurrentOperation(context)) {
+            try { transaction.abort(); } catch { /* Transaction may already have completed. */ }
+            return;
+          }
+          const current = request.result;
+          if (!current || (current.leaseUntil > Date.now() && current.leaseOwner !== leaseOwner)) return;
+          current.leaseOwner = leaseOwner;
+          current.leaseUntil = Date.now() + OUTBOX_LEASE_MS;
+          store.put(current);
+          claimed = true;
+        };
+        request.onerror = () => { try { transaction.abort(); } catch { /* Already inactive. */ } };
+        transaction.oncomplete = () => resolve(claimed);
+        transaction.onerror = transaction.onabort = () => resolve(false);
+      } catch (error) {
+        console.warn('Could not claim an outgoing message:', error);
+        resolve(false);
+      }
+    }));
+  }
+
+  async function verifyQueueDeliveryContext(context) {
+    if (!isCurrentOperation(context) || !window.supabaseClient?.auth) return false;
+    const client = window.supabaseClient;
+    try {
+      const { data: sessionData, error: sessionError } = await client.auth.getSession();
+      if (!isCurrentOperation(context) || sessionError) return false;
+      const session = sessionData?.session;
+      if (session?.user?.id !== context.userId || !session?.access_token || !client.auth.getUser) return false;
+
+      const { data: verifiedData, error: verifiedError } = await client.auth.getUser(session.access_token);
+      if (!isCurrentOperation(context) || verifiedError || verifiedData?.user?.id !== context.userId) return false;
+
+      const { data: membership, error: membershipError } = await client
+        .from('couple_members')
+        .select('couple_id')
+        .eq('user_id', context.userId)
+        .maybeSingle();
+      if (!isCurrentOperation(context) || membershipError || !membership?.couple_id) return false;
+
+      const { data: conversation, error: conversationError } = await client
+        .from('conversations')
+        .select('id')
+        .eq('couple_id', membership.couple_id)
+        .maybeSingle();
+      return isCurrentOperation(context) && !conversationError
+        && conversation?.id === context.conversationId;
+    } catch (error) {
+      console.warn('Outgoing queue remains local; Supabase identity or conversation could not be verified:', error);
+      return false;
+    }
   }
 
   async function cacheConversation(userId, coupleId, conversationId, context = captureOperationContext()) {
@@ -316,6 +474,7 @@
       createdAt,
       time: new Date(createdAt).toLocaleTimeString(window.I18n?.getLocale() || 'fr-FR', { hour: '2-digit', minute: '2-digit' }),
       status: senderId === state.userId ? 'sent' : 'delivered',
+      deliveryState: senderId === state.userId ? 'sent' : null,
       edited: !!row.edited_at,
       replyTo: row.reply_to || null,
       deletedForMe: false,
@@ -337,6 +496,333 @@
       if (row[key] === null || row[key] === undefined) delete row[key];
     });
     return row;
+  }
+
+  function readOutboxEntry(context, messageId) {
+    return openMessageCache().then(db => new Promise(resolve => {
+      if (!db) return resolve(null);
+      try {
+        const request = db.transaction('outbox', 'readonly').objectStore('outbox')
+          .get([context.userId, context.conversationId, messageId]);
+        request.onsuccess = () => resolve(request.result || null);
+        request.onerror = () => resolve(null);
+      } catch (error) {
+        console.warn('Could not read an outgoing message record:', error);
+        resolve(null);
+      }
+    }));
+  }
+
+  function serverRowMatchesOutbox(row, entry, context) {
+    return !!row && String(row.id) === String(entry.clientMessageId)
+      && row.conversation_id === context.conversationId
+      && row.sender_id === context.userId
+      && String(row.content || '') === String(entry.row.content || '')
+      && String(row.message_type || 'text') === String(entry.row.message_type || 'text')
+      && String(row.reply_to || '') === String(entry.row.reply_to || '');
+  }
+
+  async function acknowledgeOutboxEntry(context, entry, row) {
+    if (!isCurrentOperation(context) || !serverRowMatchesOutbox(row, entry, context)) return false;
+    const db = await openMessageCache();
+    if (!db || !isCurrentOperation(context)) return false;
+    let transaction;
+    try {
+      transaction = db.transaction(['messages', 'outbox'], 'readwrite');
+      const outbox = transaction.objectStore('outbox');
+      const request = outbox.get([context.userId, context.conversationId, entry.clientMessageId]);
+      request.onsuccess = () => {
+        if (!isCurrentOperation(context)) {
+          try { transaction.abort(); } catch { /* Already inactive. */ }
+          return;
+        }
+        const stored = request.result;
+        if (!stored || !serverRowMatchesOutbox(row, stored, context)) return;
+        const delivered = mapDbRowToMessage(row);
+        delivered.deliveryState = 'sent';
+        delivered.status = 'sent';
+        transaction.objectStore('messages').put({
+          userId: context.userId,
+          conversationId: context.conversationId,
+          messageId: String(delivered.id),
+          message: mergeMessages([stored.message], [delivered])[0]
+        });
+        outbox.delete([context.userId, context.conversationId, entry.clientMessageId]);
+      };
+      request.onerror = () => { try { transaction.abort(); } catch { /* Already inactive. */ } };
+      await transactionResult(transaction);
+      if (!isCurrentOperation(context)) return false;
+      outboxRetryDelay = OUTBOX_RETRY_BASE_MS;
+      const delivered = mapDbRowToMessage(row);
+      delivered.deliveryState = 'sent';
+      delivered.status = 'sent';
+      state.messages = mergeMessages(state.messages, [delivered]);
+      notifyListeners();
+      return true;
+    } catch (error) {
+      console.warn('Message is confirmed remotely but local queue cleanup failed; it will be reconciled later:', error);
+      if (isCurrentOperation(context)) {
+        const delivered = mapDbRowToMessage(row);
+        delivered.deliveryState = 'sent';
+        delivered.status = 'sent';
+        state.messages = mergeMessages(state.messages, [delivered]);
+        notifyListeners();
+        scheduleOutboxRetry();
+      }
+      return false;
+    }
+  }
+
+  async function reconcileOutboxWithServerRows(context, rows) {
+    if (!isCurrentOperation(context) || !Array.isArray(rows) || !rows.length) return;
+    const entries = await readOutbox(context.userId, context.conversationId);
+    if (!isCurrentOperation(context) || !entries?.length) return;
+    const byId = new Map(rows.map(row => [String(row.id), row]));
+    for (const entry of entries) {
+      if (!isCurrentOperation(context)) return;
+      const row = byId.get(String(entry.clientMessageId));
+      if (row && serverRowMatchesOutbox(row, entry, context)) {
+        await acknowledgeOutboxEntry(context, entry, row);
+      }
+    }
+  }
+
+  function isRetryableInsertError(error) {
+    if (error?.code === '23505') return false;
+    const status = Number(error?.status || error?.statusCode || 0);
+    if (status >= 400 && status < 500) return false;
+    if (status >= 500) return true;
+    if (error?.code) return false;
+    return true;
+  }
+
+  async function setOutboxFailure(context, entry, leaseOwner, error, retryable) {
+    if (!isCurrentOperation(context)) return false;
+    const db = await openMessageCache();
+    if (!db || !isCurrentOperation(context)) return false;
+    let transaction;
+    let failedMessage = null;
+    try {
+      transaction = db.transaction(['messages', 'outbox'], 'readwrite');
+      const outbox = transaction.objectStore('outbox');
+      const request = outbox.get([context.userId, context.conversationId, entry.clientMessageId]);
+      request.onsuccess = () => {
+        if (!isCurrentOperation(context)) {
+          try { transaction.abort(); } catch { /* Already inactive. */ }
+          return;
+        }
+        const stored = request.result;
+        if (!stored || stored.leaseOwner !== leaseOwner) return;
+        stored.attempts = (stored.attempts || 0) + 1;
+        stored.leaseOwner = null;
+        stored.leaseUntil = 0;
+        stored.lastError = String(error?.message || error || 'Message delivery failed').slice(0, 240);
+        stored.nextAttemptAt = retryable
+          ? Date.now() + Math.min(OUTBOX_RETRY_BASE_MS * (2 ** Math.min(stored.attempts - 1, 6)), OUTBOX_RETRY_MAX_MS)
+          : 0;
+        failedMessage = { ...stored.message, deliveryState: 'failed' };
+        stored.message = failedMessage;
+        outbox.put(stored);
+        transaction.objectStore('messages').put({
+          userId: context.userId,
+          conversationId: context.conversationId,
+          messageId: String(failedMessage.id),
+          message: failedMessage
+        });
+      };
+      request.onerror = () => { try { transaction.abort(); } catch { /* Already inactive. */ } };
+      await transactionResult(transaction);
+      if (!isCurrentOperation(context)) return false;
+      if (failedMessage) {
+        state.messages = mergeMessages(state.messages, [failedMessage]);
+        notifyListeners();
+      }
+      return !!failedMessage;
+    } catch (failure) {
+      console.warn('Could not mark the outgoing message as failed; its queue record is retained:', failure);
+      return false;
+    }
+  }
+
+  function clearOutboxRetryTimer() {
+    if (outboxRetryTimer !== null) window.clearTimeout(outboxRetryTimer);
+    outboxRetryTimer = null;
+  }
+
+  function scheduleOutboxRetry(delay = outboxRetryDelay) {
+    if (outboxRetryTimer !== null) return;
+    outboxRetryTimer = window.setTimeout(() => {
+      outboxRetryTimer = null;
+      if (window.navigator?.onLine === false) return;
+      void handleNetworkRestored();
+    }, delay);
+    outboxRetryDelay = Math.min(Math.max(OUTBOX_RETRY_BASE_MS, delay * 2), OUTBOX_RETRY_MAX_MS);
+  }
+
+  async function flushOutgoingQueue(context = captureOperationContext()) {
+    const scopeKey = JSON.stringify([context?.userId, context?.conversationId]);
+    if (!isCurrentOperation(context) || !context.userId || !context.conversationId) return false;
+    const active = outboxFlushPromises.get(scopeKey);
+    if (active) {
+      active.followupContext = context;
+      if (!active.followupPromise) {
+        active.followupPromise = active.promise.then(() => (
+          isCurrentOperation(active.followupContext)
+            ? flushOutgoingQueue(active.followupContext)
+            : false
+        ));
+      }
+      return active.followupPromise;
+    }
+
+    const task = { promise: null, followupContext: null, followupPromise: null };
+    const runPass = async () => {
+      const entries = await readOutbox(context.userId, context.conversationId);
+      if (!isCurrentOperation(context) || entries === null) return false;
+      if (!entries.length) return true;
+      if (!await verifyQueueDeliveryContext(context) || !isCurrentOperation(context)) {
+        if (isCurrentOperation(context)) scheduleOutboxRetry();
+        return false;
+      }
+      const leaseOwner = createMessageUuid();
+      for (const entry of entries.sort((a, b) => a.createdAt - b.createdAt)) {
+        if (!isCurrentOperation(context)) return false;
+        if (entry.nextAttemptAt > Date.now()) {
+          scheduleOutboxRetry(entry.nextAttemptAt - Date.now());
+          continue;
+        }
+        if (!await verifyQueueDeliveryContext(context) || !isCurrentOperation(context)) {
+          if (isCurrentOperation(context)) scheduleOutboxRetry();
+          return false;
+        }
+        if (!await claimOutboxEntry(context, entry, leaseOwner) || !isCurrentOperation(context)) {
+          if (isCurrentOperation(context) && entry.leaseUntil > Date.now()) {
+            scheduleOutboxRetry(entry.leaseUntil - Date.now());
+          }
+          continue;
+        }
+
+        try {
+          const result = await window.supabaseClient.from('messages')
+            .insert(entry.row)
+            .select('id, conversation_id, sender_id, content, message_type, reply_to, edited_at, deleted_at, created_at')
+            .single();
+          if (!isCurrentOperation(context)) return false;
+          if (!result.error && serverRowMatchesOutbox(result.data, entry, context)) {
+            const confirmed = await acknowledgeOutboxEntry(context, entry, result.data);
+            if (confirmed) outboxRetryDelay = OUTBOX_RETRY_BASE_MS;
+            continue;
+          }
+
+          let error = result.error || Object.assign(
+            new Error('Supabase returned a message that did not match the queued item.'),
+            { status: 409, code: 'QUEUE_ROW_MISMATCH' }
+          );
+          if (result.error?.code === '23505') {
+            const existing = await window.supabaseClient.from('messages')
+              .select('id, conversation_id, sender_id, content, message_type, reply_to, edited_at, deleted_at, created_at')
+              .eq('id', entry.clientMessageId)
+              .eq('conversation_id', context.conversationId)
+              .maybeSingle();
+            if (!isCurrentOperation(context)) return false;
+            if (!existing.error && serverRowMatchesOutbox(existing.data, entry, context)) {
+              await acknowledgeOutboxEntry(context, entry, existing.data);
+              continue;
+            }
+            error = existing.error || Object.assign(
+              new Error('The queued UUID exists remotely but its row does not match this message.'),
+              { status: 409, code: 'QUEUE_UUID_CONFLICT' }
+            );
+          }
+
+          const retryable = isRetryableInsertError(error);
+          await setOutboxFailure(context, entry, leaseOwner, error, retryable);
+          if (retryable) scheduleOutboxRetry();
+        } catch (error) {
+          if (!isCurrentOperation(context)) return false;
+          const retryable = isRetryableInsertError(error);
+          await setOutboxFailure(context, entry, leaseOwner, error, retryable);
+          if (retryable) scheduleOutboxRetry();
+        }
+      }
+      return true;
+    };
+    task.promise = runPass();
+    outboxFlushPromises.set(scopeKey, task);
+    try {
+      return await task.promise;
+    } finally {
+      if (outboxFlushPromises.get(scopeKey) === task) outboxFlushPromises.delete(scopeKey);
+    }
+  }
+
+  async function retryQueuedMessage(messageId) {
+    const context = captureOperationContext();
+    if (!isCurrentQueueContext(context) || !messageId) return null;
+    const entry = await readOutboxEntry(context, messageId);
+    if (!isCurrentQueueContext(context) || !entry) return null;
+    const message = { ...entry.message, deliveryState: 'queued' };
+    entry.message = message;
+    entry.nextAttemptAt = 0;
+    entry.lastError = null;
+    entry.leaseOwner = null;
+    entry.leaseUntil = 0;
+    const db = await openMessageCache();
+    if (!db || !isCurrentQueueContext(context)) return null;
+    try {
+      const transaction = db.transaction(['messages', 'outbox'], 'readwrite');
+      transaction.objectStore('messages').put({
+        userId: context.userId, conversationId: context.conversationId,
+        messageId: String(message.id), message
+      });
+      transaction.objectStore('outbox').put(entry);
+      await transactionResult(transaction);
+    } catch (error) {
+      console.warn('Could not retry the queued message:', error);
+      return null;
+    }
+    if (!isCurrentQueueContext(context)) return { status: 'queued', saved: true, message };
+    state.messages = mergeMessages(state.messages, [message]);
+    notifyListeners();
+    if (isCurrentOperation(context)) void flushOutgoingQueue(context);
+    else if (window.navigator?.onLine !== false && state.offlineReadOnly) void handleNetworkRestored();
+    return { status: 'queued', saved: true, message };
+  }
+
+  async function queueMessageFromUser(text, replyId, context) {
+    const createdAt = Date.now();
+    const message = window.createMessagePayload(text, 'text', null, replyId);
+    message.id = createMessageUuid();
+    message.createdAt = createdAt;
+    message.status = 'pending';
+    message.deliveryState = 'queued';
+
+    const saved = await persistQueuedMessage(context, message);
+    if (!saved) return { status: 'failed', saved: false, message: null };
+    if (isCurrentQueueContext(context)) {
+      state.messages = mergeMessages(state.messages, [message]);
+      state.ready = true;
+      notifyListeners();
+    }
+
+    if (isCurrentOperation(context)) {
+      await flushOutgoingQueue(context);
+    } else if (window.navigator?.onLine !== false && state.offlineReadOnly) {
+      // Local persistence is complete; session recovery still gates all remote work.
+      void handleNetworkRestored();
+    }
+    const current = isCurrentQueueContext(context)
+      ? state.messages.find(item => String(item.id) === String(message.id))
+      : null;
+    const status = current?.deliveryState === 'sent' ? 'sent'
+      : current?.deliveryState === 'failed' ? 'failed' : 'queued';
+    return {
+      status,
+      saved: true,
+      message: current || message,
+      userId: context.userId,
+      conversationId: context.conversationId
+    };
   }
 
   async function loadMessages(generation = initializationGeneration, { allowReadOnlyRecovery = false } = {}) {
@@ -375,6 +861,8 @@
     state.messages = mergeMessages(state.messages, remoteMessages);
     state.ready = true;
     notifyListeners();
+    await reconcileOutboxWithServerRows(context, data || []);
+    if (!isCurrentOperation(context)) return false;
     await cacheMessages(userId, conversationId, state.messages, context);
     if (!isCurrentOperation(context)) return true;
     await markPartnerMessagesRead(generation, context);
@@ -389,6 +877,18 @@
     if (!isCurrentOperation(context)) return;
     const row = payload?.new;
     if (!row || row.conversation_id !== context.conversationId) return;
+    if (row.id) {
+      const queued = await readOutboxEntry(context, String(row.id));
+      if (!isCurrentOperation(context)) return;
+      if (queued) {
+        if (!serverRowMatchesOutbox(row, queued, context)) {
+          console.error('Realtime message id matched a queued UUID but the row contents did not match; queue retained.');
+          return;
+        }
+        await acknowledgeOutboxEntry(context, queued, row);
+        return;
+      }
+    }
     const message = mapDbRowToMessage(row);
     state.messages = mergeMessages(state.messages, [message]);
     notifyListeners();
@@ -432,6 +932,7 @@
     initializationPromise = null;
     initializationUserId = null;
     initializedUserId = null;
+    clearOutboxRetryTimer();
     state.coupleId = state.conversationId = state.userId = null;
     state.messages = [];
     state.ready = true;
@@ -442,36 +943,10 @@
 
   async function sendTextMessage(text, replyId = null) {
     const context = captureOperationContext();
-    if (!isCurrentOperation(context)) return null;
-    if (!await requireOnlineSession()) return null;
-    if (!isCurrentOperation(context)) return null;
-    if (!text || !window.supabaseClient || !context.conversationId || !context.userId) {
+    if (!isCurrentQueueContext(context) || !text || !context.conversationId || !context.userId) {
       throw new Error('MessageModule is not ready or missing conversation.');
     }
-
-    const createdAt = Date.now();
-    const message = window.createMessagePayload(text, 'text', null, replyId);
-    message.createdAt = createdAt;
-    message.status = 'sent';
-
-    const { data, error } = await window.supabaseClient
-      .from('messages')
-      .insert(buildDbMessage(message, context))
-      .select('id, conversation_id, sender_id, content, message_type, reply_to, edited_at, deleted_at, created_at')
-      .single();
-
-    if (!isCurrentOperation(context)) return null;
-    if (error) {
-      console.error('❌ Supabase insert message error:', error.message);
-      throw error;
-    }
-
-    const savedMessage = mapDbRowToMessage(data);
-    state.messages = mergeMessages(state.messages, [savedMessage]);
-    notifyListeners();
-    await cacheMessages(context.userId, context.conversationId, state.messages, context);
-    if (!isCurrentOperation(context)) return null;
-    return savedMessage;
+    return queueMessageFromUser(text, replyId, context);
   }
 
   async function updateMessage(messageId, updates) {
@@ -732,6 +1207,7 @@
         if (generation !== initializationGeneration) return;
         if (!subscribed) throw new Error('Realtime subscription was cancelled before completion.');
         initializedUserId = userId;
+        void flushOutgoingQueue(captureOperationContext());
       } catch (error) {
         if (generation !== initializationGeneration) return;
         console.error('❌ MessageModule initialization failed:', error);
@@ -741,6 +1217,9 @@
           const offlineGeneration = enterOfflineReadOnly();
           state.ready = state.ready || state.messages.length > 0;
           await restoreOfflineCache(offlineGeneration, knownUserId);
+          if (window.navigator?.onLine !== false) scheduleOutboxRetry();
+        } else {
+          void flushOutgoingQueue(captureOperationContext());
         }
         notifyListeners();
       }
@@ -760,7 +1239,10 @@
   function handleNetworkRestored() {
     if (onlineRefreshPromise) return onlineRefreshPromise;
     initializedUserId = null;
-    const refresh = Promise.resolve(initialize());
+    const refresh = Promise.resolve(initialize()).then(result => {
+      if (state.offlineReadOnly && window.navigator?.onLine !== false) scheduleOutboxRetry();
+      return result;
+    });
     const trackedRefresh = refresh.finally(() => {
       if (onlineRefreshPromise === trackedRefresh) onlineRefreshPromise = null;
     });
@@ -782,6 +1264,7 @@
     initialize,
     reset,
     sendTextMessage,
+    retryQueuedMessage,
     updateMessage,
     addReaction,
     deleteMessage,

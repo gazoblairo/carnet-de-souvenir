@@ -2834,6 +2834,15 @@
 
   const SETTINGS_HUB_MESSAGES = {
     fr: {
+      'settingsHub.account': 'Mon compte', 'settingsHub.accountHelp': 'Informations du compte et déconnexion volontaire.',
+      'account.details': 'Informations du compte', 'account.detailsHelp': 'Ces informations proviennent de votre session Supabase actuelle.',
+      'account.sessionStatusLabel': 'État de la session', 'account.identifierLabel': 'Compte', 'account.signOut': 'Se déconnecter',
+      'account.authChecking': 'Vérification…', 'account.authRetry': 'Réessayer',
+      'account.statusConnected': 'Compte connecté', 'account.statusOffline': 'Session enregistrée · mode hors connexion',
+      'account.statusSignedOut': 'Aucun compte connecté', 'account.statusGuest': 'Mode hors connexion',
+      'account.statusUnavailable': 'Vérification temporairement indisponible',
+      'account.signOutConfirm': 'Voulez-vous vraiment vous déconnecter de ce compte sur cet appareil ?',
+      'account.signOutSuccess': 'Déconnexion confirmée.', 'account.signOutFailed': 'La déconnexion a échoué. Votre session reste active.',
       'settingsHub.title': 'Paramètres', 'settingsHub.help': 'Choisissez une catégorie pour gérer votre carnet.',
       'settingsHub.categoryList': 'Catégories des paramètres',
       'settingsHub.appearance': 'Apparence et personnalisation', 'settingsHub.appearanceHelp': 'Thème, couleurs, taille du texte et style de chaque espace.',

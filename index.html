@@ -1,8 +1,8 @@
 <!DOCTYPE html>
-<html lang="fr" data-theme="dark" data-theme-mode="dark">
+<html lang="fr" data-theme="dark" data-theme-mode="dark" data-app-startup="pending">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="description" content="Carnet — Votre histoire d'amour, jour après jour">
   <meta name="theme-color" content="#2b1537">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -10,10 +10,10 @@
   <title>Carnet — Notre Histoire</title>
   <script src="vendor/supabase-js-2.120.0.js"></script>
   <script src="supabase.js"></script>
-  <script src="js/phone-auth.js?v=20261202b"></script>
+  <script src="js/phone-auth.js?v=20261205b"></script>
   <script src="js/realtime.js?v=20261203b"></script>
-  <script src="js/messages.js?v=20261202a"></script>
-  <script src="js/i18n.js?v=20261128e"></script>
+  <script src="js/messages.js?v=20261205a"></script>
+  <script src="js/i18n.js?v=20261205b"></script>
   <script src="js/app-lock.js?v=20261128b"></script>
   <script src="js/notifications.js?v=20261126f"></script>
   <script src="js/visual-customizer.js?v=20261126b"></script>
@@ -53,10 +53,17 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261201c">
+  <link rel="stylesheet" href="css/style.css?v=20261205b">
 </head>
 <body>
-  <section class="phone-auth-screen" id="phoneAuthScreen" role="dialog" aria-modal="true" aria-labelledby="phoneAuthTitle">
+  <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
+    <div class="app-startup-mark" aria-hidden="true"><span>♥</span></div>
+    <p class="app-startup-brand">NOTRE CARNET</p>
+    <h1>Votre histoire, à deux</h1>
+    <p id="appStartupMessage">Préparation de votre carnet…</p>
+    <span class="app-startup-progress" aria-hidden="true"></span>
+  </section>
+  <section class="phone-auth-screen" id="phoneAuthScreen" role="dialog" aria-modal="true" aria-labelledby="phoneAuthTitle" hidden>
     <div class="phone-auth-card">
       <div class="phone-auth-heart" aria-hidden="true">♥</div>
       <p class="phone-auth-brand">NOTRE CARNET</p>
@@ -81,7 +88,7 @@
     </div>
   </section>
   <button type="button" class="phone-auth-open" id="phoneAuthOpen" hidden>Se connecter pour les fonctions en ligne</button>
-  <div id="app">
+  <div id="app" inert>
     <!-- Navigation -->
     <nav class="navbar" aria-label="Navigation principale">
       <button class="nav-toggle" id="navToggle" aria-label="Menu" aria-expanded="false">
@@ -100,7 +107,7 @@
         <li><a href="#plus" class="nav-link" data-section="plus" data-i18n="nav.more">⚙️ Plus</a></li>
       </ul>
       <div class="nav-actions">
-        <button type="button" class="phone-auth-nav-button" id="phoneAuthNavOpen">Se connecter</button>
+        <button type="button" class="phone-auth-nav-button" id="phoneAuthNavOpen" data-auth-state="checking" aria-busy="true" disabled>Vérification…</button>
         <button class="btn-icon" id="themeToggle" aria-label="Changer le thème">
           <span class="theme-icon-light">☀️</span>
           <span class="theme-icon-dark">🌙</span>
@@ -1080,6 +1087,11 @@
                 <span class="settings-category-copy"><strong data-i18n="settingsHub.info">Informations et état de l’application</strong><small data-i18n="settingsHub.infoHelp">État de la connexion, ressources hors ligne et sauvegarde.</small></span>
                 <span class="settings-category-indicator" data-settings-indicator="info" hidden></span><span class="settings-category-arrow" aria-hidden="true">›</span>
               </button>
+              <button class="settings-category-card" type="button" data-settings-open-category="account" aria-controls="settingsPageAccount">
+                <span class="settings-category-icon" aria-hidden="true">👤</span>
+                <span class="settings-category-copy"><strong data-i18n="settingsHub.account">Mon compte</strong><small data-i18n="settingsHub.accountHelp">Informations du compte et déconnexion volontaire.</small></span>
+                <span class="settings-category-indicator" data-settings-indicator="account" hidden></span><span class="settings-category-arrow" aria-hidden="true">›</span>
+              </button>
             </div>
           </nav>
 
@@ -1393,6 +1405,29 @@
             </section>
           </div>
 
+            </div>
+          </section>
+
+          <section class="settings-category-page" id="settingsPageAccount" data-settings-category-page="account" aria-labelledby="settingsPageAccountTitle" hidden inert>
+            <header class="settings-page-header">
+              <button class="settings-page-back" type="button" data-settings-back><span aria-hidden="true">←</span><span data-i18n="settingsHub.back">Retour aux catégories</span></button>
+              <div><p class="settings-page-eyebrow" data-i18n="settingsHub.title">Paramètres</p><h2 id="settingsPageAccountTitle" tabindex="-1" data-i18n="settingsHub.account">Mon compte</h2><p data-i18n="settingsHub.accountHelp">Informations du compte et déconnexion volontaire.</p></div>
+            </header>
+            <div class="settings-page-content">
+              <div class="feature-card plus-feature-card">
+                <section class="content-panel plus-settings-panel" aria-labelledby="accountDetailsTitle">
+                  <div class="plus-subsection-heading">
+                    <span aria-hidden="true">👤</span>
+                    <div><h3 id="accountDetailsTitle" data-i18n="account.details">Informations du compte</h3><p data-i18n="account.detailsHelp">Ces informations proviennent de votre session Supabase actuelle.</p></div>
+                  </div>
+                  <dl class="account-details-list">
+                    <div><dt data-i18n="account.sessionStatusLabel">État de la session</dt><dd id="accountSessionStatus" role="status" aria-live="polite">Vérification…</dd></div>
+                    <div><dt data-i18n="account.identifierLabel">Compte</dt><dd id="accountIdentifier">—</dd></div>
+                  </dl>
+                  <p id="accountActionStatus" class="form-help" role="status" aria-live="polite"></p>
+                  <button class="btn-danger" id="accountSignOut" type="button" data-i18n="account.signOut" disabled>Se déconnecter</button>
+                </section>
+              </div>
             </div>
           </section>
 
@@ -1777,6 +1812,6 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261202c"></script>
+  <script src="js/script.js?v=20261205b"></script>
 </body>
 </html>

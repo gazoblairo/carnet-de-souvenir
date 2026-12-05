@@ -2291,6 +2291,7 @@ function normalizeMessage(message, index = 0) {
     createdAt,
     time: message.time || new Date(createdAt).toLocaleTimeString(window.I18n?.getLocale() || 'fr-FR', { hour: '2-digit', minute: '2-digit' }),
     status: message.status || (sender === 'me' ? 'read' : 'sent'),
+    deliveryState: message.deliveryState || null,
     reactions: message.reactions || {},
     pinned: !!message.pinned,
     favorite: !!message.favorite,
@@ -2417,11 +2418,15 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
     const attachmentMarkup = getMessageContentMarkup(message, messages);
     const readStatus = message.sender !== 'me'
       ? ''
+      : ['queued', 'sending'].includes(message.deliveryState)
+        ? '<span aria-label="En attente">◷ En attente</span>'
+        : message.deliveryState === 'failed'
+          ? '<span aria-label="Échec de l’envoi">⚠ Échec</span>'
       : message.status === 'read'
-        ? '<span aria-label="Lu">✓✓</span>'
+        ? '<span aria-label="Lu">✓✓ Lu</span>'
         : message.status === 'delivered'
-          ? '<span aria-label="Distribué">✓</span>'
-          : '<span aria-label="En attente">◷</span>';
+          ? '<span aria-label="Distribué">✓ Distribué</span>'
+          : '<span aria-label="Envoyé">✓ Envoyé</span>';
     bubble.innerHTML = `
       <div class="message-bubble-header">
         <span>${message.edited ? 'Modifié' : ''}</span>
@@ -2430,6 +2435,7 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
           <div class="message-bubble-actions">
             <button class="message-action-btn" type="button" data-action="reply" data-message-id="${message.id}">↩ Répondre</button>
             <button class="message-action-btn" type="button" data-action="edit" data-message-id="${message.id}">✏️ Modifier</button>
+            ${message.deliveryState === 'failed' ? `<button class="message-action-btn" type="button" data-action="retry-send" data-message-id="${message.id}">↻ Réessayer l’envoi</button>` : ''}
             <button class="message-action-btn" type="button" data-action="pin" data-message-id="${message.id}">${message.pinned ? '📌 Désépingler' : '📍 Épingler'}</button>
             <button class="message-action-btn" type="button" data-action="favorite" data-message-id="${message.id}">${message.favorite ? '⭐ Retirer des favoris' : '☆ Ajouter aux favoris'}</button>
             <button class="message-action-btn" type="button" data-action="delete-for-me" data-message-id="${message.id}">🗑️ Supprimer</button>
@@ -2538,6 +2544,13 @@ async function handleMessageAction(action, messageId, reaction = null) {
     return;
   }
 
+  if (action === 'retry-send') {
+    const result = await window.MessageModule?.retryQueuedMessage?.(messageId);
+    if (result?.saved) showToast('Le message reste dans la file et sera réessayé.');
+    else showToast('Impossible de réessayer ce message pour le moment.');
+    return;
+  }
+
   if (action === 'copy') {
     const text = target.text || target.metadata?.name || '';
     if (text) {
@@ -2623,19 +2636,19 @@ function triggerMessageHeartBurst() {
 async function sendTextMessage(text) {
   const trimmed = text.trim();
   if (!trimmed || isSendingMessage) return;
-
-  if (!await window.CarnetAuth?.requireSession?.('Connectez-vous pour envoyer des messages en ligne. Vos photos, souvenirs et autres données locales restent disponibles.')) return;
+  const initialMessageState = window.MessageModule?.getState?.();
+  const localQueueMode = initialMessageState?.offlineReadOnly || navigator.onLine === false;
+  if (activeEditMessageId
+    && !await window.CarnetAuth?.requireSession?.('Connectez-vous pour modifier des messages en ligne.')) return;
 
   const composer = document.getElementById('messageComposer');
-  if (!window.MessageModule?.getState?.().conversationId) {
+  if (!initialMessageState?.conversationId) {
     showToast(window.I18n?.t('chat.linkPartnerToSend') || 'Liez votre compte à votre partenaire pour envoyer des messages.');
     return;
   }
 
-  const messageModuleReady = window.MessageModule
-    && window.MessageModule.getState
-    && window.MessageModule.getState().ready;
-  if (!messageModuleReady || !window.supabaseClient) {
+  const messageModuleReady = !!initialMessageState.ready;
+  if (!localQueueMode && (!messageModuleReady || !window.supabaseClient)) {
     showToast(window.I18n?.t('chat.connectionSendError') || 'La messagerie n’est pas connectée. Votre message n’a pas été envoyé.');
     return;
   }
@@ -2668,8 +2681,17 @@ async function sendTextMessage(text) {
     }
   } else {
     try {
-      await window.MessageModule.sendTextMessage(trimmed, activeReplyMessageId);
-      showToast(window.I18n?.t('chat.messageSent') || 'Message envoyé ✨');
+      const result = await window.MessageModule.sendTextMessage(trimmed, activeReplyMessageId);
+      if (!result?.saved) {
+        showToast('Le message n’a pas pu être sauvegardé localement. Le texte est conservé.');
+        return;
+      }
+      const currentMessageState = window.MessageModule.getState();
+      if (currentMessageState.userId !== initialMessageState.userId
+        || currentMessageState.conversationId !== initialMessageState.conversationId) return;
+      if (result.status === 'sent') showToast(window.I18n?.t('chat.messageSent') || 'Message envoyé ✨');
+      else if (result.status === 'failed') showToast('Message sauvegardé, mais envoi en échec. Vous pourrez réessayer.');
+      else showToast('Message sauvegardé. En attente de connexion pour l’envoi.');
     } finally {
       isSendingMessage = false;
       if (sendButton) sendButton.disabled = false;
@@ -3897,6 +3919,7 @@ function renderCoupleInfo(settings) {
 
 const coupleCheckByUser = new Map();
 const coupleCheckInFlight = new Map();
+let appStartupModulesReady = false;
 let onboardingSubmitInProgress = false;
 
 async function verifyCoupleForSession(session, openIfMissing = true) {
@@ -7245,65 +7268,98 @@ function formatDate(dateStr) {
 /* ===== Init ===== */
 
 document.addEventListener('DOMContentLoaded', async () => {
-  await window.I18n?.init();
-  window.addEventListener('carnet:languagechange', () => {
-    updateCounter(getSettings().startDate);
-    updateMessageHeader();
-    updateMessagesPairingUI();
-    renderMessages();
-    renderChallenge();
-    renderDates();
-    renderGoals();
-    renderPlaces();
-    renderTimeline();
-    renderGallery();
-    updatePlayerUI();
-    renderPlaylist();
-    const themeMode = getThemeModePreference();
-    updateThemeControls(themeMode);
-    updateThemeToggleButton(themeMode);
-    updateMessageBackgroundControls();
-    updateMessageSettingsSummary();
-  });
-  initTheme();
-  window.VisualCustomizer?.initialize();
-  initSettings();
-  initSettingsNavigation();
-  initEditableFields();
-  initCouplePhoto();
-  initDateModal();
-  initNavigation();
-  initMediaSettings();
-  initMediaPageNavigation();
-  initSettingsForm();
-  initOnboarding();
-  initMemories();
-  initGallery();
-  await initMessages();
-  window.NotificationCenter?.initialize(window.MessageModule);
-  refreshSettingsCategoryIndicators();
-  initDates();
-  initGoals();
-  initPlaces();
-  initBackup();
-  initMedia();
-  window.StorageManager?.initialize();
-  initChallenge();
-  initGame();
-  initPWA();
-  initApplicationStatus();
-  initOffline();
-  updateStats();
+  let startupFinished = false;
+  const startupRoot = document.documentElement;
+  const startupScreen = document.getElementById('appStartupScreen');
+  const finishStartup = (reason = 'ready') => {
+    if (startupFinished) return;
+    startupFinished = true;
+    window.clearTimeout(startupTimeout);
+    const app = document.getElementById('app');
+    app?.removeAttribute('inert');
+    startupRoot.dataset.appStartup = 'ready';
+    startupScreen?.setAttribute('aria-busy', 'false');
+    if (reason !== 'ready') console.warn(`Application startup continued with local data after ${reason}.`);
+    window.dispatchEvent(new CustomEvent('carnet:app-ready', { detail: { reason } }));
+  };
+  const startupTimeout = window.setTimeout(() => finishStartup('startup timeout'), 15000);
+  const authInitialization = window.CarnetAuth?.initialize?.()
+    || Promise.resolve({ status: 'error', error: new Error('Authentication module is unavailable.') });
+
   window.addEventListener('carnet:supabase-authenticated', async (event) => {
-    await verifyCoupleForSession(event.detail?.session);
-    await window.MessageModule?.initialize?.();
-    updateMessagesPairingUI();
+    const session = event.detail?.session;
+    await verifyCoupleForSession(session);
+    if (appStartupModulesReady) {
+      const messageState = window.MessageModule?.getState?.();
+      if (messageState?.userId !== session?.user?.id || !messageState.ready || messageState.offlineReadOnly) {
+        await window.MessageModule?.initialize?.();
+      }
+      updateMessagesPairingUI();
+    }
   });
+
   try {
-    const { data, error } = await window.supabaseClient?.auth?.getSession?.() || {};
-    if (error) throw error;
-    if (data?.session) await verifyCoupleForSession(data.session);
+    await window.I18n?.init();
+    window.addEventListener('carnet:languagechange', () => {
+      updateCounter(getSettings().startDate);
+      updateMessageHeader();
+      updateMessagesPairingUI();
+      renderMessages();
+      renderChallenge();
+      renderDates();
+      renderGoals();
+      renderPlaces();
+      renderTimeline();
+      renderGallery();
+      updatePlayerUI();
+      renderPlaylist();
+      const themeMode = getThemeModePreference();
+      updateThemeControls(themeMode);
+      updateThemeToggleButton(themeMode);
+      updateMessageBackgroundControls();
+      updateMessageSettingsSummary();
+    });
+    initTheme();
+    window.VisualCustomizer?.initialize();
+    initSettings();
+    initSettingsNavigation();
+    initEditableFields();
+    initCouplePhoto();
+    initDateModal();
+    initNavigation();
+    initMediaSettings();
+    initMediaPageNavigation();
+    initSettingsForm();
+    initOnboarding();
+    initMemories();
+    initGallery();
+    await initMessages();
+    window.NotificationCenter?.initialize(window.MessageModule);
+    refreshSettingsCategoryIndicators();
+    initDates();
+    initGoals();
+    initPlaces();
+    initBackup();
+    initMedia();
+    window.StorageManager?.initialize();
+    initChallenge();
+    initGame();
+    initPWA();
+    initApplicationStatus();
+    initOffline();
+    updateStats();
+    appStartupModulesReady = true;
+
+    const authResult = await authInitialization;
+    if (authResult?.status === 'valid' && authResult.session?.user?.id) {
+      await Promise.race([
+        verifyCoupleForSession(authResult.session),
+        new Promise(resolve => window.setTimeout(resolve, 5000))
+      ]);
+    }
   } catch (error) {
-    console.warn('Could not verify the couple after session restoration.', error);
+    console.error('Application startup failed; showing available local data.', error);
+  } finally {
+    finishStartup();
   }
 });

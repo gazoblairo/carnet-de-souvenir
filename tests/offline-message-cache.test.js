@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
 
 const projectRoot = path.resolve(__dirname, '..');
 const phoneAuthSource = fs.readFileSync(path.join(projectRoot, 'js/phone-auth.js'), 'utf8');
@@ -12,6 +13,7 @@ const CACHE_USER_ID_KEY = 'carnet_message_cache_user_id';
 function makePersistentIndexedDB() {
   let database = null;
   const stores = new Map();
+  let failWrites = 0;
 
   function requestFor(operation) {
     const request = {};
@@ -31,34 +33,82 @@ function makePersistentIndexedDB() {
     const db = {
       objectStoreNames: { contains: name => stores.has(name) },
       createObjectStore(name, options) {
-        stores.set(name, { keyPath: options.keyPath, records: new Map() });
-        return { createIndex() {} };
+        const definition = { keyPath: options.keyPath, records: new Map(), indexes: new Set() };
+        stores.set(name, definition);
+        return { createIndex(indexName) { definition.indexes.add(indexName); } };
       },
-      transaction(storeName) {
-        const transaction = { error: null };
+      transaction(storeNames) {
+        const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+        const pending = [];
+        let completionScheduled = false;
+        let aborted = false;
+        const transaction = {
+          error: null,
+          abort() {
+            if (aborted) return;
+            aborted = true;
+            setImmediate(() => transaction.onabort?.());
+          }
+        };
+        const complete = () => {
+          if (completionScheduled) return;
+          completionScheduled = true;
+          setImmediate(() => {
+            if (aborted) return;
+            pending.forEach(({ definition, type, value, key }) => {
+              if (type === 'put') definition.records.set(key, structuredClone(value));
+              else definition.records.delete(key);
+            });
+            transaction.oncomplete?.();
+          });
+        };
         transaction.objectStore = requestedStoreName => {
-          const definition = stores.get(requestedStoreName || storeName);
-          if (!definition) throw new Error(`Missing object store: ${requestedStoreName || storeName}`);
+          const name = requestedStoreName || names[0];
+          const definition = stores.get(name);
+          if (!definition) throw new Error(`Missing object store: ${name}`);
           const keyFor = value => JSON.stringify(Array.isArray(definition.keyPath)
             ? definition.keyPath.map(key => value[key])
             : value[definition.keyPath]);
           return {
             put(value) {
-              definition.records.set(keyFor(value), structuredClone(value));
-              setImmediate(() => transaction.oncomplete?.());
+              if (aborted) return;
+              if (failWrites > 0) {
+                failWrites -= 1;
+                transaction.error = new Error('Simulated IndexedDB write failure');
+                transaction.abort();
+                return;
+              }
+              pending.push({ definition, type: 'put', value, key: keyFor(value) });
+              complete();
+            },
+            delete(key) {
+              pending.push({ definition, type: 'delete', key: JSON.stringify(key) });
+              complete();
             },
             get(key) {
-              return requestFor(() => {
-                const value = definition.records.get(JSON.stringify(key));
-                return value ? structuredClone(value) : undefined;
+              const request = {};
+              setImmediate(() => {
+                try {
+                  const serializedKey = JSON.stringify(key);
+                  const staged = [...pending].reverse().find(item => item.definition === definition && item.key === serializedKey);
+                  request.result = staged
+                    ? staged.type === 'delete' ? undefined : structuredClone(staged.value)
+                    : structuredClone(definition.records.get(serializedKey));
+                  request.onsuccess?.();
+                  complete();
+                } catch (error) {
+                  request.error = error;
+                  request.onerror?.();
+                  complete();
+                }
               });
+              return request;
             },
             index() {
               return {
                 getAll(range) {
                   return requestFor(() => [...definition.records.values()]
-                    .filter(record => record.userId === range.value[0]
-                      && record.conversationId === range.value[1])
+                    .filter(record => JSON.stringify([record.userId, record.conversationId]) === JSON.stringify(range.value))
                     .map(record => structuredClone(record)));
                 }
               };
@@ -109,7 +159,16 @@ function makePersistentIndexedDB() {
       return stores.get('messages')?.records.has(
         JSON.stringify([userId, conversationId, String(messageId)])
       ) || false;
-    }
+    },
+    listOutbox(userId, conversationId) {
+      return [...(stores.get('outbox')?.records.values() || [])]
+        .filter(record => record.userId === userId && record.conversationId === conversationId)
+        .map(record => structuredClone(record));
+    },
+    hasOutbox(userId, conversationId, messageId) {
+      return stores.get('outbox')?.records.has(JSON.stringify([userId, conversationId, messageId])) || false;
+    },
+    failNextWrite() { failWrites += 1; }
   };
 }
 
@@ -135,10 +194,12 @@ function makeDeferred() {
 
 function makeApp({ database, storage = new Map(), online, session, getSessionError = null, getUserError = null,
   messagesError = null, messagesByUser = {}, deferredInsert = null, deferredUpdate = null,
-  deferredMessages = null }) {
+  deferredMessages = null, insertHandler = null, conversationIds = {}, remoteRowsById = new Map() }) {
   const elements = new Map();
   const documentReadyCallbacks = [];
   const windowListeners = new Map();
+  const pendingWindowTimers = new Map();
+  let nextWindowTimerId = 0;
   let authStateCallback = null;
   let currentSession = session;
   let activeGetSessionError = getSessionError;
@@ -150,6 +211,8 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
   let updateCalls = 0;
   let realtimeCallback = null;
   let firstDeferredMessages = deferredMessages;
+  let firstDeferredInsert = deferredInsert;
+  const insertedRows = [];
 
   const getElement = id => {
     if (!elements.has(id)) {
@@ -201,8 +264,9 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
       const query = {
         action: null,
         insertedRows: null,
+        filters: {},
         select() { return query; },
-        eq() { return query; },
+        eq(column, value) { query.filters[column] = value; return query; },
         order() {
           if (firstDeferredMessages) {
             const pending = firstDeferredMessages;
@@ -216,15 +280,30 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
           const userId = currentSession?.user?.id;
           const data = table === 'couple_members'
             ? { couple_id: `couple-${userId}` }
-            : { id: `conversation-${userId}` };
+            : table === 'conversations'
+              ? { id: conversationIds[userId] || `conversation-${userId}` }
+              : table === 'messages'
+                ? remoteRowsById.get(query.filters.id) || null
+                : null;
           return Promise.resolve({ data, error: null });
         },
-        insert(rows) { insertCalls += 1; query.action = 'insert'; query.insertedRows = rows; return query; },
+        insert(rows) { insertCalls += 1; query.action = 'insert'; query.insertedRows = rows; insertedRows.push(structuredClone(rows)); return query; },
         single() {
-          if (deferredInsert) return deferredInsert.promise;
+          if (firstDeferredInsert) {
+            const pending = firstDeferredInsert;
+            firstDeferredInsert = null;
+            return pending.promise;
+          }
+          if (insertHandler) return Promise.resolve().then(() => insertHandler(structuredClone(query.insertedRows), insertCalls, remoteRowsById));
+          const inserted = query.insertedRows || {};
+          const row = {
+            ...inserted,
+            id: inserted.id || `sent-${insertCalls}`,
+            created_at: inserted.created_at || new Date().toISOString()
+          };
+          remoteRowsById.set(row.id, row);
           return Promise.resolve({ data: {
-            id: `sent-${insertCalls}`, ...query.insertedRows,
-            created_at: query.insertedRows?.created_at || new Date().toISOString()
+            ...row
           }, error: null });
         },
         update() { updateCalls += 1; query.action = 'update'; return query; },
@@ -242,6 +321,7 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
     localStorage: makeStorage(storage),
     sessionStorage: makeStorage(),
     indexedDB: database.indexedDB,
+    crypto: webcrypto,
     IDBKeyRange: { only: value => ({ value }) },
     supabaseClient,
     normalizeMessage: message => ({
@@ -251,6 +331,12 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
       id: `local-${Date.now()}`, text, type, attachment, replyTo, createdAt: Date.now()
     }),
     showToast() {},
+    setTimeout(callback) {
+      const id = ++nextWindowTimerId;
+      pendingWindowTimers.set(id, callback);
+      return id;
+    },
+    clearTimeout(id) { pendingWindowTimers.delete(id); },
     addEventListener(event, callback) {
       const listeners = windowListeners.get(event) || [];
       listeners.push(callback);
@@ -297,6 +383,9 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
     },
     fireAuthState(event, value) { authStateCallback?.(event, value); },
     counters: () => ({ fromCalls, subscribeCalls, unsubscribeCalls, getUserCalls, insertCalls, updateCalls }),
+    pendingTimers: () => pendingWindowTimers.size,
+    insertedRows,
+    remoteRowsById,
     realtime(payload) { return window.RealtimeModule.fire(payload); },
     elements
   };
@@ -412,7 +501,7 @@ test('un changement de compte remplace le pointeur et isole aussi les conversati
   assert.deepEqual(Array.from(offlineApp.window.MessageModule.getMessages(), message => message.id), ['message-user-b']);
 });
 
-test('les envois et requireSession sont refusés dans le mode cache hors ligne', async () => {
+test('les écritures distantes restent refusées mais un message texte est mis en file hors ligne', async () => {
   const database = makePersistentIndexedDB();
   const storage = new Map();
   await seedAccount(database, storage, 'user-a');
@@ -422,11 +511,21 @@ test('les envois et requireSession sont refusés dans le mode cache hors ligne',
   const before = Array.from(app.window.MessageModule.getMessages(), message => message.id);
 
   assert.equal(await app.window.CarnetAuth.requireSession(), false);
-  assert.equal(await app.window.MessageModule.sendTextMessage('must not send'), null);
+  const queued = await app.window.MessageModule.sendTextMessage('must be queued');
+  assert.equal(queued.status, 'queued');
+  assert.equal(queued.saved, true);
+  assert.match(queued.message.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(queued.message.deliveryState, 'queued');
+  assert.equal(app.window.MessageModule.getState().offlineReadOnly, true);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), true);
+  assert.equal(database.hasMessage('user-a', 'conversation-user-a', queued.message.id), true);
   await app.window.MessageModule.importMessages([{ id: 'offline-import', text: 'must not import' }]);
   assert.equal(await app.window.MessageModule.updateMessage('message-user-a', { text: 'must not edit' }), null);
   assert.equal(await app.window.MessageModule.deleteMessage('message-user-a', true), null);
-  assert.deepEqual(Array.from(app.window.MessageModule.getMessages(), message => message.id), before);
+  const visibleIds = Array.from(app.window.MessageModule.getMessages(), message => message.id);
+  assert.equal(visibleIds.length, before.length + 1);
+  assert.ok(before.every(id => visibleIds.includes(id)));
+  assert.ok(visibleIds.includes(queued.message.id));
   assert.equal(app.counters().fromCalls, 0);
   assert.equal(app.counters().insertCalls, 0);
   assert.equal(app.counters().updateCalls, 0);
@@ -470,16 +569,21 @@ test('une perte de connexion pendant un envoi ignore la réponse tardive', async
   const sending = app.window.MessageModule.sendTextMessage('envoi interrompu');
   await settle();
   assert.equal(app.counters().insertCalls, 1);
+  const queuedId = app.insertedRows[0][0]?.id || app.insertedRows[0].id;
+  assert.ok(queuedId);
   app.setOnline(false);
   await app.emit('offline');
   deferredInsert.resolve({ data: {
-    id: 'late-send', conversation_id: 'conversation-user-a', sender_id: 'user-a',
+    id: queuedId, conversation_id: 'conversation-user-a', sender_id: 'user-a',
     content: 'envoi interrompu', message_type: 'text', created_at: new Date().toISOString()
   }, error: null });
 
-  assert.equal(await sending, null);
-  assert.deepEqual(Array.from(app.window.MessageModule.getMessages(), message => message.id), before);
-  assert.equal(database.hasMessage('user-a', 'conversation-user-a', 'late-send'), false);
+  const result = await sending;
+  assert.equal(result.status, 'queued');
+  assert.equal(result.saved, true);
+  assert.deepEqual(Array.from(app.window.MessageModule.getMessages(), message => message.id).filter(id => id !== queuedId), before);
+  assert.equal(database.hasMessage('user-a', 'conversation-user-a', queuedId), true);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queuedId), true);
 });
 
 test('le passage en lecture seule pendant une modification ignore sa réponse tardive', async () => {
@@ -603,7 +707,10 @@ test('le réseau revenu mais Supabase inaccessible conserve la lecture seule et 
   await settle();
   assert.equal(app.window.MessageModule.getState().offlineReadOnly, true);
   assert.deepEqual(Array.from(app.window.MessageModule.getMessages(), message => message.id), ['message-user-a']);
-  assert.equal(await app.window.MessageModule.sendTextMessage('must stay blocked'), null);
+  const queued = await app.window.MessageModule.sendTextMessage('must stay local');
+  assert.equal(queued.status, 'queued');
+  assert.equal(queued.saved, true);
+  assert.equal(app.counters().insertCalls, 0);
 });
 
 test('un échec de getUser ne crée aucun nouveau pointeur d’identité', async () => {
@@ -617,4 +724,268 @@ test('un échec de getUser ne crée aucun nouveau pointeur d’identité', async
   await app.window.MessageModule.initialize();
   await settle();
   assert.equal(app.window.localStorage.getItem(CACHE_USER_ID_KEY), null);
+});
+
+test('un message en attente est restauré après fermeture et redémarrage hors ligne', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const first = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await first.window.MessageModule.initialize();
+  const queued = await first.window.MessageModule.sendTextMessage('à envoyer plus tard');
+  assert.equal(queued.status, 'queued');
+
+  const reopened = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await reopened.window.MessageModule.initialize();
+  const restored = reopened.window.MessageModule.getMessages().find(message => message.id === queued.message.id);
+  assert.equal(restored?.deliveryState, 'queued');
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), true);
+  assert.equal(reopened.counters().insertCalls, 0);
+});
+
+test('un message en ligne utilise son UUID dans l’INSERT et sort de la file après confirmation', async () => {
+  const database = makePersistentIndexedDB();
+  const app = await seedAccount(database, new Map(), 'user-a');
+  const result = await app.window.MessageModule.sendTextMessage('envoyé en ligne');
+  const inserted = app.insertedRows[0];
+
+  assert.equal(result.status, 'sent');
+  assert.equal(result.saved, true);
+  assert.match(inserted.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(result.message.id, inserted.id);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', inserted.id), false);
+  assert.equal(database.hasMessage('user-a', 'conversation-user-a', inserted.id), true);
+  assert.equal(app.window.MessageModule.getMessage(inserted.id).deliveryState, 'sent');
+});
+
+test('la reprise envoie la file après validation distante de session et conversation', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({
+    database, storage, online: false, session: makeSession('user-a'), getSessionError: new Error('offline')
+  });
+  await offline.window.MessageModule.initialize();
+  const queued = await offline.window.MessageModule.sendTextMessage('reprise sûre');
+  assert.equal(queued.status, 'queued');
+
+  offline.setOnline(true);
+  offline.setGetSessionError(null);
+  await offline.emit('online');
+  await settle();
+
+  const insert = offline.insertedRows[0];
+  assert.equal(offline.counters().getUserCalls > 0, true);
+  assert.equal(insert.id, queued.message.id);
+  assert.equal(insert.conversation_id, 'conversation-user-a');
+  assert.equal(insert.sender_id, 'user-a');
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), false);
+  assert.equal(offline.window.MessageModule.getMessage(queued.message.id).deliveryState, 'sent');
+});
+
+test('une réponse réseau perdue est réconciliée par le même UUID sans doublon', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await offline.window.MessageModule.initialize();
+  const queued = await offline.window.MessageModule.sendTextMessage('réponse perdue');
+  const id = queued.message.id;
+  let attempts = 0;
+  const online = makeApp({
+    database, storage, online: true, session: makeSession('user-a'),
+    insertHandler(row, call, remoteRows) {
+      attempts += 1;
+      if (attempts === 1) {
+        remoteRows.set(row.id, { ...row, created_at: new Date().toISOString() });
+        throw new TypeError('Connection lost after server commit');
+      }
+      return { data: null, error: { code: '23505', status: 409, message: 'duplicate primary key' } };
+    }
+  });
+  await online.window.MessageModule.initialize();
+  await settle();
+  assert.equal(online.insertedRows[0].id, id);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', id), true);
+  assert.equal(online.window.MessageModule.getMessage(id).deliveryState, 'failed');
+
+  await online.window.MessageModule.retryQueuedMessage(id);
+  await settle();
+  assert.equal(attempts, 2);
+  assert.equal(online.insertedRows[1].id, id);
+  assert.equal(online.remoteRowsById.size, 1);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', id), false);
+  assert.equal(online.window.MessageModule.getMessage(id).deliveryState, 'sent');
+});
+
+test('un INSERT Realtime reçu avant sa réponse confirme le même élément de file une seule fois', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const deferredInsert = makeDeferred();
+  const app = makeApp({ database, storage, online: true, session: makeSession('user-a'), deferredInsert });
+  await app.window.MessageModule.initialize();
+  const sending = app.window.MessageModule.sendTextMessage('écho précoce');
+  await settle();
+  const queued = database.listOutbox('user-a', 'conversation-user-a')[0];
+  assert.ok(queued);
+
+  await app.realtime({ new: {
+    ...queued.row,
+    created_at: new Date().toISOString()
+  } });
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.clientMessageId), false);
+  deferredInsert.resolve({ data: { ...queued.row, created_at: new Date().toISOString() }, error: null });
+  const result = await sending;
+
+  assert.equal(result.status, 'sent');
+  assert.equal(app.window.MessageModule.getMessages().filter(message => message.id === queued.clientMessageId).length, 1);
+});
+
+test('un changement de compte pendant le flush laisse la file dans le compte d’origine', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const deferredInsert = makeDeferred();
+  const app = makeApp({ database, storage, online: true, session: makeSession('user-a'), deferredInsert });
+  app.domReady();
+  await app.window.MessageModule.initialize();
+  const sending = app.window.MessageModule.sendTextMessage('envoi du compte A');
+  await settle();
+  const queued = database.listOutbox('user-a', 'conversation-user-a')[0];
+  assert.ok(queued);
+
+  app.setSession(makeSession('user-b'));
+  app.fireAuthState('SIGNED_IN', makeSession('user-b'));
+  await settle();
+  deferredInsert.resolve({ data: { ...queued.row, created_at: new Date().toISOString() }, error: null });
+  await sending;
+  await settle();
+
+  assert.equal(app.window.MessageModule.getState().userId, 'user-b');
+  assert.equal(app.window.MessageModule.getMessages().some(message => message.id === queued.clientMessageId), false);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.clientMessageId), true);
+  assert.equal(database.hasOutbox('user-b', 'conversation-user-b', queued.clientMessageId), false);
+});
+
+test('une conversation distante différente bloque le flush et conserve la file', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await offline.window.MessageModule.initialize();
+  const queued = await offline.window.MessageModule.sendTextMessage('conversation vérifiée');
+  const online = makeApp({
+    database, storage, online: true, session: makeSession('user-a'),
+    conversationIds: { 'user-a': 'different-conversation' }
+  });
+  await online.window.MessageModule.initialize();
+  await settle();
+
+  assert.equal(online.counters().insertCalls, 0);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), true);
+  assert.equal(online.window.MessageModule.getState().conversationId, 'different-conversation');
+});
+
+test('deux comptes partageant une conversation identique ne partagent pas leur file', async () => {
+  const database = makePersistentIndexedDB();
+  const storageA = new Map([[CACHE_USER_ID_KEY, 'user-a']]);
+  const storageB = new Map([[CACHE_USER_ID_KEY, 'user-b']]);
+  const bootstrap = makeApp({ database, storage: storageA, online: false, getSessionError: new Error('offline') });
+  await bootstrap.window.MessageModule.initialize();
+  database.seedContext('user-a', 'shared-conversation');
+  database.seedContext('user-b', 'shared-conversation');
+
+  const accountA = makeApp({ database, storage: storageA, online: false, getSessionError: new Error('offline') });
+  await accountA.window.MessageModule.initialize();
+  const queuedA = await accountA.window.MessageModule.sendTextMessage('privé au compte A');
+  const accountB = makeApp({
+    database, storage: storageB, online: true, session: makeSession('user-b'),
+    conversationIds: { 'user-b': 'shared-conversation' }
+  });
+  await accountB.window.MessageModule.initialize();
+  await settle();
+
+  assert.equal(accountB.window.MessageModule.getState().conversationId, 'shared-conversation');
+  assert.equal(accountB.window.MessageModule.getMessages().some(message => message.id === queuedA.message.id), false);
+  assert.equal(accountB.counters().insertCalls, 0);
+  assert.equal(database.hasOutbox('user-a', 'shared-conversation', queuedA.message.id), true);
+  assert.equal(database.hasOutbox('user-b', 'shared-conversation', queuedA.message.id), false);
+});
+
+test('deux demandes concurrentes sont envoyées séquentiellement', async () => {
+  const database = makePersistentIndexedDB();
+  await seedAccount(database, new Map(), 'user-a');
+  const firstInsert = makeDeferred();
+  let active = 0;
+  let maximumActive = 0;
+  let insertNumber = 0;
+  const app = makeApp({
+    database, online: true, session: makeSession('user-a'),
+    insertHandler: async row => {
+      insertNumber += 1;
+      active += 1;
+      maximumActive = Math.max(maximumActive, active);
+      if (insertNumber === 1) await firstInsert.promise;
+      active -= 1;
+      return { data: { ...row, created_at: new Date().toISOString() }, error: null };
+    }
+  });
+  await app.window.MessageModule.initialize();
+  const sendOne = app.window.MessageModule.sendTextMessage('un');
+  await settle();
+  const sendTwo = app.window.MessageModule.sendTextMessage('deux');
+  await settle();
+  assert.equal(insertNumber, 1);
+  firstInsert.resolve();
+  const [first, second] = await Promise.all([sendOne, sendTwo]);
+
+  assert.equal(first.saved, true);
+  assert.equal(second.saved, true);
+  assert.equal(insertNumber, 2, JSON.stringify(app.insertedRows));
+  assert.equal(maximumActive, 1);
+  assert.ok(app.insertedRows.every(rows => app.window.MessageModule.getMessage(rows.id)?.deliveryState === 'sent'));
+});
+
+test('la confirmation d’un message ne supprime pas la reprise planifiée d’un autre', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await offline.window.MessageModule.initialize();
+  const first = await offline.window.MessageModule.sendTextMessage('échec transitoire');
+  const second = await offline.window.MessageModule.sendTextMessage('envoi confirmé');
+
+  let calls = 0;
+  const online = makeApp({
+    database, storage, online: true, session: makeSession('user-a'),
+    insertHandler(row) {
+      calls += 1;
+      return calls === 1
+        ? { data: null, error: { status: 503, message: 'service unavailable' } }
+        : { data: { ...row, created_at: new Date().toISOString() }, error: null };
+    }
+  });
+  await online.window.MessageModule.initialize();
+  await settle();
+
+  assert.equal(calls, 2);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', first.message.id), true);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', second.message.id), false);
+  assert.equal(online.pendingTimers(), 1);
+});
+
+test('une écriture IndexedDB atomique échouée ne montre ni ne met en file le message', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await offline.window.MessageModule.initialize();
+  database.failNextWrite();
+  const result = await offline.window.MessageModule.sendTextMessage('non sauvegardé');
+
+  assert.equal(result.saved, false);
+  assert.equal(offline.window.MessageModule.getMessages().some(message => message.text === 'non sauvegardé'), false);
+  assert.equal(offline.counters().insertCalls, 0);
+  assert.equal(database.listOutbox('user-a', 'conversation-user-a').length, 0);
 });
