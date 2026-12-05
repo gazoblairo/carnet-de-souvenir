@@ -54,11 +54,11 @@ test('le démarrage attend un état de session sûr mais pas les vérifications 
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261205d', 'js/script.js?v=20261205f', 'js/i18n.js?v=20261205c', 'js/messages.js?v=20261205e']) {
+  for (const asset of ['css/style.css?v=20261205f', 'js/script.js?v=20261205g', 'js/i18n.js?v=20261205c', 'js/messages.js?v=20261205e']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v112'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v114'/);
 });
 
 test('la synchronisation des messages ne bloque plus l’affichage de l’application au démarrage', () => {
@@ -119,6 +119,76 @@ test('la sélection multiple copie les messages sans action distante', () => {
   assert.match(script, /data-select-message=/);
   assert.match(copyHandler, /navigator\.clipboard\.writeText\(text\)/);
   assert.doesNotMatch(copyHandler, /supabaseClient|MessageModule/);
+});
+
+test('le débordement de page reste bloqué sans désactiver les défilements horizontaux utiles', () => {
+  assert.match(css, /html\s*\{[^}]*overflow-x:\s*clip/s);
+  assert.match(css, /body\s*\{[^}]*overflow-x:\s*clip/s);
+  assert.match(css, /\.media-settings-tabs\s*\{[^}]*overflow-x:\s*auto/s);
+});
+
+test('les boutons de connexion suivent l’état confirmé de session et gardent les sessions hors ligne', () => {
+  const authState = fs.readFileSync(path.join(root, 'js/phone-auth.js'), 'utf8');
+  const setter = authState.split('function setAuthUiState(nextState, session = null) {')[1]?.split('\n  }')[0] || '';
+  assert.match(setter, /const loginButton = openButton\(\)/);
+  assert.match(setter, /\['authenticated', 'offlineSession'\]\.includes\(nextState\)/);
+  assert.match(setter, /loginButton\.hidden = hasActiveSession \|\| sessionCheckPending/);
+  assert.match(authState, /event === 'SIGNED_OUT'[\s\S]*?setAuthUiState\('anonymous'\)/);
+});
+
+test('les menus de message s’ouvrent par appui long, se ferment et restent accessibles sans points', () => {
+  assert.doesNotMatch(script, /•••/);
+  assert.match(script, /}, 520\)/);
+  assert.match(script, /Math\.abs\(event\.clientX - swipeStart\.x\) > 10/);
+  assert.match(script, /closeMessageActionMenus\(\)/);
+  assert.match(script, /document\.addEventListener\('click', event => \{[\s\S]*?closeMessageActionMenus\(\)/);
+  assert.match(script, /event\.key === 'Escape'[\s\S]*?closeMessageActionMenus\(\)/);
+  assert.match(script, /window\.addEventListener\('popstate'/);
+  assert.match(script, /<summary aria-label="Actions du message"[^>]*><span class="message-actions-label">Actions<\/span>/);
+  assert.match(script, /data-action="copy"/);
+  assert.match(script, /message\.sender === 'me' && message\.type === 'text'/);
+});
+
+test('le dernier message est affiché au rendu et un contrôle permet d’y revenir', () => {
+  assert.match(html, /id="messagesJumpToLatest"/);
+  assert.match(script, /list\.scrollTop = preserveScroll \? previousScrollTop : list\.scrollHeight/);
+  assert.match(script, /if \(target === 'messages' && !messagesInitialLatestPositioned\)/);
+  assert.match(script, /thread\.addEventListener\('scroll', updateMessagesJumpButton/);
+  assert.match(script, /thread\.scrollTo\(\{ top: thread\.scrollHeight/);
+});
+
+test('les images des messages ont un aperçu agrandi accessible au clic et au clavier', () => {
+  assert.match(script, /data-preview-message-image=/);
+  assert.match(script, /data-action="preview-image"/);
+  assert.match(script, /imagePreviewDialog\.showModal\(\)/);
+  assert.match(script, /\['Enter', ' '\]\.includes\(event\.key\)/);
+  assert.match(html, /id="messageImagePreview"/);
+});
+
+test('les bulles et lecteurs vocaux ont des styles adaptés aux thèmes, aux petits écrans et au mouvement réduit', () => {
+  assert.match(css, /#messages \.message-bubble--mine\s*\{[^}]*--message-own-bubble/s);
+  assert.match(css, /:root\[data-theme="dark"\] #messages \.message-bubble--their/s);
+  assert.match(css, /#messages \.message-voice-attachment audio::-webkit-media-controls-play-button/);
+  assert.match(css, /#messages \.message-voice-attachment::before\s*\{[^}]*content:/s);
+  assert.match(css, /#messages \.reply-preview\s*\{[^}]*border-inline-start/s);
+  assert.match(css, /@media \(max-width: 560px\)[\s\S]*?#messages \.message-bubble/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?#messages \.message-bubble/);
+});
+
+test('le second clic arrête et envoie le vocal via l’outbox existante', () => {
+  const initMessages = script.split('async function initMessages() {')[1]?.split('\nfunction initDates()')[0] || '';
+  assert.match(initMessages, /if \(voiceRecorder\?\.state === 'recording'\)[\s\S]*?voiceRecorder\.stop\(\)/);
+  assert.match(initMessages, /voiceRecorder\.addEventListener\('stop'[\s\S]*?await sendVoicePayload\(voice\)/);
+  assert.match(initMessages, /window\.MessageModule\.sendVoiceMessage\(voice\.src, voice\.mimeType, voice\.duration/);
+  assert.match(initMessages, /En attente de connexion pour l’envoi/);
+  assert.match(script, /function pauseMusicForVoice\(\)/);
+  assert.match(script, /function resumeMusicAfterVoice\(\)/);
+  assert.match(script, /currentTime: Number\(currentAudio\.currentTime\)/);
+  assert.match(script, /currentAudio\.currentTime = Math\.min\(resumeState\.currentTime/);
+  assert.match(script, /voiceAudio\.addEventListener\('play', \(\) => beginMessageVoicePlayback\(voiceAudio\)\)/);
+  assert.match(script, /function beginMessageVoicePlayback\(audio\)/);
+  assert.match(script, /function endMessageVoicePlayback\(audio\)/);
+  assert.match(script, /function stopVoicePlaybackForMusicCommand\(\)/);
 });
 
 test('le filtre de liens partagés fonctionne et les médias indisponibles restent désactivés', () => {

@@ -48,11 +48,15 @@
     if (nextState === 'anonymous' || nextState === 'guest') authUiSession = null;
 
     const navButton = document.getElementById('phoneAuthNavOpen');
+    const loginButton = openButton();
+    const hasActiveSession = ['authenticated', 'offlineSession'].includes(nextState);
+    const sessionCheckPending = ['checking', 'unavailable'].includes(nextState);
+    if (loginButton) loginButton.hidden = hasActiveSession || sessionCheckPending;
     if (navButton) {
       if (navButton.dataset) navButton.dataset.authState = nextState === 'unavailable' ? 'checking' : nextState;
       navButton.setAttribute('aria-busy', String(nextState === 'checking' || nextState === 'unavailable'));
       navButton.disabled = nextState === 'checking' || ['authenticated', 'offlineSession'].includes(nextState);
-      navButton.hidden = ['authenticated', 'offlineSession'].includes(nextState);
+      navButton.hidden = hasActiveSession;
       navButton.textContent = nextState === 'checking' ? translate('account.authChecking', 'Vérification…')
         : nextState === 'unavailable' ? translate('account.authRetry', 'Réessayer')
           : 'Se connecter';

@@ -925,6 +925,54 @@ const mediaSelectionSuppressClickUntil = { photos: 0, music: 0 };
 let currentTrackIndex = -1;
 let currentAudio = null;
 let currentAudioObjectUrl = null;
+let voiceMusicResumeState = null;
+let activeVoicePlaybackAudio = null;
+
+function pauseMusicForVoice() {
+  if (voiceMusicResumeState || !currentAudio || currentAudio.paused) return;
+  voiceMusicResumeState = {
+    wasPlaying: true,
+    currentTime: Number(currentAudio.currentTime) || 0,
+    trackIndex: currentTrackIndex
+  };
+  currentAudio.pause();
+}
+
+function resumeMusicAfterVoice() {
+  const resumeState = voiceMusicResumeState;
+  voiceMusicResumeState = null;
+  if (!resumeState?.wasPlaying) return;
+  if (!currentAudio || resumeState.trackIndex !== currentTrackIndex || !playlistTracks[currentTrackIndex]) return;
+  currentAudio.currentTime = Math.min(resumeState.currentTime, Number.isFinite(currentAudio.duration) ? currentAudio.duration : resumeState.currentTime);
+  void currentAudio.play().catch(() => {});
+}
+
+function stopVoicePlaybackForMusicCommand() {
+  if (!activeVoicePlaybackAudio) return;
+  const voiceAudio = activeVoicePlaybackAudio;
+  activeVoicePlaybackAudio = null;
+  voiceMusicResumeState = null;
+  voiceAudio.pause();
+}
+
+function beginMessageVoicePlayback(audio) {
+  if (typeof voiceRecorder !== 'undefined' && voiceRecorder?.state === 'recording') {
+    audio.pause();
+    showToast('Arrêtez l’enregistrement avant d’écouter un vocal.');
+    return;
+  }
+  if (activeVoicePlaybackAudio && activeVoicePlaybackAudio !== audio) activeVoicePlaybackAudio.pause();
+  activeVoicePlaybackAudio = audio;
+  pauseMusicForVoice();
+}
+
+function endMessageVoicePlayback(audio) {
+  if (audio !== activeVoicePlaybackAudio) return;
+  activeVoicePlaybackAudio = null;
+  window.setTimeout(() => {
+    if (!activeVoicePlaybackAudio && voiceRecorder?.state !== 'recording') resumeMusicAfterVoice();
+  }, 0);
+}
 let artworkCacheTrackId = null;
 let artworkCacheBlob = null;
 let artworkCachePromise = null;
@@ -1596,6 +1644,9 @@ let activeMessageView = 'all';
 let activeMessageMediaType = null;
 let messageSelectionMode = false;
 const selectedMessageIds = new Set();
+let messageMenuHistoryEntry = false;
+let longPressClickBubble = null;
+let messagesInitialLatestPositioned = false;
 let isSendingMessage = false;
 let voiceRecorder = null;
 let voiceRecorderStream = null;
@@ -1604,6 +1655,26 @@ let voiceRecorderStartedAt = 0;
 let voiceRecorderTimer = null;
 let voiceRecordingCancelled = false;
 let voiceDraft = null;
+
+function openMessageActionMenu(details) {
+  if (!details) return;
+  document.querySelectorAll('.message-more-actions[open]').forEach(item => {
+    if (item !== details) item.open = false;
+  });
+  if (!messageMenuHistoryEntry && window.history?.pushState) {
+    window.history.pushState({ ...(window.history.state || {}), __messageActionMenu: true }, '');
+    messageMenuHistoryEntry = true;
+  }
+  details.open = true;
+}
+
+function closeMessageActionMenus(fromBackNavigation = false) {
+  document.querySelectorAll('.message-more-actions[open]').forEach(item => { item.open = false; });
+  if (messageMenuHistoryEntry) {
+    messageMenuHistoryEntry = false;
+    if (!fromBackNavigation && window.history?.state?.__messageActionMenu) window.history.back();
+  }
+}
 const MESSAGE_SETTINGS_DEFAULTS = {
   background: 'sunset',
   backgroundMode: 'preset',
@@ -2370,7 +2441,7 @@ function getMessageDisplayName(sender) {
 
 function getMessageContentMarkup(message, allMessages) {
   if (message.type === 'image' && message.metadata?.src) {
-    return `<div class="message-attachment"><img src="${message.metadata.src}" alt="Photo envoyée"></div>`;
+    return `<div class="message-attachment"><img class="message-image-preview-trigger" data-preview-message-image="${escapeHtml(message.id)}" src="${escapeHtml(message.metadata.src)}" alt="Photo envoyée" role="button" tabindex="0" aria-label="Agrandir l’image du message"></div>`;
   }
 
   if (message.type === 'music' && message.metadata?.name) {
@@ -2397,6 +2468,13 @@ function getMessageContentMarkup(message, allMessages) {
   })() : '';
 
   return `${replyMarkup}<div>${escapeHtml(message.text || 'Message')}</div>`;
+}
+
+function updateMessagesJumpButton() {
+  const list = document.getElementById('modernMessagesList');
+  const button = document.getElementById('messagesJumpToLatest');
+  if (!list || !button) return;
+  button.hidden = list.scrollHeight - list.scrollTop - list.clientHeight <= 160;
 }
 
 function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = false) {
@@ -2440,6 +2518,7 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
   if (visible.length === 0) {
     empty.hidden = false;
     if (typing) typing.hidden = true;
+    updateMessagesJumpButton();
     return;
   }
 
@@ -2472,6 +2551,7 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
       .map(([emoji, count]) => `<button class="message-reaction-chip" type="button" data-action="react" data-reaction="${emoji}" data-message-id="${message.id}">${emoji} ${count}</button>`)
       .join('');
     const attachmentMarkup = getMessageContentMarkup(message, messages);
+    const canCopyMessage = Boolean(message.text || message.metadata?.name || message.type === 'voice');
     const readStatus = message.sender !== 'me'
       ? ''
       : ['queued', 'sending'].includes(message.deliveryState)
@@ -2488,10 +2568,12 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
       <div class="message-bubble-header">
         <span>${message.edited ? 'Modifié' : ''}</span>
         <details class="message-more-actions">
-          <summary aria-label="Actions du message" title="Actions">•••</summary>
+          <summary aria-label="Actions du message" title="Actions"><span class="message-actions-label">Actions</span></summary>
           <div class="message-bubble-actions">
             <button class="message-action-btn" type="button" data-action="reply" data-message-id="${message.id}">↩ Répondre</button>
-            <button class="message-action-btn" type="button" data-action="edit" data-message-id="${message.id}">✏️ Modifier</button>
+            ${message.sender === 'me' && message.type === 'text' ? `<button class="message-action-btn" type="button" data-action="edit" data-message-id="${message.id}">✏️ Modifier</button>` : ''}
+            ${canCopyMessage ? `<button class="message-action-btn" type="button" data-action="copy" data-message-id="${message.id}">Copier</button>` : ''}
+            ${message.type === 'image' && message.metadata?.src ? `<button class="message-action-btn" type="button" data-action="preview-image" data-message-id="${message.id}">Agrandir l’image</button>` : ''}
             ${message.deliveryState === 'failed' ? `<button class="message-action-btn" type="button" data-action="retry-send" data-message-id="${message.id}">↻ Réessayer l’envoi</button>` : ''}
             <button class="message-action-btn" type="button" data-action="pin" data-message-id="${message.id}">${message.pinned ? '📌 Désépingler' : '📍 Épingler'}</button>
             <button class="message-action-btn" type="button" data-action="favorite" data-message-id="${message.id}">${message.favorite ? '⭐ Retirer des favoris' : '☆ Ajouter aux favoris'}</button>
@@ -2510,9 +2592,15 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
       </div>
     `;
     list.appendChild(bubble);
+    const voiceAudio = bubble.querySelector('.message-voice-attachment audio');
+    if (voiceAudio) {
+      voiceAudio.addEventListener('play', () => beginMessageVoicePlayback(voiceAudio));
+      ['pause', 'ended', 'error'].forEach(type => voiceAudio.addEventListener(type, () => endMessageVoicePlayback(voiceAudio)));
+    }
   });
 
   list.scrollTop = preserveScroll ? previousScrollTop : list.scrollHeight;
+  updateMessagesJumpButton();
   updateMessageSelectionControls();
 }
 
@@ -2606,6 +2694,16 @@ async function handleMessageAction(action, messageId, reaction = null) {
   const target = messages.find(message => message.id === messageId);
   if (!target) return;
 
+  if (action === 'preview-image' && target.type === 'image' && target.metadata?.src) {
+    const dialog = document.getElementById('messageImagePreview');
+    const image = document.getElementById('messageImagePreviewContent');
+    if (dialog && image) {
+      image.src = target.metadata.src;
+      if (!dialog.open) dialog.showModal();
+    }
+    return;
+  }
+
   if (action === 'reply') {
     activeReplyMessageId = messageId;
     updateComposerState();
@@ -2638,10 +2736,14 @@ async function handleMessageAction(action, messageId, reaction = null) {
   }
 
   if (action === 'copy') {
-    const text = target.text || target.metadata?.name || '';
-    if (text) {
-      navigator.clipboard?.writeText(text).catch(() => {});
+    const text = target.text || target.metadata?.name || (target.type === 'voice' ? 'Note vocale' : '');
+    if (!text) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard access is unavailable.');
+      await navigator.clipboard.writeText(text);
       showToast(window.I18n?.t('chat.messageCopied') || 'Message copié');
+    } catch {
+      showToast('Impossible de copier ce message dans ce navigateur.');
     }
     return;
   }
@@ -3535,9 +3637,15 @@ async function initMessages() {
   const voiceRecordingDuration = document.getElementById('voiceRecordingDuration');
   const voiceRecordingPreview = document.getElementById('voiceRecordingPreview');
   const voiceRecordingCancel = document.getElementById('voiceRecordingCancel');
+  const jumpToLatest = document.getElementById('messagesJumpToLatest');
+  const imagePreviewDialog = document.getElementById('messageImagePreview');
+  const imagePreview = document.getElementById('messageImagePreviewContent');
 
   const updateVoiceButton = () => updateMessageSendButtonMode(composer);
   const formatVoiceDuration = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const finishVoiceAction = () => {
+    resumeMusicAfterVoice();
+  };
   const stopVoiceTracks = () => {
     voiceRecorderStream?.getTracks?.().forEach(track => track.stop());
     voiceRecorderStream = null;
@@ -3554,6 +3662,7 @@ async function initMessages() {
     if (voiceRecordingPreview) voiceRecordingPreview.removeAttribute('src');
     if (composer) composer.disabled = false;
     stopVoiceTracks();
+    finishVoiceAction();
     updateVoiceButton();
   };
   const blobToDataUrl = blob => new Promise((resolve, reject) => {
@@ -3581,12 +3690,13 @@ async function initMessages() {
         if (voiceRecorderTimer) window.clearInterval(voiceRecorderTimer);
         voiceRecorderTimer = null;
         stopVoiceTracks();
-        if (voiceRecordingCancelled) { btn.disabled = false; return; }
+        if (voiceRecordingCancelled) { finishVoiceAction(); btn.disabled = false; return; }
         const blob = new Blob(voiceRecorderChunks, { type: voiceRecorder.mimeType || mimeType || 'audio/webm' });
         if (!blob.size) {
           if (voiceRecordingPanel) voiceRecordingPanel.hidden = true;
           if (composer) composer.disabled = false;
           showToast('Aucun son n’a été enregistré.');
+          finishVoiceAction();
           btn.disabled = false;
           updateVoiceButton();
           return;
@@ -3596,22 +3706,20 @@ async function initMessages() {
           if (composer) composer.disabled = false;
           voiceRecorderChunks = [];
           showToast('Cette note est trop longue pour l’envoi fiable. Enregistrez un extrait plus court.');
+          finishVoiceAction();
           btn.disabled = false;
           updateVoiceButton();
           return;
         }
         try {
           const src = await blobToDataUrl(blob);
-          voiceDraft = { src, mimeType: blob.type || mimeType || 'audio/webm', duration: Math.max(1, Math.round((Date.now() - voiceRecorderStartedAt) / 1000)) };
-          if (voiceRecordingPreview) voiceRecordingPreview.src = src;
-          if (voiceRecordingDuration) voiceRecordingDuration.textContent = `Écouter avant l’envoi · ${formatVoiceDuration(voiceDraft.duration)}`;
-          if (voiceRecordingPanel) voiceRecordingPanel.hidden = false;
-          if (composer) composer.disabled = true;
-          btn.disabled = false;
-          updateVoiceButton();
+          const voice = { src, mimeType: blob.type || mimeType || 'audio/webm', duration: Math.max(1, Math.round((Date.now() - voiceRecorderStartedAt) / 1000)) };
+          if (voiceRecordingDuration) voiceRecordingDuration.textContent = 'Enregistrement vocal en cours d’envoi…';
+          await sendVoicePayload(voice);
         } catch (error) {
           console.warn('Could not prepare the voice note preview:', error);
-          showToast('Impossible de préparer l’écoute de cette note.');
+          showToast('Impossible d’enregistrer ou de mettre la note en attente. Réessayez.');
+          finishVoiceAction();
           if (composer) composer.disabled = false;
           if (voiceRecordingPanel) voiceRecordingPanel.hidden = true;
           btn.disabled = false;
@@ -3619,6 +3727,11 @@ async function initMessages() {
         }
       });
       voiceRecorder.start(250);
+      if (activeVoicePlaybackAudio) {
+        activeVoicePlaybackAudio.pause();
+        activeVoicePlaybackAudio = null;
+      }
+      pauseMusicForVoice();
       if (voiceRecordingPanel) voiceRecordingPanel.hidden = false;
       if (voiceRecordingDuration) voiceRecordingDuration.textContent = 'Enregistrement · 0:00';
       if (composer) composer.disabled = true;
@@ -3633,7 +3746,7 @@ async function initMessages() {
         if (elapsed >= 45 && voiceRecorder?.state === 'recording') {
           btn.disabled = true;
           voiceRecorder.stop();
-          showToast('La durée maximale de 45 secondes est atteinte. Écoutez votre note avant de l’envoyer.');
+          showToast('La durée maximale de 45 secondes est atteinte. Envoi de la note…');
         }
       }, 250);
     } catch (error) {
@@ -3641,6 +3754,58 @@ async function initMessages() {
       btn.disabled = false;
       console.warn('Could not start voice recording:', error);
       showToast('Autorisez le microphone pour enregistrer une note vocale.');
+    }
+  };
+
+  const sendVoicePayload = async voice => {
+    const messageState = window.MessageModule?.getState?.();
+    if (!messageState?.conversationId) {
+      voiceDraft = voice;
+      if (voiceRecordingPreview) voiceRecordingPreview.src = voice.src;
+      if (voiceRecordingPanel) voiceRecordingPanel.hidden = false;
+      if (composer) composer.disabled = true;
+      finishVoiceAction();
+      showToast(window.I18n?.t('profile.pairRequired') || 'Vous devez d’abord lier votre compte à votre partenaire.');
+      btn.disabled = false;
+      updateVoiceButton();
+      return false;
+    }
+    btn.disabled = true;
+    try {
+      const result = await window.MessageModule.sendVoiceMessage(voice.src, voice.mimeType, voice.duration, activeReplyMessageId);
+      if (!result?.saved) {
+        voiceDraft = voice;
+        if (voiceRecordingPreview) voiceRecordingPreview.src = voice.src;
+        if (voiceRecordingPanel) voiceRecordingPanel.hidden = false;
+        if (composer) composer.disabled = true;
+        showToast('La note reste prête à être réessayée.');
+        return false;
+      }
+      voiceDraft = null;
+      if (voiceRecordingPanel) voiceRecordingPanel.hidden = true;
+      if (voiceRecordingPreview) voiceRecordingPreview.removeAttribute('src');
+      if (composer) composer.disabled = false;
+      activeReplyMessageId = null;
+      updateComposerState();
+      const currentState = window.MessageModule.getState();
+      showToast(result.status === 'sent'
+        ? 'Note vocale envoyée.'
+        : currentState.offlineReadOnly || navigator.onLine === false
+          ? 'Note vocale enregistrée. En attente de connexion pour l’envoi.'
+          : 'Note vocale enregistrée. Synchronisation en cours…');
+      return true;
+    } catch (error) {
+      console.warn('Failed to send voice note:', error);
+      voiceDraft = voice;
+      if (voiceRecordingPreview) voiceRecordingPreview.src = voice.src;
+      if (voiceRecordingPanel) voiceRecordingPanel.hidden = false;
+      if (composer) composer.disabled = true;
+      showToast('Impossible d’envoyer la note. Elle reste prête à être réessayée.');
+      return false;
+    } finally {
+      finishVoiceAction();
+      btn.disabled = false;
+      updateVoiceButton();
     }
   };
   voiceRecordingCancel?.addEventListener('click', cancelVoiceDraft);
@@ -3657,35 +3822,7 @@ async function initMessages() {
         return;
       }
       if (voiceDraft) {
-        const messageState = window.MessageModule?.getState?.();
-        if (!messageState?.conversationId) {
-          showToast(window.I18n?.t('profile.pairRequired') || 'Vous devez d’abord lier votre compte à votre partenaire.');
-          return;
-        }
-        btn.disabled = true;
-        try {
-          const result = await window.MessageModule.sendVoiceMessage(voiceDraft.src, voiceDraft.mimeType, voiceDraft.duration, activeReplyMessageId);
-          if (result?.saved) {
-            voiceDraft = null;
-            if (voiceRecordingPanel) voiceRecordingPanel.hidden = true;
-            if (voiceRecordingPreview) voiceRecordingPreview.removeAttribute('src');
-            if (composer) composer.disabled = false;
-            activeReplyMessageId = null;
-            updateComposerState();
-            const currentState = window.MessageModule.getState();
-            showToast(result.status === 'sent'
-              ? 'Note vocale envoyée.'
-              : currentState.offlineReadOnly || navigator.onLine === false
-                ? 'Note vocale enregistrée. En attente de connexion pour l’envoi.'
-                : 'Note vocale enregistrée. Synchronisation en cours…');
-          } else showToast('La note vocale n’a pas pu être sauvegardée sur cet appareil.');
-        } catch (error) {
-          console.warn('Failed to send voice note:', error);
-          showToast('Impossible d’envoyer la note vocale. Elle reste prête à être réessayée.');
-        } finally {
-          btn.disabled = false;
-          updateVoiceButton();
-        }
+        await sendVoicePayload(voiceDraft);
         return;
       }
       const messageState = window.MessageModule?.getState?.();
@@ -3768,6 +3905,12 @@ async function initMessages() {
       updateMessageSelectionControls();
     });
     thread.addEventListener('click', (event) => {
+      const imageTrigger = event.target.closest('[data-preview-message-image]');
+      if (imageTrigger && imagePreviewDialog && imagePreview) {
+        imagePreview.src = imageTrigger.src;
+        if (!imagePreviewDialog.open) imagePreviewDialog.showModal();
+        return;
+      }
       const replyPreview = event.target.closest('[data-reply-target]');
       if (replyPreview) {
         const targetId = replyPreview.dataset.replyTarget;
@@ -3790,16 +3933,28 @@ async function initMessages() {
       const button = event.target.closest('[data-action]');
       if (!button) return;
       const { action, messageId, reaction } = button.dataset;
-      handleMessageAction(action, messageId, reaction);
+      void handleMessageAction(action, messageId, reaction)
+        .catch(error => console.warn('Message action failed:', error))
+        .finally(() => closeMessageActionMenus());
+    });
+    thread.addEventListener('keydown', event => {
+      if (!['Enter', ' '].includes(event.key)) return;
+      const imageTrigger = event.target.closest('[data-preview-message-image]');
+      if (!imageTrigger || !imagePreviewDialog || !imagePreview) return;
+      event.preventDefault();
+      imagePreview.src = imageTrigger.src;
+      if (!imagePreviewDialog.open) imagePreviewDialog.showModal();
     });
     thread.addEventListener('contextmenu', event => {
       const bubble = event.target.closest('.message-bubble');
       if (!bubble || event.target.closest('audio, button, a, input, summary')) return;
       event.preventDefault();
-      const actions = bubble.querySelector('.message-more-actions');
-      if (actions) actions.open = true;
+      openMessageActionMenu(bubble.querySelector('.message-more-actions'));
     });
     let swipeStart = null;
+    let longPressTimer = null;
+    let longPressTriggered = false;
+    let longPressBubble = null;
     thread.addEventListener('pointerdown', event => {
       const bubble = event.target.closest('.message-bubble');
       if (!bubble || event.target.closest('audio, button, a, input, summary')) {
@@ -3807,16 +3962,79 @@ async function initMessages() {
         return;
       }
       swipeStart = { id: bubble.dataset.messageId, x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+      longPressTriggered = false;
+      longPressBubble = bubble;
+      longPressTimer = window.setTimeout(() => {
+        if (!swipeStart || swipeStart.pointerId !== event.pointerId) return;
+        longPressTriggered = true;
+        openMessageActionMenu(bubble.querySelector('.message-more-actions'));
+      }, 520);
+    });
+    thread.addEventListener('pointermove', event => {
+      if (!swipeStart || swipeStart.pointerId !== event.pointerId) return;
+      if (Math.abs(event.clientX - swipeStart.x) > 10 || Math.abs(event.clientY - swipeStart.y) > 10) {
+        if (longPressTimer) window.clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
     });
     thread.addEventListener('pointerup', event => {
       if (!swipeStart || swipeStart.pointerId !== event.pointerId) return;
+      if (longPressTimer) window.clearTimeout(longPressTimer);
+      longPressTimer = null;
+      if (longPressTriggered) {
+        const pressedBubble = longPressBubble;
+        longPressClickBubble = pressedBubble;
+        window.setTimeout(() => { if (longPressClickBubble === pressedBubble) longPressClickBubble = null; }, 1500);
+        swipeStart = null;
+        return;
+      }
       const deltaX = event.clientX - swipeStart.x;
       const deltaY = event.clientY - swipeStart.y;
       if (Math.abs(deltaX) >= 64 && Math.abs(deltaY) <= 40) handleMessageAction('reply', swipeStart.id);
       swipeStart = null;
+      longPressBubble = null;
     });
-    thread.addEventListener('pointercancel', () => { swipeStart = null; });
+    thread.addEventListener('pointercancel', () => {
+      if (longPressTimer) window.clearTimeout(longPressTimer);
+      longPressTimer = null;
+      swipeStart = null;
+      longPressBubble = null;
+    });
+    thread.addEventListener('scroll', updateMessagesJumpButton, { passive: true });
   }
+
+  document.addEventListener('click', event => {
+    const openMenu = document.querySelector('.message-more-actions[open]');
+    if (!openMenu || event.target.closest('.message-more-actions')) return;
+    if (longPressClickBubble && event.target.closest('.message-bubble') === longPressClickBubble) {
+      longPressClickBubble = null;
+      return;
+    }
+    closeMessageActionMenus();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && document.querySelector('.message-more-actions[open]')) closeMessageActionMenus();
+  });
+  window.addEventListener('popstate', () => {
+    if (messageMenuHistoryEntry) closeMessageActionMenus(true);
+  });
+  document.addEventListener('toggle', event => {
+    if (!event.target.matches?.('.message-more-actions')) return;
+    if (event.target.open && !messageMenuHistoryEntry && window.history?.pushState) {
+      window.history.pushState({ ...(window.history.state || {}), __messageActionMenu: true }, '');
+      messageMenuHistoryEntry = true;
+    } else if (!event.target.open && !document.querySelector('.message-more-actions[open]')) {
+      closeMessageActionMenus();
+    }
+  }, true);
+  imagePreviewDialog?.querySelector('.message-image-preview-close')?.addEventListener('click', () => imagePreviewDialog.close());
+  imagePreviewDialog?.addEventListener('click', event => {
+    if (event.target === imagePreviewDialog) imagePreviewDialog.close();
+  });
+  imagePreviewDialog?.addEventListener('close', () => { if (imagePreview) imagePreview.removeAttribute('src'); });
+  jumpToLatest?.addEventListener('click', () => {
+    if (thread) thread.scrollTo({ top: thread.scrollHeight, behavior: getMessageSettings().animations === false ? 'auto' : 'smooth' });
+  });
 
   document.getElementById('cancelMessageSelection')?.addEventListener('click', () => setMessageSelectionMode(false));
   document.getElementById('copySelectedMessages')?.addEventListener('click', async () => {
@@ -4831,6 +5049,15 @@ function setAppActiveSection(target) {
   updateNavMenuForActiveSection();
   updateSmartNavigation(target);
   document.body.classList.toggle('messages-open', target === 'messages');
+  if (target === 'messages' && !messagesInitialLatestPositioned) {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const messageThread = document.getElementById('modernMessagesList');
+      if (!messageThread) return;
+      messageThread.scrollTop = messageThread.scrollHeight;
+      messagesInitialLatestPositioned = true;
+      updateMessagesJumpButton();
+    }));
+  }
 
   const navLinks = document.getElementById('navLinks');
   navLinks?.classList.remove('open');
@@ -7169,6 +7396,7 @@ async function playTrack(index) {
   if (!playlistTracks.length) return;
   if (index < 0 || index >= playlistTracks.length) return;
 
+  stopVoicePlaybackForMusicCommand();
   currentTrackIndex = index;
   const track = playlistTracks[index];
   const audio = getAudioPlayer();
@@ -7184,6 +7412,7 @@ async function playTrack(index) {
 }
 
 function playPauseTrack() {
+  stopVoicePlaybackForMusicCommand();
   if (!playlistTracks.length) return;
   if (currentTrackIndex === -1) {
     playTrack(0);

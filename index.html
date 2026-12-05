@@ -53,7 +53,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261205d">
+  <link rel="stylesheet" href="css/style.css?v=20261205f">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -490,6 +490,7 @@
             <button type="button" id="cancelMessageSelection" data-i18n="chat.finishSelection">Terminer</button>
           </div>
           <div class="messages-v2-thread" id="modernMessagesList"></div>
+          <button type="button" id="messagesJumpToLatest" class="messages-jump-latest" aria-label="Revenir au dernier message" hidden>↓ Dernier message</button>
           <div class="typing-indicator" id="typingIndicator" hidden>
             <span></span><span></span><span></span>
             <strong id="typingText" data-i18n="chat.typing">Votre moitié est en train d’écrire…</strong>
@@ -1808,6 +1809,10 @@
       <span data-i18n="offline.banner">📡 Mode hors ligne — Vos données sont sauvegardées localement</span>
     </div>
   </div>
+  <dialog id="messageImagePreview" class="message-image-preview" aria-label="Aperçu de l’image">
+    <button type="button" class="message-image-preview-close" aria-label="Fermer l’aperçu">✕</button>
+    <img id="messageImagePreviewContent" alt="Aperçu agrandi du message">
+  </dialog>
 
   <section class="app-lock-screen" id="appLockScreen" role="dialog" aria-modal="true" aria-labelledby="appLockTitle" aria-describedby="appLockSubtitle" hidden>
     <div class="app-lock-card">
@@ -1831,6 +1836,6 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261205f"></script>
+  <script src="js/script.js?v=20261205g"></script>
 </body>
 </html>
