@@ -40,11 +40,11 @@ test('la navigation conserve un état de démarrage unique et respecte le mouvem
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261205c', 'js/script.js?v=20261205c', 'js/messages.js?v=20261205c']) {
+  for (const asset of ['css/style.css?v=20261205c', 'js/script.js?v=20261205c', 'js/messages.js?v=20261205d']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v107'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v108'/);
 });
 
 test('la synchronisation des messages ne bloque plus l’affichage de l’application au démarrage', () => {

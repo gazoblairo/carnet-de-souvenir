@@ -175,6 +175,14 @@ function makePersistentIndexedDB() {
     hasOutbox(userId, conversationId, messageId) {
       return stores.get('outbox')?.records.has(JSON.stringify([userId, conversationId, messageId])) || false;
     },
+    setOutboxMessageType(userId, conversationId, messageId, messageType) {
+      const store = stores.get('outbox');
+      const key = JSON.stringify([userId, conversationId, messageId]);
+      const record = store?.records.get(key);
+      assert.ok(record, 'the outbox entry must exist');
+      record.row.message_type = messageType;
+      store.records.set(key, record);
+    },
     failNextWrite() { failWrites += 1; }
   };
 }
@@ -766,6 +774,7 @@ test('une note vocale hors ligne garde son audio dans le cache et rejoint la fil
   assert.equal(queued.message.type, 'voice');
   assert.equal(queued.message.metadata.src, src);
   assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), true);
+  assert.equal(database.listOutbox('user-a', 'conversation-user-a')[0].row.message_type, 'audio');
 
   const reopened = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
   await reopened.window.MessageModule.initialize();
@@ -780,6 +789,7 @@ test('une note vocale hors ligne garde son audio dans le cache et rejoint la fil
   await settle();
   assert.equal(offline.counters().insertCalls, 1);
   assert.equal(offline.insertedRows[0].id, queued.message.id);
+  assert.equal(offline.insertedRows[0].message_type, 'audio');
   assert.equal(offline.insertedRows[0].content, src);
   assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), false);
 
@@ -905,22 +915,46 @@ test('un vocal reçu depuis Supabase est restauré en lecteur audio', async () =
     online: true,
     session: makeSession('user-a'),
     messagesByUser: {
-      'user-a': [{
-        id: 'voice-from-partner',
-        conversation_id: 'conversation-user-a',
-        sender_id: 'partner-user',
-        content: src,
-        message_type: 'voice',
-        created_at: '2026-01-01T00:00:00.000Z'
-      }]
+      'user-a': [
+        {
+          id: 'audio-from-partner', conversation_id: 'conversation-user-a', sender_id: 'partner-user',
+          content: src, message_type: 'audio', created_at: '2026-01-01T00:00:00.000Z'
+        },
+        {
+          id: 'legacy-voice-from-partner', conversation_id: 'conversation-user-a', sender_id: 'partner-user',
+          content: src, message_type: 'voice', created_at: '2026-01-02T00:00:00.000Z'
+        }
+      ]
     }
   });
   await app.window.MessageModule.initialize();
-  const voice = app.window.MessageModule.getMessage('voice-from-partner');
-  assert.equal(voice?.sender, 'partner');
-  assert.equal(voice?.type, 'voice');
-  assert.equal(voice?.text, 'Note vocale');
-  assert.equal(voice?.metadata?.src, src);
+  for (const id of ['audio-from-partner', 'legacy-voice-from-partner']) {
+    const voice = app.window.MessageModule.getMessage(id);
+    assert.equal(voice?.sender, 'partner');
+    assert.equal(voice?.type, 'voice');
+    assert.equal(voice?.text, 'Note vocale');
+    assert.equal(voice?.metadata?.src, src);
+  }
+});
+
+test('une ancienne entrée vocale de l’outbox est envoyée en audio et confirmée sans doublon', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await offline.window.MessageModule.initialize();
+  const queued = await offline.window.MessageModule.sendVoiceMessage('data:audio/webm;base64,AQID', 'audio/webm', 2);
+  database.setOutboxMessageType('user-a', 'conversation-user-a', queued.message.id, 'voice');
+
+  const online = makeApp({ database, storage, online: true, session: makeSession('user-a') });
+  await online.window.MessageModule.initialize();
+  await settle();
+
+  assert.equal(online.counters().insertCalls, 1);
+  assert.equal(online.insertedRows[0].message_type, 'audio');
+  assert.equal(online.window.MessageModule.getMessage(queued.message.id).type, 'voice');
+  assert.equal(online.window.MessageModule.getMessage(queued.message.id).deliveryState, 'sent');
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', queued.message.id), false);
 });
 
 test('supprimer pour vous masque localement un message envoyé et reçu, persiste et ne modifie jamais Supabase', async () => {

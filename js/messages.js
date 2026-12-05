@@ -298,7 +298,7 @@
         const request = store.index('by_user_conversation').getAll(
           window.IDBKeyRange.only([userId, conversationId])
         );
-        request.onsuccess = () => resolve(request.result || []);
+        request.onsuccess = () => resolve((request.result || []).map(normalizeOutboxEntry));
         request.onerror = () => {
           console.warn('Could not read the outgoing message queue:', request.error);
           resolve(null);
@@ -308,6 +308,19 @@
         resolve(null);
       }
     }));
+  }
+
+  function toDatabaseMessageType(type) {
+    return type === 'voice' ? 'audio' : (type || 'text');
+  }
+
+  function toLocalMessageType(type) {
+    return type === 'audio' || type === 'voice' ? 'voice' : type;
+  }
+
+  function normalizeOutboxEntry(entry) {
+    if (!entry?.row || entry.row.message_type !== 'voice') return entry;
+    return { ...entry, row: { ...entry.row, message_type: 'audio' } };
   }
 
   async function persistQueuedMessage(context, message) {
@@ -566,7 +579,7 @@
     const senderId = row.sender_id || null;
     const createdAt = row.created_at ? new Date(row.created_at).getTime() : Date.now();
     const deleted = !!row.deleted_at;
-    const type = row.message_type || 'text';
+    const type = toLocalMessageType(row.message_type || 'text');
     const voiceSrc = type === 'voice' && /^data:audio\//i.test(row.content || '') ? row.content : null;
     return window.normalizeMessage({
       id: row.id || `${createdAt}-${Math.random().toString(36).slice(2, 8)}`,
@@ -591,7 +604,7 @@
       conversation_id: context.conversationId,
       sender_id: context.userId,
       content: message.type === 'voice' ? (message.metadata?.src || message.text || '') : (message.text || ''),
-      message_type: message.type || 'text',
+      message_type: toDatabaseMessageType(message.type),
       reply_to: message.replyTo || null,
       created_at: new Date(message.createdAt || Date.now()).toISOString()
     };
@@ -621,7 +634,7 @@
       && row.conversation_id === context.conversationId
       && row.sender_id === context.userId
       && String(row.content || '') === String(entry.row.content || '')
-      && String(row.message_type || 'text') === String(entry.row.message_type || 'text')
+      && toDatabaseMessageType(row.message_type || 'text') === toDatabaseMessageType(entry.row.message_type || 'text')
       && String(row.reply_to || '') === String(entry.row.reply_to || '');
   }
 
