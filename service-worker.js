@@ -1,4 +1,4 @@
-const CACHE_NAME = 'carnet-v103';
+const CACHE_NAME = 'carnet-v104';
 const ASSETS = [
   '/',
   '/index.html',
@@ -19,14 +19,29 @@ const ASSETS = [
   '/assets/icons/apple-touch-icon.png',
   '/assets/icons/app-icon-192.png',
   '/assets/icons/app-icon-512.png',
-  '/assets/images/couple.svg'
+  '/assets/images/couple.svg',
+  '/vendor/supabase-js-2.120.0.js'
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(ASSETS))
+      .then(async (cache) => {
+        await cache.addAll(ASSETS);
+        const availability = await Promise.all(ASSETS.map(async (asset) => ({
+          asset,
+          cached: !!await cache.match(asset)
+        })));
+        const missing = availability.filter((item) => !item.cached).map((item) => item.asset);
+        if (missing.length) {
+          throw new Error(`Precache incomplete; missing assets: ${missing.join(', ')}`);
+        }
+      })
       .then(() => self.skipWaiting())
+      .catch((error) => caches.delete(CACHE_NAME).then(() => {
+        console.error('Service worker installation aborted because precache failed.', error);
+        throw error;
+      }))
   );
 });
 

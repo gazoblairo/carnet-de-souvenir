@@ -1,9 +1,12 @@
 (function (window, document) {
   const E164 = /^\+[1-9]\d{7,14}$/;
   const GUEST_KEY = 'carnet_guest_access';
+  const MESSAGE_CACHE_USER_ID_KEY = 'carnet_message_cache_user_id';
   const screen = () => document.getElementById('phoneAuthScreen');
   const openButton = () => document.getElementById('phoneAuthOpen');
   let mode = 'login';
+  let sessionRestorePromise = null;
+  let sessionVerificationPending = false;
 
   function hasGuestChoice() {
     try { return window.sessionStorage.getItem(GUEST_KEY) === 'true'; } catch { return false; }
@@ -16,22 +19,107 @@
     } catch { /* Guest access still works for this page load. */ }
   }
 
-  async function hasSession() {
+  function getMessageCacheUserId() {
+    try {
+      const userId = window.localStorage.getItem(MESSAGE_CACHE_USER_ID_KEY);
+      return typeof userId === 'string' && userId.trim() ? userId : null;
+    } catch { return null; }
+  }
+
+  function clearMessageCacheUserId() {
+    try { window.localStorage.removeItem(MESSAGE_CACHE_USER_ID_KEY); } catch { /* Cache identity is best-effort metadata. */ }
+  }
+
+  function invalidateMismatchedMessageCacheUserId(userId) {
+    try {
+      const rememberedUserId = window.localStorage.getItem(MESSAGE_CACHE_USER_ID_KEY);
+      if (rememberedUserId && rememberedUserId !== userId) clearMessageCacheUserId();
+    } catch { /* Do not let local metadata access affect authentication. */ }
+  }
+
+  async function rememberVerifiedMessageCacheUserId(session) {
     const client = window.supabaseClient;
-    if (!client?.auth) return false;
+    const expectedUserId = session?.user?.id;
+    if (!navigator.onLine || !expectedUserId || !session?.access_token || !client?.auth?.getUser) return false;
+
+    try {
+      const { data, error } = await client.auth.getUser(session.access_token);
+      if (error || data?.user?.id !== expectedUserId) return false;
+
+      // Confirm that the verified identity is still the active local session before persisting it.
+      const { data: current, error: currentError } = await client.auth.getSession();
+      if (currentError || current?.session?.user?.id !== expectedUserId) return false;
+
+      window.localStorage.setItem(MESSAGE_CACHE_USER_ID_KEY, expectedUserId);
+      return true;
+    } catch (error) {
+      console.warn('Could not verify the message-cache account identity:', error);
+      return false;
+    }
+  }
+
+  async function getSessionState() {
+    const client = window.supabaseClient;
+    if (!client?.auth) {
+      return { status: 'error', error: new Error('Supabase authentication is unavailable.') };
+    }
     try {
       const { data, error } = await client.auth.getSession();
-      return !error && !!data.session?.user;
-    } catch { return false; }
+      if (error) return { status: 'error', error };
+      if (!data || !Object.prototype.hasOwnProperty.call(data, 'session')) {
+        return { status: 'error', error: new Error('Supabase returned an invalid session response.') };
+      }
+      const session = data?.session;
+      if (session === null) {
+        clearMessageCacheUserId();
+        return { status: 'absent', session: null };
+      }
+      if (session?.user && session.access_token) {
+        invalidateMismatchedMessageCacheUserId(session.user.id);
+        return { status: 'valid', session };
+      }
+      return { status: 'error', error: new Error('Supabase returned an incomplete session.') };
+    } catch (error) {
+      return { status: 'error', error };
+    }
+  }
+
+  async function hasSession() {
+    return (await getSessionState()).status === 'valid';
+  }
+
+  function showSessionUnavailable(error) {
+    sessionVerificationPending = true;
+    screen().hidden = true;
+    openButton().hidden = false;
+    console.warn('Session verification is temporarily unavailable; keeping the current authentication state.', error);
+    window.showToast?.('Vérification de la connexion impossible pour le moment. Réessayez lorsque le réseau sera disponible.');
   }
 
   async function requireSession(message = 'Connectez-vous pour utiliser cette fonction en ligne.') {
-    if (await hasSession()) return true;
-    showError(message);
-    screen().hidden = false;
-    openButton().hidden = true;
-    document.getElementById('phoneAuthPhone').focus();
-    return false;
+    const result = await getSessionState();
+    if (result.status === 'error') {
+      showSessionUnavailable(result.error);
+      return false;
+    }
+    if (result.status === 'absent') {
+      showError(message);
+      screen().hidden = false;
+      openButton().hidden = true;
+      document.getElementById('phoneAuthPhone').focus();
+      return false;
+    }
+    const messageState = window.MessageModule?.getState?.();
+    if (messageState?.userId && messageState.userId !== result.session.user.id) {
+      await window.MessageModule.reset();
+      await window.MessageModule.initialize();
+      return false;
+    }
+    if (messageState?.offlineReadOnly) {
+      window.showToast?.('Les messages hors ligne sont consultables uniquement. Reconnectez-vous pour effectuer cette action.');
+      return false;
+    }
+    return true;
   }
 
   function openLogin() {
@@ -42,7 +130,13 @@
     document.getElementById('phoneAuthPhone').focus();
   }
 
-  window.CarnetAuth = { hasSession, requireSession, isGuestMode: hasGuestChoice, openLogin };
+  window.CarnetAuth = {
+    hasSession,
+    requireSession,
+    isGuestMode: hasGuestChoice,
+    openLogin,
+    getOfflineMessageCacheUserId: getMessageCacheUserId
+  };
 
   function setMode(next) {
     mode = next;
@@ -63,33 +157,38 @@
   }
 
   async function restoreSession() {
-    const client = window.supabaseClient;
-    if (!client?.auth) {
-      setGuestChoice(true);
-      screen().hidden = true;
-      openButton().hidden = false;
-      window.showToast?.('Supabase est indisponible. Le carnet local reste accessible hors connexion.');
-      return;
-    }
-    try {
-      const { data, error } = await client.auth.getSession();
-      if (error) throw error;
-      if (data.session) {
+    if (sessionRestorePromise) return sessionRestorePromise;
+    const restore = (async () => {
+      const result = await getSessionState();
+      if (result.status === 'valid') {
         setGuestChoice(false);
         screen().hidden = true;
         openButton().hidden = true;
-      } else if (hasGuestChoice() || !navigator.onLine) {
+        void rememberVerifiedMessageCacheUserId(result.session);
+        if (sessionVerificationPending) {
+          sessionVerificationPending = false;
+          window.dispatchEvent(new CustomEvent('carnet:supabase-authenticated', {
+            detail: { session: result.session }
+          }));
+        }
+      } else if (result.status === 'absent' && (hasGuestChoice() || !navigator.onLine)) {
         setGuestChoice(true);
         screen().hidden = true;
         openButton().hidden = false;
         if (!navigator.onLine) window.showToast?.('Mode hors connexion : vos données locales restent accessibles.');
+      } else if (result.status === 'absent') {
+        setGuestChoice(false);
+        screen().hidden = false;
+        openButton().hidden = true;
+      } else {
+        showSessionUnavailable(result.error);
       }
-    } catch (error) {
-      console.error('Session restore failed:', error);
-      setGuestChoice(true);
-      screen().hidden = true;
-      openButton().hidden = false;
-      window.showToast?.('Connexion à Supabase impossible. Le carnet local reste accessible hors connexion.');
+    })();
+    sessionRestorePromise = restore;
+    try {
+      return await restore;
+    } finally {
+      if (sessionRestorePromise === restore) sessionRestorePromise = null;
     }
   }
 
@@ -125,6 +224,7 @@
       if (!restored.session?.user || !restored.session.access_token) {
         throw new Error('Connexion reçue, mais la session n’a pas pu être restaurée. Réessayez.');
       }
+      await rememberVerifiedMessageCacheUserId(restored.session);
       setGuestChoice(false);
       screen().hidden = true;
       openButton().hidden = true;
@@ -163,19 +263,33 @@
       document.getElementById('phoneAuthPhone').focus();
     });
     window.supabaseClient?.auth?.onAuthStateChange((event, session) => {
-      if (session && ['SIGNED_IN', 'TOKEN_REFRESHED', 'INITIAL_SESSION'].includes(event)) {
+      if (session?.user?.id && session.access_token
+        && ['SIGNED_IN', 'TOKEN_REFRESHED', 'INITIAL_SESSION'].includes(event)) {
+        sessionVerificationPending = false;
+        invalidateMismatchedMessageCacheUserId(session.user?.id);
+        void rememberVerifiedMessageCacheUserId(session);
         setGuestChoice(false);
         screen().hidden = true;
         openButton().hidden = true;
+        const currentUserId = window.MessageModule?.getState?.().userId;
+        if (currentUserId && currentUserId !== session.user?.id) {
+          void Promise.resolve(window.MessageModule.reset())
+            .then(() => window.MessageModule?.initialize?.());
+        }
         if (['SIGNED_IN', 'INITIAL_SESSION'].includes(event)) {
           window.dispatchEvent(new CustomEvent('carnet:supabase-authenticated', { detail: { session } }));
         }
-        if (event === 'SIGNED_IN') window.MessageModule?.initialize?.();
+        if (event === 'SIGNED_IN' && (!currentUserId || currentUserId === session.user?.id)) {
+          window.MessageModule?.initialize?.();
+        }
       } else if (event === 'SIGNED_OUT') {
+        sessionVerificationPending = false;
+        clearMessageCacheUserId();
         window.MessageModule?.reset?.();
         openButton().hidden = false;
       }
     });
+    window.addEventListener('online', restoreSession);
     restoreSession();
   });
 })(window, document);
