@@ -25,6 +25,7 @@
   const DEVICE_FIELDS = Object.freeze(['theme']);
   let active = null;
   let generation = 0;
+  let unhealthyGeneration = null;
 
   function safeId(value) {
     return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -35,12 +36,21 @@
     return `${PREFIX}:${encodeURIComponent(userId)}:${name}`;
   }
 
-  function readEnvelope(key) {
+  function inspectEnvelope(key) {
     try {
-      const parsed = JSON.parse(window.localStorage.getItem(key) || 'null');
-      if (!parsed || parsed.version !== 1 || !Object.prototype.hasOwnProperty.call(parsed, 'data')) return null;
-      return parsed;
-    } catch { return null; }
+      const raw = window.localStorage.getItem(key);
+      if (raw === null) return { state: 'empty', envelope: null };
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.version !== 1 || !Object.prototype.hasOwnProperty.call(parsed, 'data')) {
+        return { state: 'invalid', envelope: null };
+      }
+      return { state: 'ready', envelope: parsed };
+    } catch (error) { return { state: 'error', envelope: null, error }; }
+  }
+
+  function readEnvelope(key) {
+    const result = inspectEnvelope(key);
+    return result.state === 'ready' ? result.envelope : null;
   }
 
   function isValidValue(name, value) {
@@ -48,6 +58,24 @@
     return kind === 'array' ? Array.isArray(value)
       : kind === 'object' ? value !== null && typeof value === 'object' && !Array.isArray(value)
         : false;
+  }
+
+  function checkHealth() {
+    const context = getContext();
+    if (!context) return { ok: false, reason: 'scope-locked' };
+    for (const name of Object.keys(COLLECTIONS)) {
+      const result = inspectEnvelope(keyFor(name, context.userId));
+      if (result.state === 'invalid' || result.state === 'error') {
+        unhealthyGeneration = context.generation;
+        return { ok: false, reason: `collection-${result.state}`, collection: name, error: result.error };
+      }
+      if (result.state === 'ready' && !isValidValue(name, result.envelope.data)) {
+        unhealthyGeneration = context.generation;
+        return { ok: false, reason: 'collection-invalid-data', collection: name };
+      }
+    }
+    if (unhealthyGeneration === context.generation) unhealthyGeneration = null;
+    return { ok: true, context };
   }
 
   function activateUser(userId, { verification = 'verified' } = {}) {
@@ -84,16 +112,19 @@
     const context = getContext();
     const key = keyFor(name, context?.userId);
     if (!key) return fallback;
-    const envelope = readEnvelope(key);
-    return envelope && isValidValue(name, envelope.data) ? envelope.data : fallback;
+    const result = inspectEnvelope(key);
+    return result.state === 'ready' && isValidValue(name, result.envelope.data) ? result.envelope.data : fallback;
   }
 
   function write(name, value) {
     const context = getContext();
     const key = keyFor(name, context?.userId);
-    if (!key || !isValidValue(name, value)) return false;
+    if (!key || !isValidValue(name, value) || unhealthyGeneration === context.generation) return false;
     try {
-      const current = readEnvelope(key);
+      const inspected = inspectEnvelope(key);
+      if (inspected.state === 'invalid' || inspected.state === 'error'
+        || (inspected.state === 'ready' && !isValidValue(name, inspected.envelope.data))) return false;
+      const current = inspected.envelope;
       const serialized = JSON.stringify({ version: 1, data: value, imports: current?.imports || {} });
       window.localStorage.setItem(key, serialized);
       return window.localStorage.getItem(key) === serialized;
@@ -186,7 +217,12 @@
     if (!legacy.valid) return { ok: false, reason: 'invalid-source' };
     const key = keyFor(name, context.userId);
     if (!key || !isCurrent(context)) return { ok: false, reason: 'scope-changed' };
-    const current = readEnvelope(key) || { version: 1, data: COLLECTIONS[name].kind === 'array' ? [] : {}, imports: {} };
+    const inspectedTarget = inspectEnvelope(key);
+    if (inspectedTarget.state === 'invalid' || inspectedTarget.state === 'error'
+      || (inspectedTarget.state === 'ready' && !isValidValue(name, inspectedTarget.envelope.data))) {
+      return { ok: false, reason: 'target-data-unavailable' };
+    }
+    const current = inspectedTarget.envelope || { version: 1, data: COLLECTIONS[name].kind === 'array' ? [] : {}, imports: {} };
     const sourceValue = name === 'settings'
       ? Object.fromEntries(SETTINGS_PROFILE_FIELDS.filter(field => Object.prototype.hasOwnProperty.call(legacy.value, field)).map(field => [field, legacy.value[field]]))
       : legacy.value;
@@ -255,7 +291,12 @@
     const fingerprint = await sourceFingerprint(sourceValue);
     if (!fingerprint || !isCurrent(context)) return { ok: false, reason: 'integrity-check-unavailable' };
     const targetKey = keyFor(name, context.userId);
-    const target = readEnvelope(targetKey) || { version: 1, data: COLLECTIONS[name].kind === 'array' ? [] : {}, imports: {} };
+    const inspectedTarget = inspectEnvelope(targetKey);
+    if (inspectedTarget.state === 'invalid' || inspectedTarget.state === 'error'
+      || (inspectedTarget.state === 'ready' && !isValidValue(name, inspectedTarget.envelope.data))) {
+      return { ok: false, reason: 'target-data-unavailable' };
+    }
+    const target = inspectedTarget.envelope || { version: 1, data: COLLECTIONS[name].kind === 'array' ? [] : {}, imports: {} };
     const sourceId = `guest:${name}:${fingerprint}`;
     if (target.imports?.[sourceId]) return { ok: true, imported: 0, duplicate: true };
     const data = COLLECTIONS[name].kind === 'array'
@@ -282,6 +323,7 @@
     lock,
     getContext,
     isCurrent,
+    checkHealth,
     read,
     write,
     readDevicePreferences,

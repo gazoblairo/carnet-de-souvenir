@@ -20,7 +20,7 @@
   <script src="js/notifications.js?v=20261205a"></script>
   <script src="js/visual-customizer.js?v=20261126b"></script>
   <script src="js/storage-manager.js?v=20261202b"></script>
-  <script src="js/local-data-scope.js?v=20261207a"></script>
+  <script src="js/local-data-scope.js?v=20261207b"></script>
   <script>
     try {
       const lockSettings = JSON.parse(localStorage.getItem('carnet_app_lock') || 'null');
@@ -58,7 +58,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261206a">
+  <link rel="stylesheet" href="css/style.css?v=20261207h">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -294,10 +294,10 @@
                       <label class="messages-setting-field" for="messageBubbleColorSelect"><span data-i18n="chat.bubbleColorLabel">Couleur de vos bulles</span><select id="messageBubbleColorSelect"><option value="rose" data-i18n="chat.bubbleRose">Rose tendre</option><option value="plum" data-i18n="chat.bubblePlum">Prune</option><option value="berry" data-i18n="chat.bubbleBerry">Framboise</option><option value="sage" data-i18n="chat.bubbleSage">Vert sauge</option></select></label>
                       <fieldset class="message-bubble-color-controls">
                         <legend data-i18n="chat.customBubbleColors">Couleurs personnalisées</legend>
-                        <label class="messages-setting-field" for="messageBubbleColorSent"><span data-i18n="chat.sentBubbleColor">Messages envoyés</span><input id="messageBubbleColorSent" type="color" value="#ad456e" data-message-bubble-color="sent"></label>
-                        <label class="messages-setting-field" for="messageBubbleColorReceived"><span data-i18n="chat.receivedBubbleColor">Messages reçus</span><input id="messageBubbleColorReceived" type="color" value="#b87998" data-message-bubble-color="received"></label>
-                        <label class="messages-setting-field" for="messageBubbleColorSentVoice"><span data-i18n="chat.sentVoiceColor">Vocaux envoyés</span><input id="messageBubbleColorSentVoice" type="color" value="#8d365d" data-message-bubble-color="sentVoice"></label>
-                        <label class="messages-setting-field" for="messageBubbleColorReceivedVoice"><span data-i18n="chat.receivedVoiceColor">Vocaux reçus</span><input id="messageBubbleColorReceivedVoice" type="color" value="#985d7a" data-message-bubble-color="receivedVoice"></label>
+                        <label class="messages-setting-field" for="messageBubbleColorSent"><span data-i18n="chat.sentBubbleColor">Messages envoyés</span><input id="messageBubbleColorSent" type="color" value="#e97798" data-message-bubble-color="sent"></label>
+                        <label class="messages-setting-field" for="messageBubbleColorReceived"><span data-i18n="chat.receivedBubbleColor">Messages reçus</span><input id="messageBubbleColorReceived" type="color" value="#c989a2" data-message-bubble-color="received"></label>
+                        <label class="messages-setting-field" for="messageBubbleColorSentVoice"><span data-i18n="chat.sentVoiceColor">Vocaux envoyés</span><input id="messageBubbleColorSentVoice" type="color" value="#3478d4" data-message-bubble-color="sentVoice"></label>
+                        <label class="messages-setting-field" for="messageBubbleColorReceivedVoice"><span data-i18n="chat.receivedVoiceColor">Vocaux reçus</span><input id="messageBubbleColorReceivedVoice" type="color" value="#df8eaa" data-message-bubble-color="receivedVoice"></label>
                       </fieldset>
                       <button class="messages-settings-secondary" id="resetMessageBubbleColors" type="button" data-i18n="chat.resetBubbleColors">Réinitialiser les couleurs</button>
                       <button class="messages-settings-secondary" id="restoreMessageAppearance" type="button" data-i18n="chat.restoreAppearance">Restaurer l’apparence par défaut</button>
@@ -1926,6 +1926,6 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261207a"></script>
+  <script src="js/script.js?v=20261207e"></script>
 </body>
 </html>

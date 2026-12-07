@@ -6638,13 +6638,13 @@ select {
   }
 
   .nav-brand {
-    flex: 0 1 auto;
+    flex: 0 0 auto;
     min-width: 0;
     font-size: 1.1rem;
   }
 
   .nav-actions {
-    flex: 0 0 auto;
+    flex: 0 1 auto;
     gap: 0.35rem;
   }
 
@@ -11320,8 +11320,16 @@ html[data-app-startup="pending"] #app {
   visibility: hidden;
 }
 
+html[data-app-startup="auth-required"] #app {
+  visibility: hidden;
+}
+
 html[data-app-startup="pending"] body {
   overflow: hidden;
+}
+
+html[data-app-startup="auth-required"] .app-startup-screen {
+  display: none;
 }
 
 .app-startup-screen {
@@ -12029,3 +12037,473 @@ html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
 .message-bubble-color-controls input[type="color"] { width: 42px; height: 34px; padding: 2px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-card); cursor: pointer; }
 .message-bubble-color-controls input[type="color"]:disabled { opacity: .55; cursor: not-allowed; }
 @media (max-width: 420px) { .message-bubble-color-controls { grid-template-columns: 1fr; } }
+
+/* Message surfaces: premium glass finish and account-scoped color tokens. */
+#messages .messages-v2-thread .message-bubble--mine {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--message-sent-color, #e97798) 62%, white 38%);
+  border-radius: 28px;
+  background:
+    radial-gradient(150% 100% at 20% 0%, rgba(255,255,255,.96), transparent 52%),
+    linear-gradient(155deg, color-mix(in srgb, var(--message-sent-color, #e97798) 18%, white 82%), color-mix(in srgb, var(--message-sent-color, #e97798) 38%, white 62%));
+  color: var(--message-sent-foreground, #382f3c);
+  box-shadow: 0 11px 25px color-mix(in srgb, var(--message-sent-color, #e97798) 26%, transparent), inset 0 2px 0 rgba(255,255,255,.98), inset 0 -2px 0 color-mix(in srgb, var(--message-sent-color, #e97798) 15%, transparent);
+}
+#messages .messages-v2-thread .message-bubble--their {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--message-received-color, #b87998) 36%, white 64%);
+  border-radius: 28px;
+  background:
+    radial-gradient(130% 90% at 16% 0%, rgba(255,255,255,.9), transparent 48%),
+    linear-gradient(145deg, color-mix(in srgb, var(--message-received-color, #b87998) 18%, white 82%), color-mix(in srgb, var(--message-received-color, #b87998) 29%, white 71%));
+  color: var(--message-received-foreground, #382f3c);
+  box-shadow: 0 11px 26px color-mix(in srgb, var(--message-received-color, #b87998) 17%, transparent), inset 0 1px 0 white, inset 0 -1px 0 rgba(124,58,93,.08);
+}
+:root[data-theme="dark"] #messages .messages-v2-thread .message-bubble--their {
+  border-color: color-mix(in srgb, var(--message-received-color, #b87998) 43%, #60505f 57%);
+  background:
+    radial-gradient(130% 90% at 16% 0%, color-mix(in srgb, var(--message-received-color, #b87998) 25%, #fff 75%), transparent 48%),
+    linear-gradient(145deg, color-mix(in srgb, var(--message-received-color, #b87998) 28%, #292633 72%), color-mix(in srgb, var(--message-received-color, #b87998) 36%, #302938 64%));
+  color: var(--message-received-foreground, #f7f0f6);
+  box-shadow: 0 12px 28px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.1), inset 0 -1px 0 rgba(0,0,0,.18);
+}
+#messages .messages-v2-thread .message-bubble--mine:hover,
+#messages .messages-v2-thread .message-bubble--their:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 15px 32px color-mix(in srgb, var(--message-sent-color, #ad456e) 24%, transparent), inset 0 1px 0 rgba(255,255,255,.48);
+}
+#messages .message-voice-attachment {
+  --voice-wave-active: #fff;
+  --voice-wave-rest: rgba(255,255,255,.42);
+  display: flex;
+  align-items: center;
+  gap: .78rem;
+  width: min(440px, 100%);
+  min-width: min(250px, 100%);
+  min-height: 72px;
+  padding: .72rem 1.05rem .66rem .78rem;
+  border: 1px solid color-mix(in srgb, var(--message-received-voice-color, #d93b83) 72%, white 28%);
+  border-radius: 999px;
+  color: var(--message-received-voice-foreground, #fff);
+  background:
+    radial-gradient(115% 150% at 23% 0%, rgba(255,255,255,.65), transparent 46%),
+    linear-gradient(145deg, var(--message-received-voice-start, #ed438e), var(--message-received-voice-end, #c92170));
+  box-shadow: 0 9px 20px color-mix(in srgb, var(--message-received-voice-color, #d93b83) 35%, transparent), inset 0 2px 0 rgba(255,255,255,.82), inset 0 -2px 0 rgba(112,8,57,.22);
+}
+#messages .message-bubble--mine .message-voice-attachment {
+  --voice-wave-active: #fff;
+  --voice-wave-rest: rgba(255,255,255,.42);
+  border-color: color-mix(in srgb, var(--message-sent-voice-color, #ef1682) 72%, white 28%);
+  color: var(--message-sent-voice-foreground, #fff);
+  background:
+    radial-gradient(115% 150% at 23% 0%, rgba(255,255,255,.68), transparent 46%),
+    linear-gradient(145deg, var(--message-sent-voice-start, #f0449b), var(--message-sent-voice-end, #d40d75));
+  box-shadow: 0 10px 22px color-mix(in srgb, var(--message-sent-voice-color, #ef1682) 38%, transparent), inset 0 2px 0 rgba(255,255,255,.9), inset 0 -2px 0 rgba(112,8,57,.24);
+}
+:root[data-theme="dark"] #messages .message-bubble--their .message-voice-attachment {
+  border-color: color-mix(in srgb, var(--message-received-voice-color, #985d7a) 50%, transparent);
+  background:
+    radial-gradient(130% 90% at 18% 0%, rgba(255,255,255,.12), transparent 48%),
+    linear-gradient(145deg, var(--message-received-voice-start, #53414f), var(--message-received-voice-end, #40323f));
+}
+#messages .message-voice-player { display: flex; align-items: center; gap: .72rem; }
+#messages .message-voice-play {
+  display: grid; flex: 0 0 52px; width: 52px; height: 52px; place-items: center;
+  border: 1px solid rgba(255,255,255,.88); border-radius: 50%; color: #fff;
+  background: linear-gradient(150deg,rgba(255,255,255,.24),rgba(255,255,255,.08)); box-shadow: 0 4px 12px rgba(91,0,47,.2), inset 0 1px 0 rgba(255,255,255,.72), inset 0 -2px 0 rgba(104,0,50,.16);
+  cursor: pointer; transition: transform 160ms ease, box-shadow 160ms ease;
+}
+#messages .message-voice-play:hover { transform: scale(1.06); box-shadow: 0 6px 15px rgba(54,25,47,.24), inset 0 1px 0 #fff; }
+#messages .message-voice-play:focus-visible { outline: 3px solid rgba(255,255,255,.82); outline-offset: 2px; }
+#messages .message-voice-play svg { width: 25px; height: 25px; fill: currentColor; }
+#messages .message-voice-pause-icon { display: none; }
+#messages .message-voice-attachment.is-playing .message-voice-play-icon { display: none; }
+#messages .message-voice-attachment.is-playing .message-voice-pause-icon { display: block; }
+#messages .message-voice-divider { flex: 0 0 2px; width: 2px; height: 40px; border-radius: 2px; background: rgba(255,255,255,.96); box-shadow: 0 0 7px rgba(255,255,255,.65); }
+#messages .message-voice-attachment.is-playing .message-voice-play svg { transform: scale(.92); }
+#messages .message-voice-track { position: relative; flex: 1; min-width: 0; padding-top: 3px; }
+#messages .message-voice-waveform { display: flex; height: 34px; align-items: center; justify-content: space-between; gap: 3px; overflow: hidden; pointer-events: none; }
+#messages .message-voice-waveform span { display: block; flex: 1 1 2px; min-width: 2px; height: var(--wave-height); max-height: 30px; border-radius: 4px; background: linear-gradient(90deg,var(--voice-wave-active) 0 var(--bar-progress, 0%),var(--voice-wave-rest) var(--bar-progress, 0%) 100%); box-shadow: 0 0 5px color-mix(in srgb, var(--voice-wave-active) 28%, transparent); }
+#messages .message-voice-seek { position: absolute; inset: 0 0 16px; z-index: 2; width: 100%; height: 36px; margin: 0; opacity: 0; cursor: pointer; }
+#messages .message-voice-seek:focus-visible { opacity: .28; outline: 2px solid var(--voice-wave-active); outline-offset: 1px; }
+#messages .message-voice-times { display: flex; justify-content: space-between; margin-top: 2px; font-size: .66rem; font-variant-numeric: tabular-nums; opacity: .78; }
+#messages .message-voice-audio { position: absolute !important; width: 1px !important; height: 1px !important; overflow: hidden !important; clip-path: inset(50%) !important; white-space: nowrap !important; }
+#messages .message-bubble.is-voice-playing .message-voice-waveform span { animation: messageVoiceBarPulse 850ms ease-in-out infinite alternate; animation-delay: calc(var(--wave-index) * -23ms); }
+@keyframes messageVoiceBarPulse { to { transform: scaleY(.78); opacity: .8; } }
+.message-bubble-color-controls input[type="color"] { box-shadow: 0 0 0 1px rgba(255,255,255,.75), 0 3px 10px color-mix(in srgb, var(--primary) 18%, transparent); }
+@media (max-width: 560px) {
+  #messages .message-voice-attachment { width: min(440px,100%); min-width: 0; min-height: 64px; gap: .55rem; padding: .56rem .72rem .52rem .56rem; }
+  #messages .message-voice-play { flex-basis: 44px; width: 44px; height: 44px; }
+  #messages .message-voice-divider { height: 34px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #messages .message-voice-waveform span { animation: none !important; }
+  #messages .message-voice-play { transition: none; }
+}
+
+/* Definitive text and voice bubble surfaces.
+   Written messages are one glass capsule. Voice messages use only the voice attachment
+   as the capsule, without an additional nested message bubble. */
+#messages .messages-v2-thread .message-bubble--text {
+  width: max-content;
+  max-width: min(78%, 520px);
+  min-width: min(64px, 100%);
+  height: auto;
+  min-height: 0;
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin-right: auto;
+  padding: 0.72rem 1.05rem 0.58rem;
+  overflow: hidden;
+  border-radius: 999px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+#messages .messages-v2-thread .message-bubble--text.message-bubble--mine {
+  align-self: flex-end;
+  margin-right: 0;
+  margin-left: auto;
+  border: 1px solid color-mix(in srgb, var(--message-sent-color, #e97798) 62%, white 38%);
+  background:
+    radial-gradient(145% 95% at 18% 8%, rgba(255,255,255,.98), transparent 48%),
+    linear-gradient(145deg,
+      color-mix(in srgb, var(--message-sent-color, #e97798) 18%, white 82%),
+      color-mix(in srgb, var(--message-sent-color, #e97798) 36%, white 64%));
+  color: var(--message-sent-foreground, #382f3c);
+  box-shadow:
+    0 10px 24px color-mix(in srgb, var(--message-sent-color, #e97798) 24%, transparent),
+    inset 0 3px 2px rgba(255,255,255,.95),
+    inset 0 -3px 4px color-mix(in srgb, var(--message-sent-color, #e97798) 12%, transparent);
+}
+
+#messages .messages-v2-thread .message-bubble--text.message-bubble--their {
+  border: 1px solid color-mix(in srgb, var(--message-received-color, #c989a2) 38%, white 62%);
+  background:
+    radial-gradient(145% 95% at 18% 8%, rgba(255,255,255,.96), transparent 48%),
+    linear-gradient(145deg,
+      color-mix(in srgb, var(--message-received-color, #c989a2) 12%, white 88%),
+      color-mix(in srgb, var(--message-received-color, #c989a2) 28%, white 72%));
+  color: var(--message-received-foreground, #382f3c);
+  box-shadow:
+    0 10px 24px color-mix(in srgb, var(--message-received-color, #c989a2) 18%, transparent),
+    inset 0 3px 2px rgba(255,255,255,.92),
+    inset 0 -3px 4px color-mix(in srgb, var(--message-received-color, #c989a2) 10%, transparent);
+}
+
+:root[data-theme="dark"] #messages .messages-v2-thread .message-bubble--text.message-bubble--their {
+  border-color: color-mix(in srgb, var(--message-received-color, #c989a2) 42%, #7a6674 58%);
+  background:
+    radial-gradient(145% 95% at 18% 8%, color-mix(in srgb, var(--message-received-color, #c989a2) 22%, white 78%), transparent 48%),
+    linear-gradient(145deg,
+      color-mix(in srgb, var(--message-received-color, #c989a2) 24%, #292633 76%),
+      color-mix(in srgb, var(--message-received-color, #c989a2) 34%, #302938 66%));
+  color: var(--message-received-foreground, #f7f0f6);
+  box-shadow: 0 12px 28px rgba(0,0,0,.28), inset 0 2px rgba(255,255,255,.14), inset 0 -2px rgba(0,0,0,.18);
+}
+
+#messages .messages-v2-thread .message-bubble--text .message-bubble-content {
+  flex: 0 0 auto;
+  font-size: var(--message-text-size, 1rem);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#messages .messages-v2-thread .message-bubble--text.message-bubble--long-text .message-bubble-content > div:last-child {
+  padding-inline: 24%;
+}
+
+#messages .messages-v2-thread .message-bubble--text .message-bubble-header {
+  min-height: 18px;
+  margin: -0.25rem -0.25rem 0.15rem;
+  height: auto;
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+#messages .messages-v2-thread .message-bubble--text .message-bubble-footer {
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-top: 0.42rem;
+  font-size: 0.62rem;
+  opacity: 0.78;
+}
+
+#messages .messages-v2-thread .message-bubble--text.message-bubble--multiline-text .message-bubble-footer {
+  transform: scaleX(0.75);
+  transform-origin: center;
+}
+
+#messages .messages-v2-thread .message-bubble--voice {
+  width: fit-content;
+  max-width: min(78%, 520px);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-bubble-content {
+  width: 100%;
+  min-width: 0;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-attachment {
+  width: min(440px, 100%);
+  max-width: 440px;
+  min-height: 78px;
+  border-radius: 999px;
+}
+
+@media (max-width: 560px) {
+  #messages .messages-v2-thread .message-bubble--text {
+    max-width: min(88%, 520px);
+    padding: 0.66rem 0.82rem 0.54rem;
+  }
+  #messages .messages-v2-thread .message-bubble--voice {
+    max-width: 92%;
+  }
+  #messages .messages-v2-thread .message-bubble--voice .message-voice-attachment {
+    min-height: 68px;
+  }
+}
+
+#messages .messages-v2-thread[data-bubble-style] .message-bubble--text {
+  border-radius: 999px;
+}
+
+/* Voice capsules: compact player and sender profile avatar. */
+#messages .messages-v2-thread .message-bubble--voice {
+  width: max-content;
+  max-width: min(96%, 560px);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-bubble-content {
+  width: max-content;
+  max-width: 100%;
+  min-width: 0;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: max-content;
+  max-width: 100%;
+  min-width: 0;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-avatar {
+  display: grid;
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--message-received-voice-color, #df8eaa) 42%, white);
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 20%, white, color-mix(in srgb, var(--message-received-voice-color, #df8eaa) 20%, white));
+  box-shadow: 0 3px 9px color-mix(in srgb, var(--message-received-voice-color, #df8eaa) 20%, transparent), inset 0 1px 0 white;
+  color: color-mix(in srgb, var(--message-received-voice-color, #df8eaa) 75%, #4b3440);
+  font-size: 0.8rem;
+  font-weight: 750;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-avatar-photo {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-avatar-fallback {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-attachment {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  width: min(360px, calc(100vw - 132px));
+  max-width: 100%;
+  min-width: 0;
+  min-height: 72px;
+  padding: 0.5rem 0.82rem;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--message-received-voice-color, #df8eaa) 42%, white);
+  border-radius: 999px;
+  background:
+    radial-gradient(120% 145% at 20% 0%, rgba(255,255,255,.96), transparent 48%),
+    linear-gradient(145deg,
+      color-mix(in srgb, var(--message-received-voice-color, #df8eaa) 10%, white),
+      color-mix(in srgb, var(--message-received-voice-color, #df8eaa) 21%, white));
+  box-shadow:
+    0 6px 16px color-mix(in srgb, var(--message-received-voice-color, #df8eaa) 16%, transparent),
+    inset 0 2px 0 rgba(255,255,255,.94),
+    inset 0 -2px 2px color-mix(in srgb, var(--message-received-voice-color, #df8eaa) 10%, transparent);
+  color: color-mix(in srgb, var(--message-received-voice-color, #df8eaa) 82%, #553644);
+  --voice-wave-active: var(--message-received-voice-color, #df8eaa);
+  --voice-wave-rest: color-mix(in srgb, var(--message-received-voice-color, #df8eaa) 28%, transparent);
+}
+
+#messages .messages-v2-thread .message-bubble--voice.message-bubble--mine .message-voice-avatar {
+  border-color: color-mix(in srgb, var(--message-sent-voice-color, #3478d4) 45%, white);
+  background: radial-gradient(circle at 30% 20%, white, color-mix(in srgb, var(--message-sent-voice-color, #3478d4) 13%, white));
+  color: var(--message-sent-voice-color, #3478d4);
+}
+
+#messages .messages-v2-thread .message-bubble--voice.message-bubble--mine .message-voice-attachment {
+  border-color: color-mix(in srgb, var(--message-sent-voice-color, #3478d4) 58%, transparent);
+  background: transparent;
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--message-sent-voice-color, #3478d4) 9%, transparent), inset 0 1px 0 rgba(255,255,255,.72);
+  color: var(--message-sent-voice-color, #3478d4);
+  --voice-wave-active: var(--message-sent-voice-color, #3478d4);
+  --voice-wave-rest: color-mix(in srgb, var(--message-sent-voice-color, #3478d4) 28%, transparent);
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-player {
+  display: flex;
+  align-items: center;
+  gap: 0.58rem;
+  width: 100%;
+  min-width: 0;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-play {
+  display: grid;
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--voice-wave-active) 46%, white);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--voice-wave-active) 10%, white);
+  box-shadow: 0 3px 8px color-mix(in srgb, var(--voice-wave-active) 16%, transparent), inset 0 1px 0 white;
+  color: var(--voice-wave-active);
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-play:hover {
+  transform: scale(1.04);
+  box-shadow: 0 4px 10px color-mix(in srgb, var(--voice-wave-active) 20%, transparent), inset 0 1px 0 white;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-play:focus-visible {
+  outline: 2px solid var(--voice-wave-active);
+  outline-offset: 2px;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-divider {
+  flex: 0 0 2px;
+  width: 2px;
+  height: 34px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--voice-wave-active) 65%, transparent);
+  box-shadow: none;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-track {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-waveform {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 32px;
+  min-width: 0;
+  gap: 2px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-waveform span {
+  display: block;
+  flex: 1 1 2px;
+  min-width: 1px;
+  max-height: 28px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--voice-wave-active) 0 var(--bar-progress, 0%), var(--voice-wave-rest) var(--bar-progress, 0%) 100%);
+  box-shadow: none;
+  animation: none;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-times {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 1px;
+  color: inherit;
+  font-size: 0.65rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.88;
+}
+
+#messages .messages-v2-thread .message-bubble--voice .message-voice-attachment::before {
+  display: none;
+  content: none;
+}
+
+#messages .message-bubble.is-voice-playing .message-voice-waveform span {
+  animation: none;
+}
+
+@media (max-width: 560px) {
+  #messages .messages-v2-thread .message-bubble--voice {
+    max-width: min(98%, 560px);
+  }
+  #messages .messages-v2-thread .message-bubble--voice .message-voice-row {
+    gap: 0.48rem;
+  }
+  #messages .messages-v2-thread .message-bubble--voice .message-voice-avatar {
+    flex-basis: 36px;
+    width: 36px;
+    height: 36px;
+  }
+  #messages .messages-v2-thread .message-bubble--voice .message-voice-attachment {
+    width: min(320px, calc(100vw - 132px));
+    min-height: 64px;
+    padding: 0.42rem 0.65rem;
+  }
+  #messages .messages-v2-thread .message-bubble--voice .message-voice-player {
+    gap: 0.45rem;
+  }
+  #messages .messages-v2-thread .message-bubble--voice .message-voice-play {
+    flex-basis: 36px;
+    width: 36px;
+    height: 36px;
+  }
+  #messages .messages-v2-thread .message-bubble--voice .message-voice-play svg {
+    width: 21px;
+    height: 21px;
+  }
+  #messages .messages-v2-thread .message-bubble--voice .message-voice-divider {
+    height: 30px;
+  }
+  #messages .messages-v2-thread .message-bubble--voice .message-voice-waveform {
+    height: 28px;
+  }
+}

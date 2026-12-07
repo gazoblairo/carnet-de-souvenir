@@ -1002,6 +1002,16 @@ function updateMessageVoiceProgress(audio) {
     ? Math.max(0, Math.min(100, currentTime / duration * 100))
     : 0;
   attachment.style.setProperty('--voice-progress', `${progress}%`);
+  const seek = attachment.querySelector('.message-voice-seek');
+  if (seek && document.activeElement !== seek) seek.value = String(progress);
+  const elapsed = attachment.querySelector('.message-voice-current');
+  if (elapsed) elapsed.textContent = formatMessageVoiceTime(audio.ended ? duration : currentTime);
+  const durationLabel = attachment.querySelector('.message-voice-duration');
+  if (durationLabel && Number.isFinite(duration) && duration > 0) durationLabel.textContent = formatMessageVoiceTime(duration);
+  attachment.querySelectorAll('.message-voice-waveform span').forEach((bar, index) => {
+    const fill = Math.max(0, Math.min(1, progress * fortyMessageVoiceWaveBars() / 100 - index));
+    bar.style.setProperty('--bar-progress', `${fill * 100}%`);
+  });
 }
 let artworkCacheTrackId = null;
 let artworkCacheBlob = null;
@@ -1425,21 +1435,21 @@ function refreshGalleryForLocalScope() {
   galleryReadyPromise = loadGalleryFromStorage().then(photos => {
     if (!scope || !window.LocalDataScope.isCurrent(scope)) {
       photos.forEach(photo => { if (photo.blob instanceof Blob && photo.src?.startsWith('blob:')) URL.revokeObjectURL(photo.src); });
-      return;
+      return false;
     }
     galleryPhotosCache = photos;
     renderGallery();
     updateStats();
+    return true;
   }).catch(error => {
-    if (scope && !window.LocalDataScope.isCurrent(scope)) return;
-    galleryPhotosCache = [];
-    console.warn('La Galerie locale est verrouillée ou indisponible.', error);
-    renderGallery();
+    if (scope && !window.LocalDataScope.isCurrent(scope)) return false;
+    console.error('La Galerie locale n’a pas pu être chargée. Le démarrage reste bloqué pour éviter de présenter une bibliothèque vide.', error);
+    return false;
   });
   return galleryReadyPromise;
 }
 
-function handleLocalScopeTransition() {
+async function handleLocalScopeTransition() {
   const context = window.LocalDataScope?.getContext?.();
   const scopeKey = context ? `${context.kind}:${context.userId}` : null;
   if (mediaDb && mediaDbScopeKey !== scopeKey) {
@@ -1461,11 +1471,20 @@ function handleLocalScopeTransition() {
   pendingMessageBackgroundFile = null;
   hasStoredMessageBackground = false;
   applyMessageBubbleColors();
+  if (!context) return false;
+  const localScopeHealth = window.LocalDataScope?.checkHealth?.();
+  if (!localScopeHealth?.ok || !window.LocalDataScope?.isCurrent?.(context)) {
+    console.error('Les données locales du compte ne peuvent pas être validées. Le carnet reste verrouillé.', localScopeHealth);
+    return false;
+  }
   refreshLocalDataViews();
-  void applyMessageBackground();
-  if (typeof galleryPhotosCache !== 'undefined') void refreshGalleryForLocalScope();
-  if (typeof renderPlaylist === 'function') void renderPlaylist();
+  await applyMessageBackground();
+  const [galleryReady, playlistReady] = await Promise.all([
+    typeof galleryPhotosCache !== 'undefined' ? refreshGalleryForLocalScope() : true,
+    typeof renderPlaylist === 'function' ? renderPlaylist() : true
+  ]);
   if (typeof initializeUnattributedDataPanel === 'function') initializeUnattributedDataPanel();
+  return !!context && window.LocalDataScope?.isCurrent?.(context) === true && galleryReady !== false && playlistReady !== false;
 }
 
 function initializeUnattributedDataPanel() {
@@ -2283,7 +2302,7 @@ function saveMessageSettings(settings) {
   return next;
 }
 
-const MESSAGE_BUBBLE_COLOR_DEFAULTS = Object.freeze({ sent: '#ad456e', received: '#b87998', sentVoice: '#8d365d', receivedVoice: '#985d7a' });
+const MESSAGE_BUBBLE_COLOR_DEFAULTS = Object.freeze({ sent: '#e97798', received: '#c989a2', sentVoice: '#3478d4', receivedVoice: '#df8eaa' });
 const MESSAGE_BUBBLE_COLOR_FIELDS = Object.freeze(['sent', 'received', 'sentVoice', 'receivedVoice']);
 
 function getMessageBubbleColors() {
@@ -2331,11 +2350,29 @@ function applyMessageBubbleColors() {
   thread.style.setProperty('--message-sent-voice-color', colors.sentVoice);
   thread.style.setProperty('--message-received-voice-color', colors.receivedVoice);
   const dark = document.documentElement.dataset.theme === 'dark';
+  const voiceColorMix = (color, background, share) => messageColorMix(color, background, share).map(channel => Math.round(channel).toString(16).padStart(2, '0')).join('');
+  const sentVoiceBackgrounds = [
+    messageColorMix(colors.sentVoice, dark ? '#241a29' : '#ffffff', dark ? 0.97 : 0.84),
+    messageColorMix(colors.sentVoice, dark ? '#100e18' : '#5d3450', dark ? 0.88 : 0.72)
+  ];
+  const receivedVoiceShares = dark ? [0.9, 0.84] : [0.84, 0.7];
+  const receivedVoiceBackgrounds = [
+    messageColorMix(colors.receivedVoice, dark ? '#292633' : '#ffffff', receivedVoiceShares[0]),
+    messageColorMix(colors.receivedVoice, dark ? '#302938' : '#fff4f7', receivedVoiceShares[1])
+  ];
+  thread.style.setProperty('--message-sent-voice-start', `#${voiceColorMix(colors.sentVoice, dark ? '#241a29' : '#ffffff', dark ? 0.97 : 0.84)}`);
+  thread.style.setProperty('--message-sent-voice-end', `#${voiceColorMix(colors.sentVoice, dark ? '#100e18' : '#5d3450', dark ? 0.88 : 0.72)}`);
+  thread.style.setProperty('--message-received-voice-start', `#${voiceColorMix(colors.receivedVoice, dark ? '#292633' : '#ffffff', receivedVoiceShares[0])}`);
+  thread.style.setProperty('--message-received-voice-end', `#${voiceColorMix(colors.receivedVoice, dark ? '#302938' : '#fff4f7', receivedVoiceShares[1])}`);
+  thread.style.setProperty('--message-sent-voice-foreground', chooseMessageForeground(sentVoiceBackgrounds));
+  thread.style.setProperty('--message-received-voice-foreground', chooseMessageForeground([
+    ...receivedVoiceBackgrounds
+  ]));
   const receivedBackgrounds = dark
     ? [messageColorMix(colors.received, '#292633', 0.28), messageColorMix(colors.received, '#302938', 0.36)]
     : [messageColorMix(colors.received, '#ffffff', 0.18), messageColorMix(colors.received, '#ffffff', 0.29)];
   thread.style.setProperty('--message-sent-foreground', chooseMessageForeground([
-    messageColorMix(colors.sent, '#ffffff', 0.82), messageColorMix(colors.sent, '#000000', 0.78)
+    messageColorMix(colors.sent, '#ffffff', 0.2), messageColorMix(colors.sent, '#ffffff', 0.38)
   ]));
   thread.style.setProperty('--message-received-foreground', chooseMessageForeground(receivedBackgrounds));
   MESSAGE_BUBBLE_COLOR_FIELDS.forEach(key => {
@@ -2346,6 +2383,8 @@ function applyMessageBubbleColors() {
   const reset = document.getElementById('resetMessageBubbleColors');
   if (reset) reset.disabled = window.LocalDataScope?.getContext?.()?.kind !== 'account';
 }
+
+window.addEventListener('carnet:themechange', applyMessageBubbleColors);
 
 function saveMessageBubbleColor(key, value) {
   if (!MESSAGE_BUBBLE_COLOR_FIELDS.includes(key) || !/^#[0-9a-f]{6}$/i.test(value)) return false;
@@ -3058,7 +3097,7 @@ function normalizeMessage(message, index = 0) {
   return {
     id: message.id || generateId(),
     sender,
-    text: message.text || message.title || '',
+    text: message.text || message.content || message.title || '',
     type: message.type || 'text',
     createdAt,
     time: message.time || new Date(createdAt).toLocaleTimeString(window.I18n?.getLocale() || 'fr-FR', { hour: '2-digit', minute: '2-digit' }),
@@ -3175,10 +3214,13 @@ function getMessageContentMarkup(message, allMessages) {
 
   if (message.type === 'voice') {
     const src = message.metadata?.src;
-    if (src && /^data:audio\//i.test(src)) {
+    const remote = !src && message.metadata?.bucket && message.metadata?.path;
+    if ((src && /^data:audio\//i.test(src)) || remote) {
       const duration = Number(message.metadata?.duration);
       const preload = getMessageSettings().voicePreload === 'metadata' ? 'metadata' : 'none';
-      return `<div class="message-attachment message-voice-attachment"><span>🎤 ${escapeHtml(message.metadata?.name || 'Note vocale')}</span><audio controls preload="${preload}" src="${escapeHtml(src)}" aria-label="Écouter la note vocale"${Number.isFinite(duration) && duration > 0 ? ` data-duration="${duration}"` : ''}></audio></div>`;
+      const waveform = createMessageVoiceWaveform();
+      const voiceName = message.metadata?.name || 'Note vocale';
+      return `<div class="message-attachment message-voice-attachment" title="${escapeHtml(voiceName)}"><div class="message-voice-player"><button class="message-voice-play" type="button" aria-label="Lire la note vocale" title="Lire"><svg class="message-voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"></path></svg><svg class="message-voice-pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"></path></svg></button><span class="message-voice-divider" aria-hidden="true"></span><div class="message-voice-track"><div class="message-voice-waveform" aria-hidden="true">${waveform}</div><input class="message-voice-seek" type="range" min="0" max="100" value="0" step="0.1" aria-label="Position de lecture du vocal"><div class="message-voice-times"><span class="message-voice-current">0:00</span><span class="message-voice-duration">${Number.isFinite(duration) && duration > 0 ? formatMessageVoiceTime(duration) : '0:00'}</span></div></div></div><audio class="message-voice-audio" preload="${preload}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="voice" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(message.metadata.bucket)}" data-media-path="${escapeHtml(message.metadata.path)}"` : ''} aria-label="${escapeHtml(voiceName)}"${Number.isFinite(duration) && duration > 0 ? ` data-duration="${duration}"` : ''}></audio></div>`;
     }
     return `<div class="message-attachment">🎤 <strong>${escapeHtml(message.metadata?.name || 'Note vocale')}</strong></div>`;
   }
@@ -3189,6 +3231,53 @@ function getMessageContentMarkup(message, allMessages) {
   })() : '';
 
   return `${replyMarkup}<div>${escapeHtml(message.text || 'Message')}</div>`;
+}
+
+function createMessageVoiceWaveform() {
+  return Array.from({ length: fortyMessageVoiceWaveBars() }, (_, index) => (
+    `<span style="--wave-height:10%;--wave-index:${index}"></span>`
+  )).join('');
+}
+
+function fortyMessageVoiceWaveBars() { return 40; }
+
+async function updateMessageVoiceWaveform(audio) {
+  const source = audio.currentSrc || audio.src;
+  if (!/^(data:audio\/|blob:|https?:\/\/)/i.test(source)) return;
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass || typeof fetch !== 'function') return;
+  const attachment = audio.closest('.message-voice-attachment');
+  if (!attachment) return;
+  let context;
+  try {
+    context = new AudioContextClass();
+    const response = await fetch(source, { credentials: 'omit' });
+    if (!response.ok) throw new Error(`Voice waveform request failed with HTTP ${response.status}`);
+    const buffer = await context.decodeAudioData(await response.arrayBuffer());
+    if (!attachment.isConnected || (audio.currentSrc || audio.src) !== source) return;
+    const samples = Array.from({ length: fortyMessageVoiceWaveBars() }, (_, index) => {
+      const start = Math.floor(index * buffer.length / fortyMessageVoiceWaveBars());
+      const end = Math.max(start + 1, Math.floor((index + 1) * buffer.length / fortyMessageVoiceWaveBars()));
+      let peak = 0;
+      for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) {
+        const data = buffer.getChannelData(channel);
+        for (let sample = start; sample < Math.min(end, buffer.length); sample += 1) peak = Math.max(peak, Math.abs(data[sample]));
+      }
+      return peak;
+    });
+    const maxPeak = Math.max(...samples, 0.001);
+    attachment.querySelectorAll('.message-voice-waveform span').forEach((bar, index) => {
+      bar.style.setProperty('--wave-height', `${Math.max(8, Math.round(samples[index] / maxPeak * 100))}%`);
+    });
+  } catch (error) {
+    console.warn('Could not analyze the voice note waveform; playback remains available.', error);
+  } finally {
+    if (context && context.state !== 'closed') void context.close().catch(() => {});
+  }
+}
+function formatMessageVoiceTime(seconds) {
+  const safeSeconds = Math.max(0, Math.floor(Number(seconds) || 0));
+  return `${Math.floor(safeSeconds / 60)}:${String(safeSeconds % 60).padStart(2, '0')}`;
 }
 
 function updateMessagesJumpButton() {
@@ -3269,7 +3358,14 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
     }
 
     const bubble = document.createElement('article');
-    bubble.className = `message-bubble ${message.sender === 'me' ? 'message-bubble--mine' : 'message-bubble--their'}${message.pinned ? ' is-pinned' : ''}${message.favorite ? ' is-favorite' : ''}`;
+    const text = String(message.text || '');
+    const longTextClass = message.type === 'text' && text.length > 32
+      ? ' message-bubble--long-text'
+      : '';
+    const multilineTextClass = message.type === 'text' && /[\r\n]/.test(text)
+      ? ' message-bubble--multiline-text'
+      : '';
+    bubble.className = `message-bubble ${message.sender === 'me' ? 'message-bubble--mine' : 'message-bubble--their'} message-bubble--${message.type === 'voice' ? 'voice' : 'text'}${longTextClass}${multilineTextClass}${message.pinned ? ' is-pinned' : ''}${message.favorite ? ' is-favorite' : ''}`;
     bubble.dataset.messageId = message.id;
     const selectionMarkup = messageSelectionMode
       ? `<label class="message-select-control"><input type="checkbox" data-select-message="${escapeHtml(message.id)}" aria-label="Sélectionner ce message"${selectedMessageIds.has(String(message.id)) ? ' checked' : ''}></label>`
@@ -3327,17 +3423,91 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
         <span>${escapeHtml(message.time || '')}</span>
       </div>
     `;
+    const voiceContent = bubble.querySelector('.message-bubble-content');
+    const voicePlayer = voiceContent?.querySelector('.message-voice-attachment');
+    if (voiceContent && voicePlayer) {
+      const profile = getMessageHeaderState();
+      const senderIsMine = message.sender === 'me';
+      const senderName = getMessageDisplayName(message.sender);
+      const senderPhoto = senderIsMine ? profile.photo1 : profile.photo2;
+      const fallbackPhotos = [DEFAULT_SETTINGS.photo1, DEFAULT_SETTINGS.photo2, DEFAULT_SETTINGS.couplePhoto];
+      const initial = Array.from(senderName.trim())[0] || '♥';
+      const avatar = document.createElement('span');
+      avatar.className = 'message-voice-avatar';
+      avatar.setAttribute('role', 'img');
+      avatar.setAttribute('aria-label', senderName);
+
+      if (senderPhoto && !fallbackPhotos.includes(senderPhoto)) {
+        const image = document.createElement('img');
+        image.className = 'message-voice-avatar-photo';
+        image.src = senderPhoto;
+        image.alt = '';
+        image.loading = 'lazy';
+        const fallback = document.createElement('span');
+        fallback.className = 'message-voice-avatar-fallback';
+        fallback.hidden = true;
+        fallback.textContent = initial;
+        image.addEventListener('error', () => {
+          image.hidden = true;
+          fallback.hidden = false;
+        }, { once: true });
+        avatar.append(image, fallback);
+      } else {
+        avatar.classList.add('message-voice-avatar--fallback');
+        avatar.textContent = initial;
+      }
+
+      const voiceRow = document.createElement('div');
+      voiceRow.className = `message-voice-row${senderIsMine ? ' message-voice-row--mine' : ''}`;
+      voiceContent.replaceChildren();
+      if (senderIsMine) voiceRow.append(voicePlayer, avatar);
+      else voiceRow.append(avatar, voicePlayer);
+      voiceContent.appendChild(voiceRow);
+    }
     list.appendChild(bubble);
-    const voiceAudio = bubble.querySelector('.message-voice-attachment audio');
+    const voiceAudio = bubble.querySelector('.message-voice-audio');
     if (voiceAudio) {
       voiceAudio.addEventListener('play', () => beginMessageVoicePlayback(voiceAudio));
       ['pause', 'ended', 'error'].forEach(type => voiceAudio.addEventListener(type, () => {
         updateMessageVoiceProgress(voiceAudio);
         endMessageVoicePlayback(voiceAudio);
       }));
+      const playButton = voiceAudio.closest('.message-voice-attachment')?.querySelector('.message-voice-play');
+      const seek = voiceAudio.closest('.message-voice-attachment')?.querySelector('.message-voice-seek');
+      playButton?.addEventListener('click', () => {
+        if (voiceAudio.paused) {
+          if (voiceAudio.ended) voiceAudio.currentTime = 0;
+          void voiceAudio.play().catch(() => {
+          setMessageVoiceVisualState(voiceAudio, false);
+          showToast('Impossible de lire cette note vocale.');
+          });
+        }
+        else voiceAudio.pause();
+      });
+      seek?.addEventListener('input', () => {
+        if (!Number.isFinite(voiceAudio.duration) || voiceAudio.duration <= 0) return;
+        voiceAudio.currentTime = Math.max(0, Math.min(100, Number(seek.value))) / 100 * voiceAudio.duration;
+        updateMessageVoiceProgress(voiceAudio);
+      });
       ['loadedmetadata', 'durationchange', 'timeupdate', 'seeking', 'seeked', 'ended'].forEach(type => {
         voiceAudio.addEventListener(type, () => updateMessageVoiceProgress(voiceAudio));
       });
+      let waveformRequested = false;
+      const analyzeWaveform = () => {
+        if (waveformRequested) return;
+        waveformRequested = true;
+        void updateMessageVoiceWaveform(voiceAudio);
+      };
+      voiceAudio.addEventListener('loadedmetadata', analyzeWaveform, { once: true });
+      if (voiceAudio.readyState >= 1) analyzeWaveform();
+      voiceAudio.addEventListener('play', () => {
+        playButton?.setAttribute('aria-label', 'Mettre en pause la note vocale');
+        playButton?.setAttribute('title', 'Pause');
+      });
+      ['pause', 'ended', 'error'].forEach(type => voiceAudio.addEventListener(type, () => {
+        playButton?.setAttribute('aria-label', 'Lire la note vocale');
+        playButton?.setAttribute('title', 'Lire');
+      }));
     }
     bindMessageMediaElements(bubble);
   });
@@ -5066,6 +5236,11 @@ async function initMessages() {
       return;
     }
     if (event.target.closest?.('.message-more-actions')) return;
+    if (event.target.closest?.('.nav-link[data-section]')) {
+      outsideMessageMenuPressTarget = null;
+      closeMessageActionMenus();
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation();
@@ -5100,6 +5275,11 @@ async function initMessages() {
     document.addEventListener('touchcancel', stopOutsideMessageMenuRelease, { capture: true, passive: false });
   }
   document.addEventListener('click', event => {
+    if (event.target.closest?.('.nav-link[data-section]')) {
+      outsideMessageMenuPressTarget = null;
+      if (document.querySelector('.message-more-actions[open]')) closeMessageActionMenus();
+      return;
+    }
     if (sameOutsideMenuPress(event)) {
       event.preventDefault();
       event.stopPropagation();
@@ -5510,7 +5690,7 @@ function getSettings() {
 
 function saveSettings(partial) {
   const current = getSettings();
-  save(STORAGE_KEYS.settings, { ...current, ...partial });
+  return save(STORAGE_KEYS.settings, { ...current, ...partial }) !== false;
 }
 
 function initSettings() {
@@ -5604,9 +5784,10 @@ async function verifyCoupleForSession(session, openIfMissing = true) {
 function openOnboardingModal() {
   const modal = document.getElementById('onboardingModal');
   const settings = getSettings();
+  const savedProfile = load(STORAGE_KEYS.settings, {});
 
-  document.getElementById('onboardFirstName1').value = settings.firstName1 || '';
-  document.getElementById('onboardFirstName2').value = settings.firstName2 || '';
+  document.getElementById('onboardFirstName1').value = savedProfile.firstName1 || '';
+  document.getElementById('onboardFirstName2').value = savedProfile.firstName2 || '';
   document.getElementById('onboardNickname1').value = settings.nickname1 || '';
   document.getElementById('onboardNickname2').value = settings.nickname2 || '';
   document.getElementById('onboardStartDate').value = settings.startDate || DEFAULT_SETTINGS.startDate;
@@ -5699,7 +5880,14 @@ function initOnboarding() {
       }
       if (coupleStatus === 'existing' && window.carnetCoupleUserId === session.user.id) {
         // Reuse the couple returned by the existence check; do not invoke create_couple again.
-        saveSettings(settings);
+        if (!saveSettings(settings)) {
+          if (errorMessage) {
+            errorMessage.textContent = 'Les informations ne peuvent pas être enregistrées dans cet espace. Vos données restent intactes.';
+            errorMessage.hidden = false;
+          }
+          onboardingSubmitInProgress = false;
+          return;
+        }
         renderCoupleInfo(getSettings());
         populateSettingsForm(getSettings());
         modal.hidden = true;
@@ -5751,7 +5939,14 @@ function initOnboarding() {
       }
     }
 
-    saveSettings(settings);
+    if (!saveSettings(settings)) {
+      if (errorMessage) {
+        errorMessage.textContent = 'Les informations ne peuvent pas être enregistrées dans cet espace. Vos données restent intactes.';
+        errorMessage.hidden = false;
+      }
+      onboardingSubmitInProgress = false;
+      return;
+    }
     renderCoupleInfo(getSettings());
     populateSettingsForm(getSettings());
     modal.hidden = true;
@@ -5759,10 +5954,13 @@ function initOnboarding() {
     onboardingSubmitInProgress = false;
   });
 
-  const stored = load(STORAGE_KEYS.settings, null);
-  if (!stored || !stored.firstName1 || !stored.firstName2) {
-    openOnboardingModal();
-  }
+}
+
+function ensureOnboardingProfileConfigured() {
+  const settings = load(STORAGE_KEYS.settings, {});
+  if (settings.firstName1?.trim() && settings.firstName2?.trim()) return true;
+  if (document.getElementById('onboardingModal')?.hidden) openOnboardingModal();
+  return false;
 }
 
 function populateSettingsForm(settings) {
@@ -7891,7 +8089,7 @@ async function renderPlaylist() {
       list.innerHTML = `<div class="empty-state"><span class="empty-icon">🎵</span><p>${window.I18n?.t('media.noTracks') || 'Aucune musique pour l\'instant'}</p><p class="empty-sub">${window.I18n?.t('media.addTrackHelp') || 'Ajoutez vos pistes préférées !'}</p></div>`;
       updatePlayerPlaybackState();
       updateMediaSelectionUI('music');
-      return;
+      return true;
     }
 
     list.innerHTML = '';
@@ -7974,8 +8172,10 @@ async function renderPlaylist() {
       });
     });
     updateMediaSelectionUI('music');
+    return true;
   } catch (error) {
     console.error('Erreur lors du chargement de la playlist :', error);
+    return false;
   }
 }
 
@@ -8981,52 +9181,81 @@ function formatDate(dateStr) {
 document.addEventListener('DOMContentLoaded', async () => {
   let startupFinished = false;
   let startupAuthResolved = false;
+  let startupGeneration = 0;
   const startupRoot = document.documentElement;
   const startupScreen = document.getElementById('appStartupScreen');
+  const appRoot = document.getElementById('app');
+  const holdStartup = (state = 'pending') => {
+    startupGeneration += 1;
+    startupFinished = false;
+    startupAuthResolved = false;
+    if (state === 'pending') {
+      const onboardingModal = document.getElementById('onboardingModal');
+      if (onboardingModal) onboardingModal.hidden = true;
+    }
+    appRoot?.setAttribute('inert', '');
+    startupRoot.dataset.appStartup = state;
+    startupScreen?.setAttribute('aria-busy', 'true');
+    if (state === 'pending') armStartupTimeout();
+  };
   const finishStartup = (reason = 'ready') => {
-    if (startupFinished) return;
+    if (startupFinished || !appStartupModulesReady || !startupAuthResolved) return;
     startupFinished = true;
     window.clearTimeout(startupTimeout);
-    const app = document.getElementById('app');
-    app?.removeAttribute('inert');
+    appRoot?.removeAttribute('inert');
     startupRoot.dataset.appStartup = 'ready';
     startupScreen?.setAttribute('aria-busy', 'false');
-    if (reason !== 'ready') console.warn(`Application startup continued with local data after ${reason}.`);
+    if (reason !== 'ready') console.warn(`Application became ready after ${reason}.`);
     window.dispatchEvent(new CustomEvent('carnet:app-ready', { detail: { reason } }));
   };
   const maybeFinishStartup = () => {
     if (appStartupModulesReady && startupAuthResolved) finishStartup();
   };
-  const startupTimeout = window.setTimeout(() => {
+  let startupTimeout = null;
+  const armStartupTimeout = () => {
+    window.clearTimeout(startupTimeout);
+    startupTimeout = window.setTimeout(() => {
     if (startupFinished || startupAuthResolved) return;
     const startupMessage = document.getElementById('appStartupMessage');
-    if (startupMessage) startupMessage.textContent = 'Vérification sécurisée de votre session…';
-  }, 15000);
+    if (startupMessage) startupMessage.textContent = 'La session ou les données locales sont encore en cours de vérification. Réessayez la connexion si nécessaire.';
+    startupRoot.dataset.appStartup = 'auth-required';
+    }, 15000);
+  };
+  armStartupTimeout();
   const authInitialization = window.CarnetAuth?.initialize?.()
     || Promise.resolve({ status: 'error', error: new Error('Authentication module is unavailable.') });
 
   window.addEventListener('carnet:supabase-authenticated', async (event) => {
     const session = event.detail?.session;
-    if (session?.user?.id) {
-      startupAuthResolved = true;
-      maybeFinishStartup();
-    }
-    await verifyCoupleForSession(session);
-    if (appStartupModulesReady) {
+    if (!session?.user?.id || !appStartupModulesReady) return;
+    holdStartup('pending');
+    const currentGeneration = startupGeneration;
+    try {
       const messageState = window.MessageModule?.getState?.();
-      if (messageState?.userId !== session?.user?.id || !messageState.ready || messageState.offlineReadOnly) {
+      if (messageState?.userId !== session.user.id || !messageState.ready || messageState.offlineReadOnly) {
         await window.MessageModule?.initialize?.();
       }
-      if (window.MessageModule?.getState?.().userId === session?.user?.id) {
-        window.LocalDataScope?.activateUser(session.user.id, { verification: 'verified' });
+      if (currentGeneration !== startupGeneration) return;
+      const prepared = prepareLocalDataScope({ status: 'valid', session });
+      const dataReady = prepared && await handleLocalScopeTransition();
+      if (currentGeneration !== startupGeneration) return;
+      if (!dataReady || window.MessageModule?.getState?.().userId !== session.user.id) {
+        window.LocalDataScope?.lock('account-local-data-not-ready');
         abortStaleLocalDataTransactions();
-        handleLocalScopeTransition();
-      } else {
-        window.LocalDataScope?.lock('message-module-identity-mismatch');
-        abortStaleLocalDataTransactions();
-        handleLocalScopeTransition();
+        holdStartup('auth-required');
+        return;
       }
+      ensureOnboardingProfileConfigured();
+      startupAuthResolved = true;
+      maybeFinishStartup();
+      await verifyCoupleForSession(session);
       updateMessagesPairingUI();
+    } catch (error) {
+      if (currentGeneration !== startupGeneration) return;
+      console.error('Account data could not be prepared; the application remains locked.', error);
+      window.LocalDataScope?.lock('account-local-data-load-failed');
+      abortStaleLocalDataTransactions();
+      holdStartup('auth-required');
     }
   });
 
@@ -9035,9 +9264,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     const incomingUserId = session?.user?.id || null;
     if (event === 'SIGNED_OUT' || (incomingUserId && currentScope?.kind === 'account' && incomingUserId !== currentScope.userId)
       || (event === 'INITIAL_SESSION' && currentScope?.kind === 'account' && incomingUserId !== currentScope.userId)) {
+      holdStartup(event === 'SIGNED_OUT' ? 'auth-required' : 'pending');
       window.LocalDataScope?.lock(event === 'SIGNED_OUT' ? 'signed-out' : 'account-transition');
       abortStaleLocalDataTransactions();
-      handleLocalScopeTransition();
+      void handleLocalScopeTransition();
     }
   });
 
@@ -9046,7 +9276,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (window.CarnetAuth?.isGuestMode?.()) {
         window.LocalDataScope?.activateGuest();
         abortStaleLocalDataTransactions();
-        handleLocalScopeTransition();
+        void handleLocalScopeTransition().then(ready => {
+          if (!ready) return;
+          ensureOnboardingProfileConfigured();
+          startupAuthResolved = true;
+          maybeFinishStartup();
+        });
       }
     }, 0);
   });
@@ -9104,19 +9339,41 @@ document.addEventListener('DOMContentLoaded', async () => {
     initOffline();
     updateStats();
 
+    const initialGeneration = startupGeneration;
     const authResult = await authInitialization;
+    if (initialGeneration !== startupGeneration) return;
+    appStartupModulesReady = true;
     if (['valid', 'offline'].includes(authResult?.status) && authResult.session?.user?.id) {
       await window.MessageModule?.initialize?.();
-    }
-    prepareLocalDataScope(authResult);
-    handleLocalScopeTransition();
-    appStartupModulesReady = true;
-    if (['valid', 'absent', 'offline', 'error'].includes(authResult?.status)) {
-      startupAuthResolved = true;
-      maybeFinishStartup();
-    }
-    if (authResult?.status === 'valid' && authResult.session?.user?.id) {
-      void verifyCoupleForSession(authResult.session);
+      if (initialGeneration !== startupGeneration) return;
+      const prepared = prepareLocalDataScope(authResult);
+      const dataReady = prepared && await handleLocalScopeTransition();
+      if (initialGeneration !== startupGeneration) return;
+      if (dataReady && window.MessageModule?.getState?.().userId === authResult.session.user.id) {
+        ensureOnboardingProfileConfigured();
+        startupAuthResolved = true;
+        maybeFinishStartup();
+        if (authResult.status === 'valid') await verifyCoupleForSession(authResult.session);
+      } else {
+        window.LocalDataScope?.lock('account-identity-or-local-data-unconfirmed');
+        holdStartup('auth-required');
+      }
+    } else if (authResult?.status === 'guest') {
+      const prepared = prepareLocalDataScope(authResult);
+      if (prepared && await handleLocalScopeTransition()) {
+        ensureOnboardingProfileConfigured();
+        startupAuthResolved = true;
+        maybeFinishStartup();
+      } else {
+        window.LocalDataScope?.lock('guest-local-data-unavailable');
+        holdStartup('auth-required');
+      }
+    } else if (authResult?.status === 'absent') {
+      window.LocalDataScope?.lock('session-absent');
+      holdStartup('auth-required');
+    } else {
+      window.LocalDataScope?.lock('session-or-local-data-unavailable');
+      holdStartup('auth-required');
     }
   } catch (error) {
     console.error('Application startup initialization failed.', error);

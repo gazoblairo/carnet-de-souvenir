@@ -8,6 +8,7 @@ const { webcrypto } = require('node:crypto');
 const projectRoot = path.resolve(__dirname, '..');
 const phoneAuthSource = fs.readFileSync(path.join(projectRoot, 'js/phone-auth.js'), 'utf8');
 const messagesSource = fs.readFileSync(path.join(projectRoot, 'js/messages.js'), 'utf8');
+const appScriptSource = fs.readFileSync(path.join(projectRoot, 'js/script.js'), 'utf8');
 const CACHE_USER_ID_KEY = 'carnet_message_cache_user_id';
 
 function makePersistentIndexedDB() {
@@ -456,7 +457,8 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
     IDBKeyRange: { only: value => ({ value }) },
     supabaseClient,
     normalizeMessage: message => ({
-      sender: 'partner', type: 'text', status: 'sent', createdAt: Date.now(), ...message
+      sender: 'partner', type: 'text', status: 'sent', createdAt: Date.now(), ...message,
+      text: message.text || message.content || message.title || ''
     }),
     createMessagePayload: (text, type, metadata, replyTo) => ({
       id: `local-${Date.now()}`, text, type, metadata, replyTo, createdAt: Date.now()
@@ -574,6 +576,28 @@ test('démarrage hors ligne après erreur réseau restaure le cache en lecture s
   assert.equal(app.window.localStorage.getItem(CACHE_USER_ID_KEY), 'user-a');
   assert.equal(app.counters().fromCalls, 0);
   assert.equal(app.counters().subscribeCalls, 0);
+});
+
+test('un ancien message en cache avec le champ content conserve son texte après réouverture', async () => {
+  assert.match(appScriptSource, /text: message\.text \|\| message\.content \|\| message\.title/);
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  database.seedMessage('user-a', 'conversation-user-a', {
+    id: 'legacy-content-message', sender: 'partner', type: 'text',
+    content: 'Texte historique conservé', createdAt: '2025-04-12T10:00:00.000Z'
+  });
+
+  const reopened = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  reopened.domReady();
+  await reopened.window.MessageModule.initialize();
+
+  assert.equal(reopened.window.MessageModule.getState().offlineReadOnly, true);
+  assert.ok(reopened.window.MessageModule.getMessages().some(message => message.id === 'legacy-content-message'));
+  const restored = reopened.window.MessageModule.getMessage('legacy-content-message');
+  assert.equal(restored?.text, 'Texte historique conservé');
+  assert.equal(restored?.id, 'legacy-content-message');
+  assert.equal(database.hasMessage('user-a', 'conversation-user-a', 'legacy-content-message'), true);
 });
 
 test('une session absente confirmée efface le pointeur et ne restaure aucun ancien message', async () => {

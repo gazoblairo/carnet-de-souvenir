@@ -32,34 +32,110 @@ test('le compositeur contient un contrôle vocal et une préécoute annulable', 
   assert.match(css, /#messages \.message-voice-attachment audio/);
 });
 
+test('les bulles personnalisées utilisent quatre palettes et un lecteur vocal synchronisé', () => {
+  for (const key of ['sent', 'received', 'sentVoice', 'receivedVoice']) {
+    assert.match(html, new RegExp(`data-message-bubble-color="${key}"`));
+    assert.match(script, new RegExp(`--message-${key.replace(/[A-Z]/g, match => `-${match.toLowerCase()}`)}-color`));
+  }
+  assert.match(script, /scope\.write\('bubbleColors', colors\)/);
+  assert.match(script, /scope\.write\('bubbleColors', \{ \.\.\.MESSAGE_BUBBLE_COLOR_DEFAULTS \}\)/);
+  assert.match(script, /message-voice-waveform[\s\S]*?message-voice-seek/);
+  assert.match(script, /currentTime\s*\/\s*duration\s*\*\s*100/);
+  assert.match(script, /voiceAudio\.currentTime\s*=.*voiceAudio\.duration/);
+  assert.match(script, /if \(seek && document\.activeElement !== seek\) seek\.value = String\(progress\)/);
+  assert.match(script, /audio\.ended \? 100/);
+  assert.match(css, /#messages \.messages-v2-thread \.message-bubble--mine[\s\S]*?var\(--message-sent-color/);
+  assert.match(css, /#messages \.messages-v2-thread \.message-bubble--their[\s\S]*?var\(--message-received-color/);
+  assert.match(css, /\.message-voice-audio \{ position: absolute/);
+  assert.doesNotMatch(script, /message-voice-attachment"><span[\s\S]{0,180}<audio controls/);
+});
+
+test('les capsules vocales utilisent des accents bleu et rose avec une onde issue du fichier audio', () => {
+  assert.match(script, /sent: '#e97798'.*sentVoice: '#3478d4'.*receivedVoice: '#df8eaa'/);
+  assert.match(html, /value="#3478d4" data-message-bubble-color="sentVoice"/);
+  assert.match(html, /value="#df8eaa" data-message-bubble-color="receivedVoice"/);
+  assert.match(script, /message-voice-divider/);
+  assert.match(script, /AudioContextClass/);
+  assert.match(script, /context\.decodeAudioData\(await response\.arrayBuffer\(\)\)/);
+  assert.match(script, /buffer\.getChannelData\(channel\)/);
+  assert.match(script, /voiceAudio\.readyState >= 1\) analyzeWaveform\(\)/);
+  assert.match(css, /\.message-bubble--mine\s*\{[\s\S]*?border-radius: 28px/);
+  assert.match(css, /message-sent-color[^\n]*18%, white 82%/);
+  assert.match(css, /message-sent-voice-start, #f0449b/);
+  assert.match(css, /message-voice-divider \{/);
+  assert.match(css, /message-voice-attachment\.is-playing \.message-voice-pause-icon/);
+  assert.match(script, /https\?:\\\/\\\//);
+  assert.match(script, /senderIsMine \? profile\.photo1 : profile\.photo2/);
+  assert.match(script, /senderPhoto && !fallbackPhotos\.includes\(senderPhoto\)/);
+  assert.match(script, /image\.addEventListener\('error'[\s\S]*?fallback\.hidden = false/);
+  assert.match(css, /\.message-voice-avatar\s*\{/);
+  assert.match(css, /message-bubble--voice\.message-bubble--mine \.message-voice-attachment\s*\{[^}]*background:\s*transparent/s);
+  assert.match(css, /message-voice-waveform span\s*\{[^}]*animation:\s*none/s);
+});
+
 test('la navigation conserve un état de démarrage unique et respecte le mouvement réduit', () => {
   assert.match(html, /data-app-startup="pending"/);
-  assert.match(script, /if \(startupFinished\) return/);
+  assert.match(script, /if \(startupFinished \|\| !appStartupModulesReady \|\| !startupAuthResolved\) return/);
+  assert.match(script, /holdStartup = \(state = 'pending'\) =>/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.app-startup-screen\s*\{\s*transition:\s*none;/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.section\.active\s*\{\s*animation:\s*none;/);
 });
 
-test('le démarrage attend un état de session sûr mais pas les vérifications de couple ou de langue', () => {
+test('le démarrage attend une identité sûre et les chargements locaux avant de révéler le compte', () => {
   const startup = script.split("document.addEventListener('DOMContentLoaded', async () => {")[1] || '';
   assert.match(startup, /if \(appStartupModulesReady && startupAuthResolved\) finishStartup\(\)/);
   assert.match(startup, /await authInitialization/);
   assert.match(startup, /void Promise\.resolve\(window\.I18n\?\.init\(\)\)/);
-  assert.match(startup, /void verifyCoupleForSession\(authResult\.session\)/);
-  assert.doesNotMatch(startup, /await Promise\.race\([\s\S]*?verifyCoupleForSession/);
-  assert.doesNotMatch(startup, /setTimeout\(\(\) => finishStartup/);
+  assert.match(startup, /const prepared = prepareLocalDataScope\(authResult\);[\s\S]*?const dataReady = prepared && await handleLocalScopeTransition\(\)/);
+  assert.match(startup, /dataReady && window\.MessageModule\?\.getState\?\.\(\)\.userId === authResult\.session\.user\.id/);
+  assert.match(startup, /authResult\?\.status === 'absent'[\s\S]*?holdStartup\('auth-required'\)/);
+  assert.match(startup, /session-or-local-data-unavailable[\s\S]*?holdStartup\('auth-required'\)/);
+  assert.match(startup, /await verifyCoupleForSession\(authResult\.session\)/);
+  assert.doesNotMatch(startup, /\['valid', 'absent', 'offline', 'error'\]\.includes\(authResult\?\.status\)/);
   assert.match(html, /if \(method !== 'none'.*dataset\.appLockBoot = 'locked'/);
   assert.match(html, /id="appLockScreen"[^>]*hidden/);
   assert.match(css, /html\[data-app-lock-boot="locked"\] #app\s*\{\s*visibility:\s*hidden;/);
   assert.match(css, /html\[data-app-lock-boot="locked"\] #appLockScreen\s*\{\s*display:\s*flex;/);
+  assert.match(css, /html\[data-app-startup="auth-required"\] #app\s*\{\s*visibility:\s*hidden;/);
+  assert.match(css, /html\[data-app-startup="auth-required"\] \.app-startup-screen\s*\{\s*display:\s*none;/);
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261206a', 'js/script.js?v=20261207a', 'js/local-data-scope.js?v=20261207a', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206a', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261207h', 'js/script.js?v=20261207e', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206a', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v119'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v126'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
+});
+
+test('les bulles écrites gardent leur hauteur intrinsèque sans modifier le lecteur vocal', () => {
+  const textBubble = css.match(/#messages \.messages-v2-thread \.message-bubble--text\s*\{([^}]*)\}/)?.[1] || '';
+  const textHeader = css.match(/#messages \.messages-v2-thread \.message-bubble--text \.message-bubble-header\s*\{([^}]*)\}/)?.[1] || '';
+  const textContent = css.match(/#messages \.messages-v2-thread \.message-bubble--text \.message-bubble-content\s*\{([^}]*)\}/)?.[1] || '';
+  const textFooter = css.match(/#messages \.messages-v2-thread \.message-bubble--text \.message-bubble-footer\s*\{([^}]*)\}/)?.[1] || '';
+  const longTextContent = css.match(/\.message-bubble--long-text \.message-bubble-content > div:last-child\s*\{([^}]*)\}/)?.[1] || '';
+  const textFooterRule = css.match(/#messages \.messages-v2-thread \.message-bubble--text \.message-bubble-footer\s*\{([^}]*)\}/)?.[1] || '';
+  const voiceBubble = css.match(/#messages \.messages-v2-thread \.message-bubble--voice\s*\{([^}]*)\}/)?.[1] || '';
+
+  assert.match(textBubble, /height:\s*auto/);
+  assert.match(textBubble, /flex:\s*0 0 auto/);
+  assert.match(textBubble, /overflow:\s*hidden/);
+  assert.match(textHeader, /height:\s*auto/);
+  assert.match(textHeader, /min-height:\s*18px/);
+  assert.match(textHeader, /overflow:\s*visible/);
+  assert.match(textContent, /flex:\s*0 0 auto/);
+  assert.match(textContent, /overflow-wrap:\s*anywhere/);
+  assert.match(textFooter, /flex:\s*0 0 auto/);
+  assert.match(textFooter, /flex-wrap:\s*wrap/);
+  assert.match(script, /message\.type === 'text' && text\.length > 32/);
+  assert.match(script, /message\.type === 'text' && \/\[\\r\\n\]\/\.test\(text\)/);
+  assert.match(longTextContent, /padding-inline:\s*24%/);
+  assert.match(textFooterRule, /justify-content:\s*center/);
+  assert.match(css, /\.message-bubble--multiline-text \.message-bubble-footer\s*\{[^}]*transform:\s*scaleX\(0\.75\)/);
+  assert.match(voiceBubble, /width:\s*fit-content/);
+  assert.match(voiceBubble, /border-radius:\s*999px/);
+  assert.match(voiceBubble, /overflow:\s*visible/);
 });
 
 test('la bibliothèque permet les catégories, favoris, collection et création manuelle sans MediaPipe', () => {
@@ -191,6 +267,88 @@ test('un appui extérieur ferme le menu sans laisser le clic ou Retour naviguer 
   assert.match(navigationPopstate, /if \(messageMenuBackConsumed\)\s*\{\s*messageMenuBackConsumed = false;\s*return;/);
 });
 
+test('un clic sur un lien de navigation ferme le menu et active la section demandée', () => {
+  const pointerStart = script.indexOf('  const interceptOutsideMessageMenuPress = event => {');
+  const pointerEnd = script.indexOf('\n  };', pointerStart) + '\n  };'.length;
+  const pointerSource = script.slice(pointerStart, pointerEnd);
+  const createPointerHandler = new Function('document', 'closeMessageActionMenus', 'window', `
+    let outsideMessageMenuPressTarget = null;
+    ${pointerSource}
+    return interceptOutsideMessageMenuPress;
+  `);
+  const sameOutsideMenuPressIndex = script.indexOf('const sameOutsideMenuPress = event => {');
+  const clickListenerIndex = script.indexOf("  document.addEventListener('click', event => {", sameOutsideMenuPressIndex);
+  const clickListenerEnd = script.indexOf('\n  }, true);', clickListenerIndex);
+  const clickCallbackStart = script.indexOf('event => {', clickListenerIndex) + 'event => {'.length;
+  const clickCallbackBody = script.slice(clickCallbackStart, clickListenerEnd);
+  const createClickHandler = new Function('document', 'sameOutsideMenuPress', 'closeMessageActionMenus', `
+    let outsideMessageMenuPressTarget = null;
+    let longPressClickBubble = null;
+    return event => {${clickCallbackBody}
+    };
+  `);
+  const navigationStart = script.indexOf('function initNavigation() {');
+  const navigationLinksStart = script.indexOf('  links.forEach(link => {', navigationStart);
+  const navigationLinksEnd = script.indexOf("  navToggle?.addEventListener('click'", navigationLinksStart);
+  const bindNavigationLinks = new Function(
+    'links',
+    'setAppActiveSection',
+    'syncAppBackSentinel',
+    script.slice(navigationLinksStart, navigationLinksEnd)
+  );
+
+  const verifyNavigationClick = (withPointerDown) => {
+    let menuOpen = true;
+    let closeCount = 0;
+    let activeSection = 'accueil';
+    let preventedCount = 0;
+    let stoppedCount = 0;
+    let navigationClick;
+    const navigationLink = {
+      dataset: { section: 'messages' },
+      closest(selector) {
+        return selector === '.nav-link[data-section]' ? this : null;
+      },
+      addEventListener(type, handler) {
+        if (type === 'click') navigationClick = handler;
+      }
+    };
+    const document = {
+      querySelector(selector) {
+        return selector === '.message-more-actions[open]' && menuOpen ? {} : null;
+      }
+    };
+    const closeMessageActionMenus = () => {
+      menuOpen = false;
+      closeCount += 1;
+    };
+    const event = {
+      target: navigationLink,
+      preventDefault() { preventedCount += 1; },
+      stopPropagation() { stoppedCount += 1; },
+      stopImmediatePropagation() { stoppedCount += 1; }
+    };
+
+    bindNavigationLinks([navigationLink], target => { activeSection = target; }, () => {});
+    if (withPointerDown) {
+      createPointerHandler(document, closeMessageActionMenus, { setTimeout() {} })(event);
+    }
+    createClickHandler(document, () => false, closeMessageActionMenus)(event);
+
+    assert.equal(menuOpen, false);
+    assert.equal(closeCount, 1);
+    assert.equal(preventedCount, 0);
+    assert.equal(stoppedCount, 0);
+
+    navigationClick(event);
+    assert.equal(activeSection, 'messages');
+    assert.equal(preventedCount, 1);
+  };
+
+  verifyNavigationClick(true);
+  verifyNavigationClick(false);
+});
+
 test('le dernier message est affiché au rendu et un contrôle permet d’y revenir', () => {
   assert.match(html, /id="messagesJumpToLatest"/);
   assert.match(script, /preserveScroll \|\| !wasAtLatest \? previousScrollTop : list\.scrollHeight/);
@@ -282,4 +440,12 @@ test('le filtre de liens partagés fonctionne et les vidéos sont disponibles da
   assert.match(script, /activeMessageMediaType === 'link' && !\/https\?:\\\/\\\/\/i\.test/);
   assert.match(script, /activeMessageMediaType !== 'link' && message\.type !== activeMessageMediaType/);
   assert.match(html, /data-media-filter="video"><span/);
+});
+
+test('les anciens formats restent normalisés et les bulles utilisent deux variantes distinctes', () => {
+  assert.match(script, /text: message\.text \|\| message\.content \|\| message\.title \|\| ''/);
+  assert.match(script, /message-bubble--\$\{message\.type === 'voice' \? 'voice' : 'text'\}/);
+  assert.match(script, /const remote = !src && message\.metadata\?\.bucket && message\.metadata\?\.path/);
+  assert.match(css, /#messages \.messages-v2-thread \.message-bubble--text[\s\S]*?border-radius: 999px/);
+  assert.match(css, /#messages \.messages-v2-thread \.message-bubble--voice[\s\S]*?background: transparent/);
 });

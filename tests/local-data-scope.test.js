@@ -7,11 +7,15 @@ const { webcrypto } = require('node:crypto');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'local-data-scope.js'), 'utf8');
 
-function createScope({ failWrites = 0 } = {}) {
+function createScope({ failWrites = 0, failReads = 0 } = {}) {
   const values = new Map();
   let remainingFailures = failWrites;
+  let remainingReadFailures = failReads;
   const localStorage = {
-    getItem(key) { return values.has(key) ? values.get(key) : null; },
+    getItem(key) {
+      if (remainingReadFailures > 0) { remainingReadFailures -= 1; throw new Error('simulated temporary read failure'); }
+      return values.has(key) ? values.get(key) : null;
+    },
     setItem(key, value) {
       if (remainingFailures > 0) { remainingFailures -= 1; throw new Error('simulated interruption'); }
       values.set(key, String(value));
@@ -74,6 +78,40 @@ test('locked and uncertain identities cannot read or write an account space', ()
   assert.deepEqual(api.read('dates', []), []);
   assert.equal(api.write('dates', [{ id: 'wrong-account' }]), false);
   assert.equal(values.size, 1);
+});
+
+test('une enveloppe de compte illisible bloque le démarrage et ne peut pas être écrasée par des valeurs par défaut', () => {
+  const { api, values } = createScope();
+  api.activateUser('account-a');
+  const key = api.getAccountStorageKey('memories');
+  const corrupt = '{données locales non lisibles';
+  values.set(key, corrupt);
+
+  assert.equal(api.checkHealth().ok, false);
+  assert.equal(api.checkHealth().collection, 'memories');
+  assert.equal(api.write('memories', []), false);
+  assert.equal(values.get(key), corrupt);
+});
+
+test('les namespaces vides sont distincts d’une lecture locale en erreur', () => {
+  const { api } = createScope();
+  api.activateUser('account-a');
+  assert.equal(api.checkHealth().ok, true);
+  assert.deepEqual(api.read('memories', []), []);
+});
+
+test('une panne temporaire de lecture bloque le démarrage sans remplacer le contenu enregistré', () => {
+  const { api, values } = createScope({ failReads: 1 });
+  api.activateUser('account-a');
+  const key = api.getAccountStorageKey('memories');
+  const original = JSON.stringify({ version: 1, data: [{ id: 'kept' }], imports: {} });
+  values.set(key, original);
+
+  const health = api.checkHealth();
+  assert.equal(health.ok, false);
+  assert.equal(health.reason, 'collection-error');
+  assert.equal(api.write('memories', []), false);
+  assert.equal(values.get(key), original);
 });
 
 test('legacy data stays unassigned and the voluntary import is idempotent', async () => {
@@ -170,7 +208,11 @@ test('identical legacy entries without IDs preserve their original multiplicity 
 test('startup gates account data until scope preparation and never removes a legacy gallery key', () => {
   const script = fs.readFileSync(path.join(__dirname, '..', 'js', 'script.js'), 'utf8');
   const appLock = fs.readFileSync(path.join(__dirname, '..', 'js', 'app-lock.js'), 'utf8');
-  assert.match(script, /prepareLocalDataScope\(authResult\);[\s\S]*?handleLocalScopeTransition\(\);[\s\S]*?appStartupModulesReady = true;/);
+  assert.match(script, /await authInitialization;[\s\S]*?appStartupModulesReady = true;[\s\S]*?const prepared = prepareLocalDataScope\(authResult\);[\s\S]*?const dataReady = prepared && await handleLocalScopeTransition\(\)/);
+  assert.match(script, /authResult\?\.status === 'absent'[\s\S]*?window\.LocalDataScope\?\.lock\('session-absent'\)[\s\S]*?holdStartup\('auth-required'\)/);
+  assert.match(script, /authResult\?\.status === 'guest'[\s\S]*?const prepared = prepareLocalDataScope\(authResult\)/);
+  assert.match(script, /if \(startupFinished \|\| !appStartupModulesReady \|\| !startupAuthResolved\) return/);
+  assert.match(script, /const dataReady = prepared && await handleLocalScopeTransition\(\)/);
   assert.match(script, /carnet-gallery-db-v1-\$\{encodeURIComponent\(scope\.userId\)\}/);
   assert.doesNotMatch(script, /localStorage\.removeItem\(STORAGE_KEYS\.gallery\)/);
   assert.doesNotMatch(script, /localStorage\.removeItem\(STORAGE_KEYS\.messageSettings/);
