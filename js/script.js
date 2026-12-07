@@ -896,6 +896,7 @@ let settingsPhotoDataUrl1 = null;
 let settingsPhotoDataUrl2 = null;
 let onboardingPhotoDataUrl = null;
 let mediaDb = null;
+let mediaDbScopeKey = null;
 let messageBackgroundDb = null;
 let messageBackgroundDbPromise = null;
 let messageBackgroundObjectUrl = null;
@@ -997,7 +998,7 @@ function updateMessageVoiceProgress(audio) {
   if (!attachment) return;
   const duration = Number(audio.duration);
   const currentTime = Number(audio.currentTime) || 0;
-  const progress = Number.isFinite(duration) && duration > 0
+  const progress = audio.ended ? 100 : Number.isFinite(duration) && duration > 0
     ? Math.max(0, Math.min(100, currentTime / duration * 100))
     : 0;
   attachment.style.setProperty('--voice-progress', `${progress}%`);
@@ -1310,6 +1311,13 @@ const MEDIA_SETTINGS_DEFAULTS = {
 /* ===== Storage Helpers ===== */
 
 function load(key, fallback) {
+  const scope = window.LocalDataScope;
+  const scopedCollection = scope?.legacyKeys?.[key];
+  if (scopedCollection) {
+    const value = scope.read(scopedCollection, fallback);
+    if (scopedCollection === 'settings') return { ...value, ...scope.readDevicePreferences() };
+    return value;
+  }
   try {
     const data = localStorage.getItem(key);
     return data ? JSON.parse(data) : fallback;
@@ -1319,7 +1327,445 @@ function load(key, fallback) {
 }
 
 function save(key, data) {
+  const scope = window.LocalDataScope;
+  const scopedCollection = scope?.legacyKeys?.[key];
+  if (scopedCollection) {
+    if (scopedCollection !== 'settings') return scope.write(scopedCollection, data);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+    const profile = Object.fromEntries(scope.profileFields.filter(field => Object.prototype.hasOwnProperty.call(data, field)).map(field => [field, data[field]]));
+    const device = Object.fromEntries(scope.deviceFields.filter(field => Object.prototype.hasOwnProperty.call(data, field)).map(field => [field, data[field]]));
+    const current = scope.read('settings', {});
+    const profileSaved = scope.write('settings', { ...current, ...profile });
+    const deviceSaved = Object.keys(device).length ? scope.writeDevicePreferences(device) : true;
+    return profileSaved && deviceSaved;
+  }
   localStorage.setItem(key, JSON.stringify(data));
+}
+
+function refreshLocalDataViews() {
+  if (!document.getElementById('appStartupScreen')) return;
+  const settings = getSettings();
+  renderCoupleInfo(settings);
+  populateSettingsForm(settings);
+  updateCounter(settings.startDate);
+  renderMemories();
+  renderDates();
+  renderGoals();
+  renderPlaces();
+  renderTimeline();
+  renderChallenge();
+  renderGameHistory();
+  updateStats();
+  applyTheme(getThemeModePreference(), false);
+  updateThemeControls(getThemeModePreference());
+  updateThemeToggleButton(getThemeModePreference());
+  updateMessageHeader();
+}
+
+const localDataTransactions = new Map();
+
+function trackLocalDataTransaction(transaction, context) {
+  if (!transaction || !context) return transaction;
+  localDataTransactions.set(transaction, context);
+  const release = () => localDataTransactions.delete(transaction);
+  transaction.addEventListener?.('complete', release, { once: true });
+  transaction.addEventListener?.('abort', release, { once: true });
+  transaction.addEventListener?.('error', release, { once: true });
+  return transaction;
+}
+
+function abortStaleLocalDataTransactions() {
+  const activeContext = window.LocalDataScope?.getContext?.();
+  for (const [transaction, context] of localDataTransactions) {
+    if (!activeContext || !window.LocalDataScope.isCurrent(context)) {
+      try { transaction.abort(); } catch { /* The transaction may already have finished. */ }
+      localDataTransactions.delete(transaction);
+    }
+  }
+}
+
+function prepareLocalDataScope(authResult) {
+  const scope = window.LocalDataScope;
+  if (!scope) return false;
+  const userId = authResult?.session?.user?.id;
+  if (['valid', 'offline'].includes(authResult?.status) && userId) {
+    const state = window.MessageModule?.getState?.();
+    const identityReady = state?.userId === userId;
+    const offlineWasVerified = authResult.status !== 'offline'
+      || window.CarnetAuth?.getOfflineMessageCacheUserId?.() === userId;
+    if (identityReady && offlineWasVerified) {
+      const activated = scope.activateUser(userId, { verification: authResult.status === 'offline' ? 'offline-session' : 'verified' });
+      abortStaleLocalDataTransactions();
+      return activated;
+    }
+    scope.lock('session-or-cache-identity-unconfirmed');
+    return false;
+  }
+  if (authResult?.status === 'guest') {
+    const activated = scope.activateGuest();
+    abortStaleLocalDataTransactions();
+    return activated;
+  }
+  scope.lock('session-unavailable');
+  abortStaleLocalDataTransactions();
+  return false;
+}
+
+function refreshGalleryForLocalScope() {
+  const scope = window.LocalDataScope?.getContext?.();
+  for (const photo of galleryPhotosCache || []) {
+    if (photo.blob instanceof Blob && typeof photo.src === 'string' && photo.src.startsWith('blob:')) URL.revokeObjectURL(photo.src);
+  }
+  galleryPhotosCache = [];
+  currentLightboxId = null;
+  const lightbox = document.getElementById('lightbox');
+  if (lightbox) lightbox.hidden = true;
+  renderGallery();
+  updateStats();
+  galleryReadyPromise = loadGalleryFromStorage().then(photos => {
+    if (!scope || !window.LocalDataScope.isCurrent(scope)) {
+      photos.forEach(photo => { if (photo.blob instanceof Blob && photo.src?.startsWith('blob:')) URL.revokeObjectURL(photo.src); });
+      return;
+    }
+    galleryPhotosCache = photos;
+    renderGallery();
+    updateStats();
+  }).catch(error => {
+    if (scope && !window.LocalDataScope.isCurrent(scope)) return;
+    galleryPhotosCache = [];
+    console.warn('La Galerie locale est verrouillée ou indisponible.', error);
+    renderGallery();
+  });
+  return galleryReadyPromise;
+}
+
+function handleLocalScopeTransition() {
+  const context = window.LocalDataScope?.getContext?.();
+  const scopeKey = context ? `${context.kind}:${context.userId}` : null;
+  if (mediaDb && mediaDbScopeKey !== scopeKey) {
+    mediaDb.close();
+    mediaDb = null;
+    mediaDbScopeKey = null;
+  }
+  if (galleryDatabaseHandle && galleryDatabaseScopeKey !== scopeKey) {
+    galleryDatabaseHandle.close();
+    galleryDatabaseHandle = null;
+    galleryDatabasePromise = null;
+    galleryDatabaseScopeKey = null;
+  }
+  messageBackgroundLoadId += 1;
+  if (previewMessageBackgroundUrl) URL.revokeObjectURL(previewMessageBackgroundUrl);
+  if (messageBackgroundObjectUrl) URL.revokeObjectURL(messageBackgroundObjectUrl);
+  previewMessageBackgroundUrl = null;
+  messageBackgroundObjectUrl = null;
+  pendingMessageBackgroundFile = null;
+  hasStoredMessageBackground = false;
+  applyMessageBubbleColors();
+  refreshLocalDataViews();
+  void applyMessageBackground();
+  if (typeof galleryPhotosCache !== 'undefined') void refreshGalleryForLocalScope();
+  if (typeof renderPlaylist === 'function') void renderPlaylist();
+  if (typeof initializeUnattributedDataPanel === 'function') initializeUnattributedDataPanel();
+}
+
+function initializeUnattributedDataPanel() {
+  const host = document.querySelector('#settingsPageStorage .settings-page-content');
+  const scope = window.LocalDataScope;
+  if (!host || !scope) return;
+  let panel = document.getElementById('unattributedLocalDataPanel');
+  if (!panel) {
+    panel = document.createElement('article');
+    panel.id = 'unattributedLocalDataPanel';
+    panel.className = 'storage-card';
+    panel.innerHTML = '<h4>Anciennes données locales non attribuées</h4><p>Ces données sont conservées à leur emplacement historique. Rien n’est associé automatiquement à un compte. Une importation copie les données dans le compte actif et laisse la source intacte.</p><div data-local-legacy-list></div><p data-local-legacy-status role="status" aria-live="polite"></p>';
+    host.appendChild(panel);
+  }
+  const list = panel.querySelector('[data-local-legacy-list]');
+  const status = panel.querySelector('[data-local-legacy-status]');
+  list.replaceChildren();
+  const context = scope.getContext();
+  const labels = {
+    settings: 'Profil et informations de couple', memories: 'Souvenirs', gallery: 'Galerie historique (données Base64)',
+    dates: 'Dates', goals: 'Objectifs', places: 'Lieux', challenge: 'Défi actuel',
+    challengeHistory: 'Historique des défis', gameState: 'État du jeu', messageHeader: 'En-tête de conversation'
+  };
+  const legacy = scope.listLegacy();
+  if (!legacy.length) {
+    const empty = document.createElement('p');
+    empty.textContent = 'Aucune ancienne clé locale compatible n’a été trouvée.';
+    list.appendChild(empty);
+  }
+  legacy.forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'storage-file-row';
+    const description = document.createElement('span');
+    description.textContent = `${labels[item.name] || item.name} · ${item.count} élément(s)`;
+    row.appendChild(description);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'storage-action-button';
+    button.textContent = 'Importer une copie';
+    button.disabled = context?.kind !== 'account' || !item.valid;
+    button.title = context?.kind !== 'account' ? 'Connectez-vous à un compte Supabase vérifié pour importer.' : '';
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      status.textContent = 'Copie et vérification en cours…';
+      const result = await scope.importLegacy(item.name, context?.generation);
+      status.textContent = result.ok
+        ? result.duplicate ? 'Cette source a déjà été importée dans ce compte.' : 'Copie vérifiée. La source historique est conservée.'
+        : `Import interrompu (${result.reason || 'erreur'}). La source historique est conservée ; vous pouvez réessayer.`;
+      if (result.ok) {
+        refreshLocalDataViews();
+        if (item.name === 'gallery') void refreshGalleryForLocalScope();
+      }
+      button.disabled = context?.kind !== 'account' || !item.valid;
+    });
+    row.appendChild(button);
+    list.appendChild(row);
+  });
+  scope.listGuest().forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'storage-file-row';
+    const description = document.createElement('span');
+    description.textContent = `Mode invité non attribué · ${labels[item.name] || item.name} · ${item.count} élément(s)`;
+    row.appendChild(description);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'storage-action-button';
+    button.textContent = 'Importer une copie';
+    button.disabled = context?.kind !== 'account';
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      status.textContent = 'Copie des données invitées en cours…';
+      const result = await scope.importGuest(item.name, context?.generation);
+      status.textContent = result.ok
+        ? result.duplicate ? 'Ces données invitées ont déjà été importées.' : 'Copie vérifiée. Les données du mode invité sont conservées.'
+        : `Import interrompu (${result.reason || 'erreur'}). Les données invitées sont conservées ; vous pouvez réessayer.`;
+      if (result.ok) {
+        refreshLocalDataViews();
+        if (item.name === 'gallery') void refreshGalleryForLocalScope();
+      }
+      button.disabled = context?.kind !== 'account';
+    });
+    row.appendChild(button);
+    list.appendChild(row);
+  });
+  const idbSources = [
+    { name: 'carnet-gallery-db', store: 'photos', target: 'gallery', label: 'Anciennes photos de la Galerie (IndexedDB)', sourceKind: 'legacy' },
+    { name: 'carnet-media-db', store: 'audios', target: 'audios', label: 'Anciennes musiques (IndexedDB)', sourceKind: 'legacy' },
+    { name: 'carnet-player-artwork-db', store: 'artworks', target: 'artworks', label: 'Anciennes illustrations du lecteur', sourceKind: 'legacy' },
+    { name: 'carnet-message-background-db', store: 'backgrounds', target: 'backgrounds', label: 'Anciens arrière-plans de conversation', sourceKind: 'legacy' },
+    { name: 'carnet-gallery-db-v1-guest', store: 'photos', target: 'gallery', label: 'Galerie du mode invité', sourceKind: 'guest' },
+    { name: 'carnet-media-db-v1-guest', store: 'audios', target: 'audios', label: 'Musiques du mode invité', sourceKind: 'guest' },
+    { name: 'carnet-player-artwork-db', store: 'artworks', target: 'artworks', label: 'Illustrations du lecteur du mode invité', sourceKind: 'guest' },
+    { name: 'carnet-message-background-db', store: 'backgrounds', target: 'backgrounds', label: 'Arrière-plan du mode invité', sourceKind: 'guest' }
+  ];
+  void appendIndexedDbLegacySources(list, status, context, idbSources);
+  const note = document.createElement('p');
+  note.className = 'storage-card-help';
+  note.textContent = 'Les stickers (déjà isolés par utilisateur) et les données de messagerie, outbox, reprise et nettoyage restent hors de cet importateur.';
+  list.appendChild(note);
+  if (status && !status.textContent) status.textContent = context?.kind === 'account'
+    ? 'Compte prêt : vous pouvez choisir les sources à copier.'
+    : 'Import disponible après préparation d’un compte Supabase vérifié.';
+}
+
+async function appendIndexedDbLegacySources(list, status, context, sources) {
+  if (!window.indexedDB?.databases) {
+    const note = document.createElement('p');
+    note.textContent = 'Ce navigateur ne permet pas de détecter les anciennes bases IndexedDB pour un import sûr.';
+    list.appendChild(note);
+    return;
+  }
+  try {
+    const existingNames = new Set((await window.indexedDB.databases()).map(item => item.name));
+    if (!window.LocalDataScope.isCurrent(context)) return;
+    for (const source of sources) {
+      if (!existingNames.has(source.name)) continue;
+      const row = document.createElement('div');
+      row.className = 'storage-file-row';
+      const label = document.createElement('span');
+      label.textContent = source.label;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'storage-action-button';
+      button.textContent = 'Importer une copie';
+      button.disabled = context?.kind !== 'account';
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        status.textContent = 'Copie IndexedDB et vérification en cours…';
+      const result = await importLegacyIndexedData(source, context);
+        status.textContent = result.ok
+          ? `Copie vérifiée : ${result.copied} élément(s) ajouté(s), ${result.existing} déjà présents. La source est conservée.`
+          : `Import incomplet (${result.reason || 'erreur'}). Vous pouvez le reprendre ; la source est conservée.`;
+        button.disabled = !window.LocalDataScope.isCurrent(context);
+        if (result.ok && source.target === 'gallery') await refreshGalleryForLocalScope();
+        if (result.ok && source.target === 'audios') await renderPlaylist();
+      });
+      row.append(label, button);
+      list.appendChild(row);
+    }
+  } catch (error) {
+    console.warn('Impossible de détecter les anciennes bases IndexedDB.', error);
+    if (status) status.textContent = 'Les anciennes bases IndexedDB n’ont pas pu être vérifiées. Aucune source n’a été modifiée.';
+  }
+}
+
+async function openExistingIndexedDatabase(databaseName) {
+  const databases = await window.indexedDB.databases();
+  if (!databases.some(database => database.name === databaseName)) return null;
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(databaseName);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error(`Impossible d’ouvrir ${databaseName}.`));
+  });
+}
+
+function readIndexedStoreBatch(database, storeName, afterKey, limit = 5) {
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction(storeName, 'readonly');
+    const store = tx.objectStore(storeName);
+    const range = afterKey === null ? null : window.IDBKeyRange?.lowerBound(afterKey, true);
+    if (afterKey !== null && !range) { reject(new Error('Le navigateur ne permet pas une reprise sûre du curseur IndexedDB.')); return; }
+    const request = store.openCursor(range);
+    const records = [];
+    let lastKey = afterKey;
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) { resolve({ records, lastKey, done: true }); return; }
+      records.push(cursor.value);
+      lastKey = cursor.key;
+      if (records.length >= limit) { resolve({ records, lastKey, done: false }); return; }
+      cursor.continue();
+    };
+    request.onerror = () => reject(request.error || new Error('Lecture de la source IndexedDB impossible.'));
+    tx.onerror = () => reject(tx.error || new Error('Lecture de la source IndexedDB interrompue.'));
+    tx.onabort = () => reject(tx.error || new Error('Lecture de la source IndexedDB annulée.'));
+  });
+}
+
+async function localRecordIntegrity(record) {
+  if (!window.crypto?.subtle || typeof Blob !== 'function') throw new Error('Cryptographie de vérification indisponible.');
+  async function normalize(value) {
+    if (value instanceof Blob) {
+      const bytes = await value.arrayBuffer();
+      const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+      return { blob: [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join(''), size: value.size, type: value.type, name: value.name || '', lastModified: value.lastModified || 0 };
+    }
+    if (Array.isArray(value)) return Promise.all(value.map(normalize));
+    if (value && typeof value === 'object') {
+      const output = {};
+      for (const key of Object.keys(value).sort()) output[key] = await normalize(value[key]);
+      return output;
+    }
+    return value;
+  }
+  return JSON.stringify(await normalize(record));
+}
+
+function getLegacyImportTarget(source, scope) {
+  if (source.target === 'gallery') return openGalleryDatabase();
+  if (source.target === 'audios') return getMediaDatabase();
+  if (source.target === 'artworks') return getPlayerArtworkDatabase();
+  if (source.target === 'backgrounds') return getMessageBackgroundDatabase();
+  return Promise.reject(new Error('Type de source non reconnu.'));
+}
+
+function legacyImportedRecord(source, record, scope) {
+  const originalId = String(record?.id || '');
+  if (!originalId) return null;
+  if (source.target === 'artworks') {
+    const profileCode = readLegacyLocalProfileCode();
+    const candidateIds = source.sourceKind === 'guest'
+      ? ['player-artwork:guest', 'player-artwork-vinyl:guest']
+      : profileCode ? [`${MEDIA_SETTINGS_STORAGE_KEY}:${profileCode}`, `${MEDIA_SETTINGS_STORAGE_KEY}:${profileCode}:vinyl-center`] : [];
+    if (!candidateIds.includes(originalId)) return null;
+    const vinyl = originalId.endsWith(':vinyl-center');
+    return { ...record, id: vinyl ? `player-artwork-vinyl:${encodeURIComponent(scope.userId)}` : `player-artwork:${encodeURIComponent(scope.userId)}`, legacySourceId: originalId };
+  }
+  if (source.target === 'backgrounds') {
+    const profileCode = readLegacyLocalProfileCode();
+    const allowedIds = source.sourceKind === 'guest'
+      ? [`${MESSAGE_BACKGROUND_LEGACY_ID}:account:guest`]
+      : [MESSAGE_BACKGROUND_LEGACY_ID, ...(profileCode ? [`${MESSAGE_BACKGROUND_LEGACY_ID}:${profileCode}`] : [])];
+    if (!allowedIds.includes(originalId)) return null;
+    return { ...record, id: `${MESSAGE_BACKGROUND_LEGACY_ID}:account:${encodeURIComponent(scope.userId)}`, legacySourceId: originalId };
+  }
+  return { ...record, id: `legacy:${encodeURIComponent(source.name)}:${encodeURIComponent(originalId)}`, legacySourceId: originalId };
+}
+
+async function importLegacyIndexedData(source, context) {
+  if (!context || context.kind !== 'account' || !window.LocalDataScope.isCurrent(context)) return { ok: false, reason: 'compte non prêt' };
+  let sourceDb = null;
+  try {
+    sourceDb = await openExistingIndexedDatabase(source.name);
+    if (!sourceDb || !sourceDb.objectStoreNames.contains(source.store)) return { ok: true, copied: 0, existing: 0 };
+    if (!window.LocalDataScope.isCurrent(context)) return { ok: false, reason: 'compte changé' };
+    const targetDb = await getLegacyImportTarget(source, context);
+    let copied = 0;
+    let existing = 0;
+    const storeName = source.target === 'gallery' ? 'photos' : source.target === 'audios' ? 'audios'
+      : source.target === 'artworks' ? 'artworks' : 'backgrounds';
+    let afterKey = null;
+    let finished = false;
+    while (!finished) {
+      if (!window.LocalDataScope.isCurrent(context)) return { ok: false, reason: 'compte changé' };
+      const page = await readIndexedStoreBatch(sourceDb, source.store, afterKey, 5);
+      const batch = page.records.map(record => legacyImportedRecord(source, record, context)).filter(Boolean);
+      if (!window.LocalDataScope.isCurrent(context)) return { ok: false, reason: 'compte changé' };
+      await new Promise((resolve, reject) => {
+        if (!batch.length) { resolve(true); return; }
+        const tx = targetDb.transaction(storeName, 'readwrite');
+        trackLocalDataTransaction(tx, context);
+        const store = tx.objectStore(storeName);
+        let added = 0;
+        let skipped = 0;
+        batch.forEach(record => {
+          const request = store.get(record.id);
+          request.onsuccess = () => {
+            if (request.result) { skipped += 1; return; }
+            store.put(record);
+            added += 1;
+          };
+          request.onerror = () => { try { tx.abort(); } catch { /* Transaction already finished. */ } };
+        });
+        tx.oncomplete = () => { copied += added; existing += skipped; resolve(true); };
+        tx.onerror = () => reject(tx.error || new Error('Écriture IndexedDB impossible.'));
+        tx.onabort = () => reject(tx.error || new Error('Copie IndexedDB interrompue.'));
+      });
+      if (!window.LocalDataScope.isCurrent(context)) return { ok: false, reason: 'compte changé' };
+      const readback = await new Promise((resolve, reject) => {
+        const tx = targetDb.transaction(storeName, 'readonly');
+        trackLocalDataTransaction(tx, context);
+        const store = tx.objectStore(storeName);
+        const results = [];
+        let remaining = batch.length;
+        if (!remaining) { resolve(results); return; }
+        batch.forEach((record, index) => {
+          const request = store.get(record.id);
+          request.onsuccess = () => { results[index] = request.result || null; remaining -= 1; if (!remaining) resolve(results); };
+          request.onerror = () => reject(request.error || new Error('Lecture de vérification impossible.'));
+        });
+        tx.onerror = () => reject(tx.error || new Error('Transaction de vérification impossible.'));
+        tx.onabort = () => reject(tx.error || new Error('Vérification interrompue.'));
+      });
+      if (!window.LocalDataScope.isCurrent(context)) return { ok: false, reason: 'compte changé' };
+      for (let index = 0; index < batch.length; index += 1) {
+        if (!readback[index] || await localRecordIntegrity(batch[index]) !== await localRecordIntegrity(readback[index])) {
+          return { ok: false, reason: 'intégrité de copie non confirmée' };
+        }
+      }
+      afterKey = page.lastKey;
+      finished = page.done;
+    }
+    if (!window.LocalDataScope.isCurrent(context)) return { ok: false, reason: 'compte changé' };
+    return { ok: true, copied, existing };
+  } catch (error) {
+    console.warn('L’import IndexedDB pourra être repris.', error);
+    return { ok: false, reason: 'écriture ou intégrité indisponible' };
+  } finally {
+    sourceDb?.close();
+  }
 }
 
 function generateId() {
@@ -1346,21 +1792,30 @@ function getPairingRpcErrorMessage(error, fallback) {
   return fallback;
 }
 
-function openMediaDatabase() {
+function openMediaDatabase(scope = window.LocalDataScope?.getContext?.()) {
   return new Promise((resolve, reject) => {
     if (!window.indexedDB) {
       reject(new Error('IndexedDB non pris en charge par ce navigateur.'));
       return;
     }
 
-    const request = indexedDB.open('carnet-media-db', 1);
+    if (!scope) return reject(new Error('L’espace audio attend une identité locale préparée.'));
+    const databaseName = `carnet-media-db-v1-${encodeURIComponent(scope.userId)}`;
+    const request = indexedDB.open(databaseName, 1);
     request.onupgradeneeded = (event) => {
       const db = event.target.result;
       if (!db.objectStoreNames.contains('audios')) {
         db.createObjectStore('audios', { keyPath: 'id' });
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      if (!window.LocalDataScope.isCurrent(scope)) {
+        request.result.close();
+        reject(new Error('Le compte a changé pendant l’ouverture de la bibliothèque audio.'));
+        return;
+      }
+      resolve(request.result);
+    };
     request.onerror = () => reject(request.error);
   });
 }
@@ -1402,15 +1857,21 @@ async function getPlayerArtworkDatabase() {
 }
 
 function getPlayerArtworkRecordId() {
-  return getMediaPreferencesStorageKey();
+  const scope = window.LocalDataScope?.getContext?.();
+  return scope ? `player-artwork:${encodeURIComponent(scope.userId)}` : null;
 }
 
 async function savePlayerArtwork(blob) {
+  const scope = window.LocalDataScope?.getContext?.();
+  const recordId = getPlayerArtworkRecordId();
+  if (!scope || !recordId || !window.LocalDataScope.isCurrent(scope)) throw new Error('L’espace du lecteur est verrouillé.');
   const db = await getPlayerArtworkDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) throw new Error('Le compte a changé avant l’enregistrement de l’illustration.');
   return new Promise((resolve, reject) => {
     const tx = db.transaction('artworks', 'readwrite');
+    trackLocalDataTransaction(tx, scope);
     tx.objectStore('artworks').put({
-      id: getPlayerArtworkRecordId(),
+      id: recordId,
       blob: blob.slice(0, blob.size, blob.type || 'application/octet-stream'),
       type: blob.type || 'image/*',
       updatedAt: Date.now()
@@ -1422,20 +1883,30 @@ async function savePlayerArtwork(blob) {
 }
 
 async function getPlayerArtwork() {
+  const recordId = getPlayerArtworkRecordId();
+  const scope = window.LocalDataScope?.getContext?.();
+  if (!recordId || !scope) return null;
   const db = await getPlayerArtworkDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) return null;
   return new Promise((resolve, reject) => {
     const tx = db.transaction('artworks', 'readonly');
-    const request = tx.objectStore('artworks').get(getPlayerArtworkRecordId());
-    request.onsuccess = () => resolve(request.result?.blob instanceof Blob ? request.result.blob : null);
+    trackLocalDataTransaction(tx, scope);
+    const request = tx.objectStore('artworks').get(recordId);
+    request.onsuccess = () => resolve(window.LocalDataScope.isCurrent(scope) && request.result?.blob instanceof Blob ? request.result.blob : null);
     request.onerror = () => reject(request.error);
   });
 }
 
 async function deletePlayerArtwork() {
+  const scope = window.LocalDataScope?.getContext?.();
+  const recordId = getPlayerArtworkRecordId();
+  if (!scope || !recordId) return;
   const db = await getPlayerArtworkDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) return;
   return new Promise((resolve, reject) => {
     const tx = db.transaction('artworks', 'readwrite');
-    tx.objectStore('artworks').delete(getPlayerArtworkRecordId());
+    trackLocalDataTransaction(tx, scope);
+    tx.objectStore('artworks').delete(recordId);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new Error('Échec de la suppression de la photo du lecteur.'));
@@ -1443,15 +1914,21 @@ async function deletePlayerArtwork() {
 }
 
 function getVinylCenterArtworkRecordId() {
-  return `${getMediaPreferencesStorageKey()}:vinyl-center`;
+  const scope = window.LocalDataScope?.getContext?.();
+  return scope ? `player-artwork-vinyl:${encodeURIComponent(scope.userId)}` : null;
 }
 
 async function saveVinylCenterArtwork(blob) {
+  const scope = window.LocalDataScope?.getContext?.();
+  const recordId = getVinylCenterArtworkRecordId();
+  if (!scope || !recordId) throw new Error('L’espace du lecteur est verrouillé.');
   const db = await getPlayerArtworkDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) throw new Error('Le compte a changé avant l’enregistrement de l’illustration.');
   return new Promise((resolve, reject) => {
     const tx = db.transaction('artworks', 'readwrite');
+    trackLocalDataTransaction(tx, scope);
     tx.objectStore('artworks').put({
-      id: getVinylCenterArtworkRecordId(),
+      id: recordId,
       blob: blob.slice(0, blob.size, blob.type || 'application/octet-stream'),
       type: blob.type || 'image/*',
       updatedAt: Date.now()
@@ -1463,20 +1940,30 @@ async function saveVinylCenterArtwork(blob) {
 }
 
 async function getVinylCenterArtwork() {
+  const scope = window.LocalDataScope?.getContext?.();
+  const recordId = getVinylCenterArtworkRecordId();
+  if (!recordId || !scope) return null;
   const db = await getPlayerArtworkDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) return null;
   return new Promise((resolve, reject) => {
     const tx = db.transaction('artworks', 'readonly');
-    const request = tx.objectStore('artworks').get(getVinylCenterArtworkRecordId());
-    request.onsuccess = () => resolve(request.result?.blob instanceof Blob ? request.result.blob : null);
+    trackLocalDataTransaction(tx, scope);
+    const request = tx.objectStore('artworks').get(recordId);
+    request.onsuccess = () => resolve(window.LocalDataScope.isCurrent(scope) && request.result?.blob instanceof Blob ? request.result.blob : null);
     request.onerror = () => reject(request.error);
   });
 }
 
 async function deleteVinylCenterArtwork() {
+  const scope = window.LocalDataScope?.getContext?.();
+  const recordId = getVinylCenterArtworkRecordId();
+  if (!scope || !recordId) return;
   const db = await getPlayerArtworkDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) return;
   return new Promise((resolve, reject) => {
     const tx = db.transaction('artworks', 'readwrite');
-    tx.objectStore('artworks').delete(getVinylCenterArtworkRecordId());
+    trackLocalDataTransaction(tx, scope);
+    tx.objectStore('artworks').delete(recordId);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new Error('Échec de la suppression de la photo du disque.'));
@@ -1484,8 +1971,18 @@ async function deleteVinylCenterArtwork() {
 }
 
 async function getMediaDatabase() {
-  if (mediaDb) return mediaDb;
-  mediaDb = await openMediaDatabase();
+  const scope = window.LocalDataScope?.getContext?.();
+  if (!scope) throw new Error('L’espace audio est verrouillé.');
+  const scopeKey = `${scope.kind}:${scope.userId}`;
+  if (mediaDb && mediaDbScopeKey === scopeKey) return mediaDb;
+  if (mediaDb) mediaDb.close();
+  const opened = await openMediaDatabase(scope);
+  if (!window.LocalDataScope.isCurrent(scope)) {
+    opened.close();
+    throw new Error('Le compte a changé pendant l’ouverture de l’espace audio.');
+  }
+  mediaDb = opened;
+  mediaDbScopeKey = scopeKey;
   return mediaDb;
 }
 
@@ -1497,9 +1994,13 @@ function getSupportedAudioFile(file) {
 }
 
 async function saveAudioRecord(record) {
+  const scope = window.LocalDataScope?.getContext?.();
+  if (!scope) throw new Error('L’espace audio est verrouillé.');
   const db = await getMediaDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) throw new Error('Le compte a changé avant l’enregistrement audio.');
   return new Promise((resolve, reject) => {
     const tx = db.transaction('audios', 'readwrite');
+    trackLocalDataTransaction(tx, scope);
     const store = tx.objectStore('audios');
     const request = store.put(record);
     request.onsuccess = () => resolve(record);
@@ -1508,20 +2009,28 @@ async function saveAudioRecord(record) {
 }
 
 async function getStoredAudios() {
+  const scope = window.LocalDataScope?.getContext?.();
+  if (!scope) return [];
   const db = await getMediaDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) return [];
   return new Promise((resolve, reject) => {
     const tx = db.transaction('audios', 'readonly');
+    trackLocalDataTransaction(tx, scope);
     const store = tx.objectStore('audios');
     const request = store.getAll();
-    request.onsuccess = () => resolve(request.result || []);
+    request.onsuccess = () => resolve(window.LocalDataScope.isCurrent(scope) ? (request.result || []) : []);
     request.onerror = () => reject(request.error);
   });
 }
 
 async function deleteAudioRecord(id) {
+  const scope = window.LocalDataScope?.getContext?.();
+  if (!scope) throw new Error('L’espace audio est verrouillé.');
   const db = await getMediaDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) throw new Error('Le compte a changé avant la suppression audio.');
   return new Promise((resolve, reject) => {
     const tx = db.transaction('audios', 'readwrite');
+    trackLocalDataTransaction(tx, scope);
     const store = tx.objectStore('audios');
     const request = store.delete(id);
     request.onsuccess = () => resolve();
@@ -1565,6 +2074,8 @@ async function getMessageBackgroundDatabase() {
 }
 
 async function saveMessageBackgroundImage(file, selectionId, recordId) {
+  const scope = window.LocalDataScope?.getContext?.();
+  if (!scope || !recordId) return { saved: false, persistentStorageGranted: false, recordId };
   let persistentStorageGranted = false;
   if (navigator.storage?.persist) {
     try {
@@ -1582,12 +2093,14 @@ async function saveMessageBackgroundImage(file, selectionId, recordId) {
   }
 
   const db = await getMessageBackgroundDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) return { saved: false, persistentStorageGranted, recordId };
   if (selectionId !== messageBackgroundSelectionId) {
     return { saved: false, persistentStorageGranted, recordId };
   }
 
   return new Promise((resolve, reject) => {
     const tx = db.transaction('backgrounds', 'readwrite');
+    trackLocalDataTransaction(tx, scope);
     tx.objectStore('backgrounds').put({
       id: recordId,
       blob: file.slice(0, file.size, file.type || 'application/octet-stream'),
@@ -1603,9 +2116,13 @@ async function saveMessageBackgroundImage(file, selectionId, recordId) {
 
 async function getMessageBackgroundImage() {
   const recordId = getMessageBackgroundRecordId();
+  const scope = window.LocalDataScope?.getContext?.();
+  if (!recordId || !scope) return null;
   const db = await getMessageBackgroundDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) return null;
   return new Promise((resolve, reject) => {
     const tx = db.transaction('backgrounds', 'readwrite');
+    trackLocalDataTransaction(tx, scope);
     const store = tx.objectStore('backgrounds');
     let record = null;
     const request = store.get(recordId);
@@ -1615,17 +2132,9 @@ async function getMessageBackgroundImage() {
         return;
       }
 
-      const legacyRequest = store.get(MESSAGE_BACKGROUND_LEGACY_ID);
-      legacyRequest.onsuccess = () => {
-        if (!legacyRequest.result) return;
-        record = { ...legacyRequest.result, id: recordId };
-        store.put(record);
-        store.delete(MESSAGE_BACKGROUND_LEGACY_ID);
-      };
-      legacyRequest.onerror = () => reject(legacyRequest.error);
     };
     request.onerror = () => reject(request.error);
-    tx.oncomplete = () => resolve(record);
+    tx.oncomplete = () => resolve(window.LocalDataScope.isCurrent(scope) ? record : null);
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new Error('Échec du chargement de l’image de fond.'));
   });
@@ -1633,9 +2142,13 @@ async function getMessageBackgroundImage() {
 
 async function deleteMessageBackgroundImage() {
   const recordId = getMessageBackgroundRecordId();
+  if (!recordId) return false;
+  const scope = window.LocalDataScope?.getContext?.();
   const db = await getMessageBackgroundDatabase();
+  if (!scope || !window.LocalDataScope.isCurrent(scope)) return false;
   return new Promise((resolve, reject) => {
     const tx = db.transaction('backgrounds', 'readwrite');
+    trackLocalDataTransaction(tx, scope);
     tx.objectStore('backgrounds').delete(recordId);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
@@ -1644,8 +2157,8 @@ async function deleteMessageBackgroundImage() {
 }
 
 function getMessageBackgroundRecordId() {
-  const myCode = getPairingState().myCode.trim().toUpperCase();
-  return `${MESSAGE_BACKGROUND_LEGACY_ID}:${myCode}`;
+  const scope = window.LocalDataScope?.getContext?.();
+  return scope ? `${MESSAGE_BACKGROUND_LEGACY_ID}:account:${encodeURIComponent(scope.userId)}` : null;
 }
 
 function formatMediaTime(seconds) {
@@ -1743,7 +2256,6 @@ function getMessageSettings() {
     const legacy = load(STORAGE_KEYS.messageSettings || 'carnet_message_settings', null);
     if (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
       stored = legacy;
-      localStorage.removeItem(STORAGE_KEYS.messageSettings || 'carnet_message_settings');
     } else if (!load(MESSAGE_SETTINGS_MIGRATED_KEY, false)) {
       stored = { ...MESSAGE_SETTINGS_DEFAULTS, theme: getSettings().theme || DEFAULT_SETTINGS.theme };
     }
@@ -1769,6 +2281,81 @@ function saveMessageSettings(settings) {
   save(getMessageSettingsStorageKey(), next);
   applyMessageSettings();
   return next;
+}
+
+const MESSAGE_BUBBLE_COLOR_DEFAULTS = Object.freeze({ sent: '#ad456e', received: '#b87998', sentVoice: '#8d365d', receivedVoice: '#985d7a' });
+const MESSAGE_BUBBLE_COLOR_FIELDS = Object.freeze(['sent', 'received', 'sentVoice', 'receivedVoice']);
+
+function getMessageBubbleColors() {
+  const scope = window.LocalDataScope;
+  const context = scope?.getContext?.();
+  if (!context || context.kind !== 'account' || !scope.isCurrent(context)) return { ...MESSAGE_BUBBLE_COLOR_DEFAULTS };
+  const stored = scope.read('bubbleColors', {});
+  return Object.fromEntries(MESSAGE_BUBBLE_COLOR_FIELDS.map(key => [
+    key,
+    typeof stored[key] === 'string' && /^#[0-9a-f]{6}$/i.test(stored[key])
+      ? stored[key]
+      : MESSAGE_BUBBLE_COLOR_DEFAULTS[key]
+  ]));
+}
+
+function messageColorMix(color, background, colorShare) {
+  const foregroundParts = color.match(/[0-9a-f]{2}/gi)?.map(part => parseInt(part, 16)) || [0, 0, 0];
+  const backgroundParts = background.match(/[0-9a-f]{2}/gi)?.map(part => parseInt(part, 16)) || [0, 0, 0];
+  return foregroundParts.map((channel, index) => Math.round(channel * colorShare + backgroundParts[index] * (1 - colorShare)));
+}
+
+function messageColorLuminance(rgb) {
+  const channels = rgb.map(value => value / 255).map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+  return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+}
+
+function messageColorContrast(first, second) {
+  const light = Math.max(first, second);
+  const dark = Math.min(first, second);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+function chooseMessageForeground(backgrounds) {
+  const whiteContrast = Math.min(...backgrounds.map(color => messageColorContrast(1, messageColorLuminance(color))));
+  const blackContrast = Math.min(...backgrounds.map(color => messageColorContrast(0, messageColorLuminance(color))));
+  return whiteContrast >= blackContrast ? '#ffffff' : '#211923';
+}
+
+function applyMessageBubbleColors() {
+  const colors = getMessageBubbleColors();
+  const thread = document.getElementById('modernMessagesList');
+  if (!thread) return;
+  thread.style.setProperty('--message-sent-color', colors.sent);
+  thread.style.setProperty('--message-received-color', colors.received);
+  thread.style.setProperty('--message-sent-voice-color', colors.sentVoice);
+  thread.style.setProperty('--message-received-voice-color', colors.receivedVoice);
+  const dark = document.documentElement.dataset.theme === 'dark';
+  const receivedBackgrounds = dark
+    ? [messageColorMix(colors.received, '#292633', 0.28), messageColorMix(colors.received, '#302938', 0.36)]
+    : [messageColorMix(colors.received, '#ffffff', 0.18), messageColorMix(colors.received, '#ffffff', 0.29)];
+  thread.style.setProperty('--message-sent-foreground', chooseMessageForeground([
+    messageColorMix(colors.sent, '#ffffff', 0.82), messageColorMix(colors.sent, '#000000', 0.78)
+  ]));
+  thread.style.setProperty('--message-received-foreground', chooseMessageForeground(receivedBackgrounds));
+  MESSAGE_BUBBLE_COLOR_FIELDS.forEach(key => {
+    const input = document.querySelector(`[data-message-bubble-color="${key}"]`);
+    if (input) input.value = colors[key];
+    if (input) input.disabled = window.LocalDataScope?.getContext?.()?.kind !== 'account';
+  });
+  const reset = document.getElementById('resetMessageBubbleColors');
+  if (reset) reset.disabled = window.LocalDataScope?.getContext?.()?.kind !== 'account';
+}
+
+function saveMessageBubbleColor(key, value) {
+  if (!MESSAGE_BUBBLE_COLOR_FIELDS.includes(key) || !/^#[0-9a-f]{6}$/i.test(value)) return false;
+  const scope = window.LocalDataScope;
+  const context = scope?.getContext?.();
+  if (!context || context.kind !== 'account' || !scope.isCurrent(context)) return false;
+  const colors = { ...getMessageBubbleColors(), [key]: value };
+  if (!scope.write('bubbleColors', colors) || !scope.isCurrent(context)) return false;
+  applyMessageBubbleColors();
+  return true;
 }
 
 function getMessageHeaderState() {
@@ -1865,6 +2452,15 @@ function getPairingState() {
   }
 
   return baseState;
+}
+
+function readLegacyLocalProfileCode() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(PAIRING_STORAGE_KEY) || 'null');
+    return typeof stored?.myCode === 'string' && stored.myCode.trim()
+      ? stored.myCode.trim().toUpperCase()
+      : null;
+  } catch { return null; }
 }
 
 function savePairingState(partial = {}) {
@@ -1976,6 +2572,7 @@ function applyMessageSettings() {
     if (shell) shell.dataset.background = settings.background;
     applyMessageBackgroundToThread(settings);
   }
+  applyMessageBubbleColors();
 
   document.querySelectorAll('.message-quick-reaction').forEach((button, index) => {
     const reactions = MESSAGE_REACTION_SETS[settings.reactionSet] || MESSAGE_REACTION_SETS.classic;
@@ -1986,6 +2583,7 @@ function applyMessageSettings() {
 
   const themeMode = ['dark', 'light', 'auto'].includes(settings.theme) ? settings.theme : DEFAULT_SETTINGS.theme;
   applyTheme(themeMode, false, false);
+  applyMessageBubbleColors();
   updateMessageSettingsControls(settings);
   updateMessageSettingsSummary();
 }
@@ -2358,7 +2956,23 @@ function initMessageSettingsPanel() {
   document.getElementById('restoreMessageAppearance')?.addEventListener('click', () => {
     saveSettings({ theme: DEFAULT_SETTINGS.theme });
     saveMessageSettings({ ...MESSAGE_SETTINGS_DEFAULTS, theme: DEFAULT_SETTINGS.theme });
+    const scope = window.LocalDataScope;
+    const context = scope?.getContext?.();
+    if (context?.kind === 'account' && scope.isCurrent(context)) scope.write('bubbleColors', { ...MESSAGE_BUBBLE_COLOR_DEFAULTS });
+    applyMessageBubbleColors();
     showToast(window.I18n?.t('chat.appearanceRestored') || 'Apparence de la conversation restaurée.');
+  });
+  document.getElementById('resetMessageBubbleColors')?.addEventListener('click', () => {
+    const scope = window.LocalDataScope;
+    const context = scope?.getContext?.();
+    if (!context || context.kind !== 'account' || !scope.isCurrent(context)) return;
+    if (!scope.write('bubbleColors', { ...MESSAGE_BUBBLE_COLOR_DEFAULTS })) return;
+    applyMessageBubbleColors();
+  });
+  document.querySelectorAll('[data-message-bubble-color]').forEach(input => {
+    input.addEventListener('input', event => {
+      saveMessageBubbleColor(event.currentTarget.dataset.messageBubbleColor, event.currentTarget.value);
+    });
   });
   document.getElementById('startMessageSelection')?.addEventListener('click', () => {
     setMessageSelectionMode(true);
@@ -2450,6 +3064,7 @@ function normalizeMessage(message, index = 0) {
     time: message.time || new Date(createdAt).toLocaleTimeString(window.I18n?.getLocale() || 'fr-FR', { hour: '2-digit', minute: '2-digit' }),
     status: message.status || (sender === 'me' ? 'read' : 'sent'),
     deliveryState: message.deliveryState || null,
+    deliveryProgress: Number.isFinite(Number(message.deliveryProgress)) ? Number(message.deliveryProgress) : 0,
     reactions: message.reactions || {},
     pinned: !!message.pinned,
     favorite: !!message.favorite,
@@ -2530,6 +3145,30 @@ function getMessageContentMarkup(message, allMessages) {
     return `<div class="message-attachment message-music-attachment"><strong>🎵 ${escapeHtml(message.metadata.name)}</strong><audio controls preload="none" aria-label="Écouter ${escapeHtml(message.metadata.name)}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="music" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(message.metadata.bucket)}" data-media-path="${escapeHtml(message.metadata.path)}"` : ''}></audio></div>`;
   }
 
+  if (message.type === 'video' && (message.metadata?.localBlob || message.metadata?.path)) {
+    let src = '';
+    if (message.metadata?.localBlob && typeof URL?.createObjectURL === 'function') {
+      let cached = messageAttachmentObjectUrls.get(String(message.id));
+      if (!cached || cached.blob !== message.metadata.localBlob) {
+        if (cached) URL.revokeObjectURL(cached.url);
+        cached = { blob: message.metadata.localBlob, url: URL.createObjectURL(message.metadata.localBlob) };
+        messageAttachmentObjectUrls.set(String(message.id), cached);
+      }
+      activeMessageAttachmentUrls?.add(String(message.id));
+      src = cached.url;
+    }
+    const remote = !src && message.metadata?.bucket && message.metadata?.path;
+    const duration = Number(message.metadata?.duration);
+    const durationLabel = Number.isFinite(duration) && duration > 0
+      ? `${Math.floor(duration / 60)}:${String(Math.floor(duration % 60)).padStart(2, '0')}`
+      : '';
+    const sizeLabel = Number.isFinite(Number(message.metadata?.size))
+      ? `${(Number(message.metadata.size) / (1024 * 1024)).toFixed(1)} Mio`
+      : '';
+    const pending = ['queued', 'preparing', 'sending'].includes(message.deliveryState);
+    return `<div class="message-attachment message-video-attachment"><video controls playsinline preload="metadata" aria-label="${escapeHtml(message.metadata?.name || window.I18n?.t('chat.video') || 'Vidéo du message')}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="video" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(message.metadata.bucket)}" data-media-path="${escapeHtml(message.metadata.path)}"` : ''}></video><span class="message-video-error" role="status" hidden></span><div class="message-video-details"><span>${escapeHtml(message.metadata?.name || window.I18n?.t('chat.video') || 'Vidéo')}</span><span>${escapeHtml([durationLabel, sizeLabel].filter(Boolean).join(' · '))}</span><button type="button" data-video-download data-message-id="${escapeHtml(message.id)}" data-file-name="${escapeHtml(message.metadata?.name || 'video.mp4')}" data-media-bucket="${escapeHtml(message.metadata?.bucket || '')}" data-media-path="${escapeHtml(message.metadata?.path || '')}"${pending ? ' disabled' : ''}>${escapeHtml(window.I18n?.t('chat.downloadVideo') || 'Télécharger')}</button></div></div>`;
+  }
+
   if (message.type === 'document' && message.metadata?.name) {
     return `<div class="message-attachment">📄 <strong>${escapeHtml(message.metadata.name)}</strong></div>`;
   }
@@ -2563,7 +3202,8 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
   const messages = getMessages();
   const list = document.getElementById('modernMessagesList');
   const empty = document.getElementById('modernMessagesEmpty');
-  const previousScrollTop = preserveScroll ? list?.scrollTop : null;
+  const previousScrollTop = list?.scrollTop ?? 0;
+  const wasAtLatest = !list || list.scrollHeight - list.scrollTop - list.clientHeight <= 160;
   const search = document.getElementById('messageSearch');
   const searchValue = (filter || search?.value || '').toLowerCase();
   const typing = document.getElementById('typingIndicator');
@@ -2639,12 +3279,21 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
       .join('');
     const attachmentMarkup = getMessageContentMarkup(message, messages);
     const canCopyMessage = Boolean(message.text || message.metadata?.name || message.type === 'voice');
+    const videoFailureText = message.deliveryErrorCategory === 'auth_required'
+      ? window.I18n?.t('chat.videoSessionExpired') || 'La session a expiré. Reconnectez-vous.'
+      : message.deliveryErrorCategory === 'file_too_large'
+        ? window.I18n?.t('chat.videoTooLarge') || 'La vidéo dépasse la taille autorisée.'
+        : message.deliveryErrorCategory === 'unsupported_media'
+          ? window.I18n?.t('chat.videoUnsupported') || 'Le format vidéo n’est pas accepté.'
+          : ['network_temporary', 'request_timeout', 'rate_limited', 'server_temporary', 'resume_resource_expired'].includes(message.deliveryErrorCategory)
+            ? window.I18n?.t(message.deliveryErrorCategory === 'resume_resource_expired' ? 'chat.videoResumeFailed' : 'chat.videoTransferInterrupted') || 'Le transfert vidéo a été interrompu.'
+            : window.I18n?.t('chat.videoFailed') || 'Échec de l’envoi';
     const readStatus = message.sender !== 'me'
       ? ''
-      : ['queued', 'sending'].includes(message.deliveryState)
-        ? '<span aria-label="En attente">◷ En attente</span>'
+      : ['queued', 'preparing', 'sending'].includes(message.deliveryState)
+        ? `<span class="message-delivery-status" aria-label="${message.deliveryState === 'sending' ? window.I18n?.t('chat.videoSending', { percent: Number(message.deliveryProgress) || 0 }) || 'Envoi en cours' : message.deliveryState === 'preparing' ? window.I18n?.t('chat.videoPreparing') || 'Préparation' : window.I18n?.t('chat.videoPending') || 'En attente'}">${message.deliveryState === 'preparing' ? window.I18n?.t('chat.videoPreparing') || 'Préparation' : message.deliveryState === 'sending' ? window.I18n?.t('chat.videoSending', { percent: Math.max(0, Math.min(99, Number(message.deliveryProgress) || 0)) }) || `Envoi ${Math.max(0, Math.min(99, Number(message.deliveryProgress) || 0))}%` : window.I18n?.t('chat.videoPending') || 'En attente'}</span>`
         : message.deliveryState === 'failed'
-          ? '<span aria-label="Échec de l’envoi">⚠ Échec</span>'
+          ? `<span title="${escapeHtml(videoFailureText)}" aria-label="${escapeHtml(videoFailureText)}">⚠ ${escapeHtml(videoFailureText)}</span>`
       : message.status === 'read'
         ? '<span aria-label="Lu">✓✓ Lu</span>'
         : message.status === 'delivered'
@@ -2661,7 +3310,7 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
             ${message.sender === 'me' && message.type === 'text' ? `<button class="message-action-btn" type="button" data-action="edit" data-message-id="${message.id}">✏️ Modifier</button>` : ''}
             ${canCopyMessage ? `<button class="message-action-btn" type="button" data-action="copy" data-message-id="${message.id}">Copier</button>` : ''}
             ${message.type === 'image' && message.metadata?.src ? `<button class="message-action-btn" type="button" data-action="preview-image" data-message-id="${message.id}">Agrandir l’image</button>` : ''}
-            ${message.deliveryState === 'failed' ? `<button class="message-action-btn" type="button" data-action="retry-send" data-message-id="${message.id}">↻ Réessayer l’envoi</button>` : ''}
+            ${message.deliveryState === 'failed' ? `<button class="message-action-btn" type="button" data-action="retry-send" data-message-id="${message.id}">↻ ${window.I18n?.t('chat.videoRetry') || 'Réessayer l’envoi'}</button>` : ''}
             <button class="message-action-btn" type="button" data-action="pin" data-message-id="${message.id}">${message.pinned ? '📌 Désépingler' : '📍 Épingler'}</button>
             <button class="message-action-btn" type="button" data-action="favorite" data-message-id="${message.id}">${message.favorite ? '⭐ Retirer des favoris' : '☆ Ajouter aux favoris'}</button>
             <button class="message-action-btn" type="button" data-action="delete-for-me" data-message-id="${message.id}">🗑️ Supprimer</button>
@@ -2682,8 +3331,11 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
     const voiceAudio = bubble.querySelector('.message-voice-attachment audio');
     if (voiceAudio) {
       voiceAudio.addEventListener('play', () => beginMessageVoicePlayback(voiceAudio));
-      ['pause', 'ended', 'error'].forEach(type => voiceAudio.addEventListener(type, () => endMessageVoicePlayback(voiceAudio)));
-      ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked'].forEach(type => {
+      ['pause', 'ended', 'error'].forEach(type => voiceAudio.addEventListener(type, () => {
+        updateMessageVoiceProgress(voiceAudio);
+        endMessageVoicePlayback(voiceAudio);
+      }));
+      ['loadedmetadata', 'durationchange', 'timeupdate', 'seeking', 'seeked', 'ended'].forEach(type => {
         voiceAudio.addEventListener(type, () => updateMessageVoiceProgress(voiceAudio));
       });
     }
@@ -2695,7 +3347,7 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
   });
   activeMessageAttachmentUrls = null;
 
-  list.scrollTop = preserveScroll ? previousScrollTop : list.scrollHeight;
+  list.scrollTop = preserveScroll || !wasAtLatest ? previousScrollTop : list.scrollHeight;
   updateMessagesJumpButton();
   updateMessageSelectionControls();
 }
@@ -2708,12 +3360,58 @@ function bindMessageMediaElements(bubble) {
     const url = await window.MessageModule?.createSignedMediaUrl?.(element.dataset.mediaBucket, element.dataset.mediaPath);
     if (!url || !element.isConnected) return;
     element.src = url;
-    if (element.tagName === 'IMG') {
+    if (element.tagName === 'VIDEO') {
+      const errorLabel = element.closest('.message-video-attachment')?.querySelector('.message-video-error');
+      const showPlaybackError = () => {
+        if (errorLabel) {
+          errorLabel.hidden = false;
+          errorLabel.textContent = window.I18n?.t('chat.videoPlaybackFailed') || 'Cette vidéo ne peut pas être lue par ce navigateur.';
+        }
+      };
+      const retrySignedUrl = async () => {
+        if (element.dataset.signedUrlRetried === 'true') { showPlaybackError(); return; }
+        element.dataset.signedUrlRetried = 'true';
+        const time = Number(element.currentTime) || 0;
+        const refreshed = await window.MessageModule?.createSignedMediaUrl?.(element.dataset.mediaBucket, element.dataset.mediaPath);
+        if (!refreshed || !element.isConnected) {
+          if (errorLabel && element.isConnected) {
+            errorLabel.hidden = false;
+            errorLabel.textContent = window.I18n?.t('chat.videoUrlExpired') || window.I18n?.t('chat.videoPlaybackFailed') || 'Le lien vidéo a expiré.';
+          }
+          return;
+        }
+        element.src = refreshed;
+        element.addEventListener('error', showPlaybackError, { once: true });
+        element.addEventListener('loadedmetadata', () => {
+          if (Number.isFinite(time) && time > 0 && time < element.duration) element.currentTime = time;
+        }, { once: true });
+      };
+      element.addEventListener('error', retrySignedUrl, { once: true });
+      element.addEventListener('play', () => { element.dataset.signedUrlRetried = 'false'; }, { once: true });
+    } else if (element.tagName === 'IMG') {
       element.addEventListener('load', () => { void window.MessageModule?.cacheRemoteMedia?.(messageId); }, { once: true });
     } else {
       element.addEventListener('play', () => { void window.MessageModule?.cacheRemoteMedia?.(messageId); }, { once: true });
     }
   });
+  bubble.querySelectorAll('[data-video-download]').forEach(button => button.addEventListener('click', async () => {
+    const signedUrl = await window.MessageModule?.createSignedMediaUrl?.(
+      button.dataset.mediaBucket,
+      button.dataset.mediaPath,
+      { download: button.dataset.fileName }
+    );
+    if (!signedUrl) {
+      showToast(window.I18n?.t('chat.videoDownloadFailed') || 'Le lien de téléchargement a expiré ou la vidéo n’est pas accessible.');
+      return;
+    }
+    const link = document.createElement('a');
+    link.href = signedUrl;
+    link.download = button.dataset.fileName || 'video.mp4';
+    link.rel = 'noopener';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }));
 }
 
 function updateMessageSelectionControls() {
@@ -2897,23 +3595,29 @@ async function handleMessageAction(action, messageId, reaction = null) {
   }
 
   if (action === 'delete-for-me') {
+    let deleted = null;
     if (window.MessageModule && window.MessageModule.getState && window.MessageModule.getState().ready) {
-      await window.MessageModule.deleteMessage(messageId, false);
+      deleted = await window.MessageModule.deleteMessage(messageId, false);
     } else {
       target.deletedForMe = true;
       saveMessages(messages);
+      deleted = target;
     }
+    if (!deleted) { showToast(window.I18n?.t('chat.messageUnavailable') || 'La suppression locale n’a pas pu être enregistrée.'); return; }
     showToast(window.I18n?.t('chat.deletedForYou') || 'Supprimé pour vous');
     return;
   }
 
   if (action === 'delete-for-everyone') {
+    let deleted = null;
     if (window.MessageModule && window.MessageModule.getState && window.MessageModule.getState().ready) {
-      await window.MessageModule.deleteMessage(messageId, true);
+      deleted = await window.MessageModule.deleteMessage(messageId, true);
     } else {
       target.deletedForEveryone = true;
       saveMessages(messages);
+      deleted = target;
     }
+    if (!deleted) return;
     showToast(window.I18n?.t('chat.deletedForEveryone') || 'Supprimé pour tout le monde');
   }
 }
@@ -3756,10 +4460,12 @@ async function initMessages() {
   const attachmentDialog = document.getElementById('messageAttachmentMenu');
   const photoInput = document.getElementById('messagePhotosInput');
   const musicInput = document.getElementById('messageMusicInput');
+  const videoInput = document.getElementById('messageVideosInput');
   const mediaDraftPanel = document.getElementById('messageMediaDraftPanel');
   const mediaDraftList = document.getElementById('messageMediaDraftList');
   const mediaDraftSendButton = document.getElementById('sendMessageMediaDrafts');
   let mediaDrafts = [];
+  const videoText = (key, fallback, values) => window.I18n?.t(`chat.${key}`, values) || fallback;
 
   const clearMediaDrafts = () => {
     mediaDrafts.forEach(draft => URL.revokeObjectURL(draft.previewUrl));
@@ -3779,6 +4485,14 @@ async function initMessages() {
         image.src = draft.previewUrl;
         image.alt = draft.file.name;
         item.appendChild(image);
+      } else if (draft.type === 'video') {
+        const video = document.createElement('video');
+        video.controls = true;
+        video.playsInline = true;
+        video.preload = 'metadata';
+        video.src = draft.previewUrl;
+        video.setAttribute('aria-label', `Lire ${draft.file.name} avant l’envoi`);
+        item.appendChild(video);
       } else {
         const audio = document.createElement('audio');
         audio.controls = true;
@@ -3789,7 +4503,9 @@ async function initMessages() {
       }
       const name = document.createElement('span');
       name.className = 'message-media-draft-name';
-      name.textContent = `${draft.type === 'image' ? 'Photo' : 'Musique'} · ${draft.file.name}`;
+      const size = `${(draft.file.size / (1024 * 1024)).toFixed(1)} Mio`;
+      const videoDuration = draft.type === 'video' ? ` · ${Math.floor(draft.duration / 60)}:${String(Math.floor(draft.duration % 60)).padStart(2, '0')}` : '';
+      name.textContent = `${draft.type === 'image' ? 'Photo' : draft.type === 'video' ? videoText('video', 'Vidéo') : 'Musique'} · ${draft.file.name} · ${size}${videoDuration}`;
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'message-media-draft-remove';
@@ -3831,6 +4547,76 @@ async function initMessages() {
     renderMediaDrafts();
   };
 
+  const addVideoDrafts = async files => {
+    const selected = Array.from(files || []);
+    for (const file of selected) {
+      if (mediaDrafts.filter(draft => draft.type === 'video').length >= 3) {
+        showToast(videoText('videoBatchCount', 'Vous pouvez préparer au maximum 3 vidéos à la fois.'));
+        continue;
+      }
+      const currentTotal = mediaDrafts.filter(draft => draft.type === 'video').reduce((total, draft) => total + draft.file.size, 0);
+      const mimeType = String(file?.type || '').toLowerCase().split(';')[0];
+      const extension = String(file?.name || '').split('.').pop().toLowerCase();
+      const mimeSupported = mimeType === 'video/mp4' || mimeType === 'video/webm';
+      const extensionMatches = (mimeType === 'video/mp4' && extension === 'mp4') || (mimeType === 'video/webm' && extension === 'webm');
+      if (!mimeSupported || !extensionMatches) {
+        showToast(videoText('videoUnsupported', 'Choisissez un MP4 ou WebM reconnu par ce navigateur.'));
+        continue;
+      }
+      if (!file.size || file.size > 25 * 1024 * 1024) {
+        showToast(videoText('videoTooLarge', 'Chaque vidéo doit peser au maximum 25 Mio.'));
+        continue;
+      }
+      if (currentTotal + file.size > 50 * 1024 * 1024) {
+        showToast(videoText('videoBatchSize', 'La sélection de vidéos dépasse la limite totale de 50 Mio.'));
+        continue;
+      }
+      const video = document.createElement('video');
+      video.preload = 'metadata';
+      video.muted = true;
+      video.playsInline = true;
+      const support = video.canPlayType(mimeType);
+      if (!support) {
+        showToast(videoText('videoBrowser', `Ce navigateur ne déclare pas la lecture de ${extension.toUpperCase()}.`, { format: extension.toUpperCase() }));
+        continue;
+      }
+      const previewUrl = URL.createObjectURL(file);
+      const duration = await new Promise(resolve => {
+        let settled = false;
+        const finish = value => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          video.removeAttribute('src');
+          video.load?.();
+          resolve(value);
+        };
+        const timeout = window.setTimeout(() => finish(null), 10000);
+        video.addEventListener('loadedmetadata', () => finish(Number.isFinite(video.duration) ? video.duration : null), { once: true });
+        video.addEventListener('error', () => finish(null), { once: true });
+        video.src = previewUrl;
+      });
+      if (!Number.isFinite(duration) || duration <= 0) {
+        URL.revokeObjectURL(previewUrl);
+        showToast(videoText('videoMetadata', `Impossible de lire les métadonnées de ${file.name}. Le format ou le codec n’est peut-être pas pris en charge.`, { name: file.name }));
+        continue;
+      }
+      if (duration > 90) {
+        URL.revokeObjectURL(previewUrl);
+        showToast(videoText('videoTooLong', 'Chaque vidéo doit durer au maximum 90 secondes.'));
+        continue;
+      }
+      mediaDrafts.push({
+        id: `draft-${Date.now()}-${++messageMediaDraftSequence}`,
+        file,
+        type: 'video',
+        duration,
+        previewUrl
+      });
+    }
+    renderMediaDrafts();
+  };
+
   document.getElementById('openMessageAttachments')?.addEventListener('click', () => {
     if (!attachmentDialog?.open) attachmentDialog?.showModal();
   });
@@ -3841,6 +4627,10 @@ async function initMessages() {
   document.getElementById('chooseMessageMusic')?.addEventListener('click', () => {
     attachmentDialog?.close();
     musicInput?.click();
+  });
+  document.getElementById('chooseMessageVideos')?.addEventListener('click', () => {
+    attachmentDialog?.close();
+    videoInput?.click();
   });
   attachmentDialog?.addEventListener('click', event => {
     if (event.target === attachmentDialog) attachmentDialog.close();
@@ -3853,6 +4643,10 @@ async function initMessages() {
     addMediaDrafts(musicInput.files, 'music');
     musicInput.value = '';
   });
+  videoInput?.addEventListener('change', () => {
+    void addVideoDrafts(videoInput.files);
+    videoInput.value = '';
+  });
   document.getElementById('cancelMessageMediaDrafts')?.addEventListener('click', clearMediaDrafts);
   mediaDraftSendButton?.addEventListener('click', async () => {
     if (!mediaDrafts.length || mediaDraftSendButton.disabled) return;
@@ -3860,21 +4654,35 @@ async function initMessages() {
     const failed = [];
     try {
       for (const draft of [...mediaDrafts]) {
-        const result = await window.MessageModule?.sendMediaFiles?.([draft.file], draft.type, activeReplyMessageId);
+        const result = await window.MessageModule?.sendMediaFiles?.(
+          [draft.file],
+          draft.type,
+          activeReplyMessageId,
+          draft.type === 'video' ? [draft.duration] : []
+        );
         if (result?.messages?.length) {
           URL.revokeObjectURL(draft.previewUrl);
           mediaDrafts = mediaDrafts.filter(item => item.id !== draft.id);
         } else {
-          failed.push(`${draft.file.name}: ${result?.errors?.[0]?.error || 'envoi indisponible'}`);
+          const errorMessage = result?.errors?.[0]?.error;
+          failed.push(draft.type === 'video' && !errorMessage
+            ? window.I18n?.t('chat.videoSendFailed', { name: draft.file.name }) || `Impossible d’envoyer ${draft.file.name}.`
+            : `${draft.file.name}: ${errorMessage || 'envoi indisponible'}`);
         }
       }
     } catch (error) {
-      failed.push(String(error?.message || error));
+      const failedVideo = mediaDrafts.find(draft => draft.type === 'video');
+      failed.push(failedVideo
+        ? window.I18n?.t('chat.videoSendFailed', { name: failedVideo.file.name }) || `Impossible d’envoyer ${failedVideo.file.name}.`
+        : String(error?.message || error));
     } finally {
       mediaDraftSendButton.disabled = false;
       renderMediaDrafts();
     }
-    if (failed.length) showToast(`Certains fichiers restent à envoyer. ${failed.join(' · ')}`);
+    if (failed.length) {
+      const hasFailedVideo = mediaDrafts.some(draft => draft.type === 'video');
+      showToast(hasFailedVideo ? failed.join(' · ') : `Certains fichiers restent à envoyer. ${failed.join(' · ')}`);
+    }
     else {
       activeReplyMessageId = null;
       showToast(navigator.onLine === false ? 'Fichier(s) enregistré(s), en attente de connexion.' : 'Fichier(s) ajouté(s) à la conversation.');
@@ -4600,6 +5408,7 @@ function initPlaces() {
 }
 
 function initBackup() {
+  initializeUnattributedDataPanel();
   const exportBtn = document.getElementById('exportBtn');
   const importBtn = document.getElementById('importBtn');
   const importInput = document.getElementById('importInput');
@@ -4614,11 +5423,13 @@ function initBackup() {
       const payload = {
         settings: getSettings(),
         memories: getMemories(),
+        audios: load(STORAGE_KEYS.audios, []),
         gallery,
         messages: getMessages(),
         messageSettings: getMessageSettings(),
         dates: getDates(),
         goals: getGoals(),
+        places: getPlaces(),
         challenge: load(STORAGE_KEYS.challenge, null),
         challengeHistory: load(STORAGE_KEYS.challengeHistory, []),
         gameState: load(STORAGE_KEYS.gameState, { category: 'romantique', history: [], recent: [] })
@@ -4647,6 +5458,7 @@ function initBackup() {
         await galleryReadyPromise;
         if (payload.settings) save(STORAGE_KEYS.settings, payload.settings);
         if (payload.memories) save(STORAGE_KEYS.memories, payload.memories);
+        if (Array.isArray(payload.audios)) save(STORAGE_KEYS.audios, payload.audios);
         if (Array.isArray(payload.gallery)) {
           const existingIds = new Set(getGallery().map(photo => photo.id));
           for (const photo of payload.gallery) {
@@ -4662,6 +5474,7 @@ function initBackup() {
         if (payload.messageSettings) saveMessageSettings(payload.messageSettings);
         if (payload.dates) save(STORAGE_KEYS.dates, payload.dates);
         if (payload.goals) save(STORAGE_KEYS.goals, payload.goals);
+        if (Array.isArray(payload.places)) save(STORAGE_KEYS.places, payload.places);
         if (payload.challenge) save(STORAGE_KEYS.challenge, payload.challenge);
         if (payload.challengeHistory) save(STORAGE_KEYS.challengeHistory, payload.challengeHistory);
         if (payload.gameState) save(STORAGE_KEYS.gameState, payload.gameState);
@@ -4673,6 +5486,7 @@ function initBackup() {
         renderMessages();
         renderDates();
         renderGoals();
+        renderPlaces();
         renderTimeline();
         renderChallenge();
         renderGameHistory();
@@ -5334,6 +6148,7 @@ function closeTopmostBackSurface() {
 
 function setAppActiveSection(target) {
   if (!document.getElementById(target)?.classList.contains('section')) return;
+  const wasMessagesActive = document.getElementById('messages')?.classList.contains('active');
   appLastHomeBackAt = 0;
   appBackExitPending = false;
   if (target !== 'plus') closeSettingsCategoryPage(false);
@@ -5347,11 +6162,11 @@ function setAppActiveSection(target) {
   updateNavMenuForActiveSection();
   updateSmartNavigation(target);
   document.body.classList.toggle('messages-open', target === 'messages');
-  if (target === 'messages' && !messagesInitialLatestPositioned) {
+  if (target === 'messages' && !wasMessagesActive) {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const messageThread = document.getElementById('modernMessagesList');
       if (!messageThread) return;
-      messageThread.scrollTop = messageThread.scrollHeight;
+      messageThread.scrollTo({ top: messageThread.scrollHeight, behavior: 'instant' });
       messagesInitialLatestPositioned = true;
       updateMessagesJumpButton();
     }));
@@ -5925,20 +6740,46 @@ const GALLERY_IMPORT_SAVE_BATCH_SIZE = 1;
 let galleryImportInProgress = false;
 let galleryPhotosCache = null;
 let galleryDatabasePromise = null;
+let galleryDatabaseScopeKey = null;
+let galleryDatabaseHandle = null;
 let galleryReadyPromise = Promise.resolve();
 
 function openGalleryDatabase() {
-  if (galleryDatabasePromise) return galleryDatabasePromise;
+  const scope = window.LocalDataScope?.getContext?.();
+  if (!scope) return Promise.reject(new Error('La Galerie locale est verrouillée.'));
+  const scopeKey = `${scope.kind}:${scope.userId}`;
+  if (galleryDatabasePromise && galleryDatabaseScopeKey === scopeKey) return galleryDatabasePromise;
+  galleryDatabasePromise = null;
+  galleryDatabaseScopeKey = scopeKey;
   galleryDatabasePromise = new Promise((resolve, reject) => {
     if (!window.indexedDB) return reject(new Error('IndexedDB non pris en charge par ce navigateur.'));
-    const request = indexedDB.open('carnet-gallery-db', 1);
+    const request = indexedDB.open(`carnet-gallery-db-v1-${encodeURIComponent(scope.userId)}`, 1);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains('photos')) request.result.createObjectStore('photos', { keyPath: 'id' });
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      if (!window.LocalDataScope.isCurrent(scope)) {
+        request.result.close();
+        reject(new Error('Le compte a changé pendant l’ouverture de la Galerie.'));
+        return;
+      }
+      const opened = request.result;
+      galleryDatabaseHandle = opened;
+      opened.onversionchange = () => {
+        opened.close();
+        if (galleryDatabaseHandle === opened) {
+          galleryDatabaseHandle = null;
+          galleryDatabasePromise = null;
+        }
+      };
+      resolve(request.result);
+    };
     request.onerror = () => reject(request.error || new Error('Impossible d’ouvrir IndexedDB.'));
     request.onblocked = () => reject(new Error('La base de données de la Galerie est bloquée par un autre onglet.'));
-  }).catch(error => { galleryDatabasePromise = null; throw error; });
+  }).catch(error => {
+    if (galleryDatabaseScopeKey === scopeKey) galleryDatabasePromise = null;
+    throw error;
+  });
   return galleryDatabasePromise;
 }
 
@@ -5953,45 +6794,69 @@ function dataUrlToBlob(dataUrl) {
 function galleryRecordToPhoto(record) {
   return { id: record.id, name: record.name, added: record.added, favorite: record.favorite === true,
     size: record.blob?.size || record.size || 0, type: record.blob?.type || record.type || '',
+    legacySourceId: record.legacySourceId, legacyImportMarker: record.legacyImportMarker,
     blob: record.blob instanceof Blob ? record.blob : null,
     src: record.blob instanceof Blob ? URL.createObjectURL(record.blob) : record.src };
 }
 
 async function loadGalleryFromStorage() {
+  const scope = window.LocalDataScope?.getContext?.();
+  if (!scope) return [];
   const db = await openGalleryDatabase();
   const records = await new Promise((resolve, reject) => {
     const tx = db.transaction('photos', 'readonly');
+    trackLocalDataTransaction(tx, scope);
     const request = tx.objectStore('photos').getAll();
     request.onsuccess = () => resolve(request.result || []);
     request.onerror = () => reject(request.error);
   });
-  if (records.length) return records.sort((a, b) => (a.added || 0) - (b.added || 0)).map(galleryRecordToPhoto);
+  if (!window.LocalDataScope.isCurrent(scope)) return [];
 
-  // Migrate legacy Base64 data without deleting it until every record is safely stored.
+  // Copy only account-scoped data into IndexedDB; the LocalStorage source is retained.
   const legacy = load(STORAGE_KEYS.gallery, []);
-  if (!Array.isArray(legacy) || !legacy.length) return [];
+  if (!Array.isArray(legacy) || !legacy.length) return records.sort((a, b) => (a.added || 0) - (b.added || 0)).map(galleryRecordToPhoto);
   const migrated = [];
-  for (const photo of legacy) {
+  const existingIds = new Set(records.map(record => String(record.id)));
+  const existingLegacyMarkers = new Set(records.map(record => record.legacyImportMarker).filter(Boolean));
+  for (let index = 0; index < legacy.length; index += 1) {
+    if (!window.LocalDataScope.isCurrent(scope)) return [];
+    const photo = legacy[index];
+    const markerBytes = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${index}\n${photo.src || ''}`));
+    const marker = `local-gallery:${index}:${[...new Uint8Array(markerBytes)].map(value => value.toString(16).padStart(2, '0')).join('')}`;
+    if (existingLegacyMarkers.has(marker)) continue;
     const blob = dataUrlToBlob(photo.src);
-    migrated.push({ id: photo.id || generateId(), name: photo.name || '', added: photo.added || Date.now(), favorite: photo.favorite === true, size: blob.size, type: blob.type, blob });
+    const originalId = String(photo.id || generateId());
+    let id = originalId;
+    if (existingIds.has(id)) id = `legacy-import:${encodeURIComponent(originalId)}:${index}`;
+    let suffix = 1;
+    while (existingIds.has(id)) { id = `legacy-import:${encodeURIComponent(originalId)}:${suffix}`; suffix += 1; }
+    existingIds.add(id);
+    existingLegacyMarkers.add(marker);
+    migrated.push({ id, legacySourceId: originalId, legacyImportMarker: marker, name: photo.name || '', added: photo.added || Date.now(), favorite: photo.favorite === true, size: blob.size, type: blob.type, blob });
   }
+  if (!migrated.length) return records.sort((a, b) => (a.added || 0) - (b.added || 0)).map(galleryRecordToPhoto);
   await new Promise((resolve, reject) => {
+    if (!window.LocalDataScope.isCurrent(scope)) { reject(new Error('Le compte a changé avant la copie de la Galerie.')); return; }
     const tx = db.transaction('photos', 'readwrite');
+    trackLocalDataTransaction(tx, scope);
     const store = tx.objectStore('photos');
     migrated.forEach(record => store.put(record));
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new Error('Migration interrompue.'));
   });
-  localStorage.removeItem(STORAGE_KEYS.gallery);
-  return migrated.map(galleryRecordToPhoto);
+  return [...records, ...migrated].sort((a, b) => (a.added || 0) - (b.added || 0)).map(galleryRecordToPhoto);
 }
 
 async function persistGalleryPhoto(photo, blob) {
+  const scope = window.LocalDataScope?.getContext?.();
+  if (!scope) throw new Error('La Galerie locale est verrouillée.');
   const db = await openGalleryDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) throw new Error('Le compte a changé avant l’enregistrement de la photo.');
   await new Promise((resolve, reject) => {
     const tx = db.transaction('photos', 'readwrite');
-    tx.objectStore('photos').put({ id: photo.id, name: photo.name, added: photo.added, favorite: photo.favorite === true, size: blob.size, type: blob.type, blob });
+    trackLocalDataTransaction(tx, scope);
+    tx.objectStore('photos').put({ id: photo.id, name: photo.name, added: photo.added, favorite: photo.favorite === true, size: blob.size, type: blob.type, blob, legacySourceId: photo.legacySourceId, legacyImportMarker: photo.legacyImportMarker });
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new Error('Enregistrement interrompu.'));
@@ -6003,14 +6868,18 @@ function getGallery() {
 }
 
 async function saveGallery(photos) {
+  const scope = window.LocalDataScope?.getContext?.();
+  if (!scope) throw new Error('La Galerie locale est verrouillée.');
   const db = await openGalleryDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) throw new Error('Le compte a changé avant l’enregistrement de la Galerie.');
   await new Promise((resolve, reject) => {
     const tx = db.transaction('photos', 'readwrite');
+    trackLocalDataTransaction(tx, scope);
     const store = tx.objectStore('photos');
     store.clear();
     for (const photo of photos) {
       const blob = photo.blob instanceof Blob ? photo.blob : dataUrlToBlob(photo.src);
-      store.put({ id: photo.id, name: photo.name, added: photo.added, favorite: photo.favorite === true, size: blob.size, type: blob.type, blob });
+      store.put({ id: photo.id, name: photo.name, added: photo.added, favorite: photo.favorite === true, size: blob.size, type: blob.type, blob, legacySourceId: photo.legacySourceId, legacyImportMarker: photo.legacyImportMarker });
     }
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
@@ -6484,13 +7353,14 @@ function initGallery() {
   const addPhotoButton = document.getElementById('addPhotoBtn');
 
   galleryReadyPromise = loadGalleryFromStorage().then(photos => {
+    if (!window.LocalDataScope.getContext()) return;
     galleryPhotosCache = photos;
     renderGallery();
     updateStats();
   }).catch(error => {
     console.error('Impossible de charger la Galerie depuis IndexedDB :', error);
     galleryPhotosCache = [];
-    showToast(window.I18n?.t('gallery.importStorageError', { count: 0 }) || 'Impossible d’ouvrir le stockage de la Galerie.');
+    if (window.LocalDataScope?.getContext?.()) showToast(window.I18n?.t('gallery.importStorageError', { count: 0 }) || 'Impossible d’ouvrir le stockage de la Galerie.');
   });
 
   input.addEventListener('change', () => {
@@ -8147,8 +9017,38 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (messageState?.userId !== session?.user?.id || !messageState.ready || messageState.offlineReadOnly) {
         await window.MessageModule?.initialize?.();
       }
+      if (window.MessageModule?.getState?.().userId === session?.user?.id) {
+        window.LocalDataScope?.activateUser(session.user.id, { verification: 'verified' });
+        abortStaleLocalDataTransactions();
+        handleLocalScopeTransition();
+      } else {
+        window.LocalDataScope?.lock('message-module-identity-mismatch');
+        abortStaleLocalDataTransactions();
+        handleLocalScopeTransition();
+      }
       updateMessagesPairingUI();
     }
+  });
+
+  window.supabaseClient?.auth?.onAuthStateChange?.((event, session) => {
+    const currentScope = window.LocalDataScope?.getContext?.();
+    const incomingUserId = session?.user?.id || null;
+    if (event === 'SIGNED_OUT' || (incomingUserId && currentScope?.kind === 'account' && incomingUserId !== currentScope.userId)
+      || (event === 'INITIAL_SESSION' && currentScope?.kind === 'account' && incomingUserId !== currentScope.userId)) {
+      window.LocalDataScope?.lock(event === 'SIGNED_OUT' ? 'signed-out' : 'account-transition');
+      abortStaleLocalDataTransactions();
+      handleLocalScopeTransition();
+    }
+  });
+
+  document.getElementById('phoneAuthOffline')?.addEventListener('click', () => {
+    window.setTimeout(() => {
+      if (window.CarnetAuth?.isGuestMode?.()) {
+        window.LocalDataScope?.activateGuest();
+        abortStaleLocalDataTransactions();
+        handleLocalScopeTransition();
+      }
+    }, 0);
   });
 
   try {
@@ -8203,10 +9103,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     initApplicationStatus();
     initOffline();
     updateStats();
-    appStartupModulesReady = true;
-    maybeFinishStartup();
 
     const authResult = await authInitialization;
+    if (['valid', 'offline'].includes(authResult?.status) && authResult.session?.user?.id) {
+      await window.MessageModule?.initialize?.();
+    }
+    prepareLocalDataScope(authResult);
+    handleLocalScopeTransition();
+    appStartupModulesReady = true;
     if (['valid', 'absent', 'offline', 'error'].includes(authResult?.status)) {
       startupAuthResolved = true;
       maybeFinishStartup();

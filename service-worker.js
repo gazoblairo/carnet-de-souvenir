@@ -1,18 +1,19 @@
-const CACHE_NAME = 'carnet-v117';
+const CACHE_NAME = 'carnet-v119';
 const ASSETS = [
   '/',
   '/index.html',
-  '/css/style.css?v=20261205h',
-  '/js/i18n.js?v=20261205c',
-  '/js/script.js?v=20261205i',
+  '/css/style.css?v=20261206a',
+  '/js/i18n.js?v=20261206a',
+  '/js/script.js?v=20261207a',
   '/js/phone-auth.js?v=20261205b',
   '/js/app-lock.js?v=20261128b',
   '/js/notifications.js?v=20261205a',
   '/js/visual-customizer.js?v=20261126b',
   '/js/storage-manager.js?v=20261202b',
+  '/js/local-data-scope.js?v=20261207a',
   '/supabase.js',
   '/js/realtime.js?v=20261203b',
-  '/js/messages.js?v=20261205g',
+  '/js/messages.js?v=20261206a',
   '/js/stickers.js?v=20261205a',
   '/manifest.json?v=20261127-icon1',
   '/assets/icons/favicon.ico',
@@ -21,7 +22,8 @@ const ASSETS = [
   '/assets/icons/app-icon-192.png',
   '/assets/icons/app-icon-512.png',
   '/assets/images/couple.svg',
-  '/vendor/supabase-js-2.120.0.js'
+  '/vendor/supabase-js-2.120.0.js',
+  '/vendor/tus-js-client-4.3.1.min.js?v=20261206a'
 ];
 
 self.addEventListener('install', (event) => {

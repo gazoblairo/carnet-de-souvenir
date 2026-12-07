@@ -172,10 +172,37 @@ function makePersistentIndexedDB() {
         JSON.stringify([userId, conversationId, String(messageId)])
       ) || false;
     },
+    getMessageRecord(userId, conversationId, messageId) {
+      const record = stores.get('messages')?.records.get(
+        JSON.stringify([userId, conversationId, String(messageId)])
+      );
+      return record ? structuredClone(record.message) : null;
+    },
     listOutbox(userId, conversationId) {
       return [...(stores.get('outbox')?.records.values() || [])]
         .filter(record => record.userId === userId && record.conversationId === conversationId)
         .map(record => structuredClone(record));
+    },
+    listStore(name) {
+      return [...(stores.get(name)?.records.values() || [])].map(record => structuredClone(record));
+    },
+    setStorageCleanupNextAttemptAt(messageId, timestamp) {
+      const store = stores.get('storage_cleanup');
+      if (!store) return false;
+      const record = store.records.get(JSON.stringify(['user-a', 'conversation-user-a', String(messageId)]));
+      if (!record) return false;
+      record.nextAttemptAt = timestamp;
+      store.records.set(JSON.stringify(['user-a', 'conversation-user-a', String(messageId)]), record);
+      return true;
+    },
+    updateOutbox(userId, conversationId, messageId, patch) {
+      const store = stores.get('outbox');
+      const key = JSON.stringify([userId, conversationId, String(messageId)]);
+      const record = store?.records.get(key);
+      if (!record) return false;
+      Object.assign(record, structuredClone(patch));
+      store.records.set(key, record);
+      return true;
     },
     hasOutbox(userId, conversationId, messageId) {
       return stores.get('outbox')?.records.has(JSON.stringify([userId, conversationId, messageId])) || false;
@@ -215,7 +242,7 @@ function makeDeferred() {
 function makeApp({ database, storage = new Map(), online, session, getSessionError = null, getUserError = null,
   messagesError = null, messagesByUser = {}, deferredInsert = null, deferredUpdate = null,
   deferredMessages = null, insertHandler = null, conversationIds = {}, remoteRowsById = new Map(),
-  storageUploadHandler = null, storageDownloadHandler = null }) {
+  storageUploadHandler = null, storageDownloadHandler = null, storageRemoveHandler = null, tusUploadHandler = null }) {
   const elements = new Map();
   const documentReadyCallbacks = [];
   const windowListeners = new Map();
@@ -237,6 +264,7 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
   const storedMedia = new Map();
   const storageUploads = [];
   const signedMediaUrls = [];
+  const storageRemovals = [];
 
   const getElement = id => {
     if (!elements.has(id)) {
@@ -258,6 +286,7 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
   const document = {
     getElementById: getElement,
     querySelector: getElement,
+    querySelectorAll() { return []; },
     addEventListener(event, callback) {
       if (event === 'DOMContentLoaded') documentReadyCallbacks.push(callback);
     }
@@ -304,6 +333,24 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
               ? { data: blob, error: null }
               : { data: null, error: { statusCode: '404', message: 'Object not found' } };
           },
+          async list(folder, options = {}) {
+            const prefix = `${bucket}/${folder}/`;
+            const data = [...storedMedia.entries()]
+              .filter(([key]) => key.startsWith(prefix))
+              .map(([key, blob]) => ({
+                name: key.slice(prefix.length),
+                metadata: { size: blob.size, mimetype: blob.type }
+              }))
+              .filter(item => !options.search || item.name.includes(options.search))
+              .slice(0, options.limit || 100);
+            return { data, error: null };
+          },
+          async remove(paths) {
+            storageRemovals.push({ bucket, paths: [...paths] });
+            if (storageRemoveHandler) return storageRemoveHandler({ bucket, paths: [...paths] }, storedMedia, storageRemovals.length);
+            paths.forEach(path => storedMedia.delete(`${bucket}/${path}`));
+            return { data: paths.map(name => ({ name })), error: null };
+          },
           async createSignedUrl(path, expiresIn) {
             signedMediaUrls.push({ bucket, path, expiresIn });
             return { data: { signedUrl: `https://signed.invalid/${bucket}/${encodeURIComponent(path)}` }, error: null };
@@ -315,10 +362,14 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
       fromCalls += 1;
       const query = {
         action: null,
+        updatePatch: null,
         insertedRows: null,
         filters: {},
         select() { return query; },
         eq(column, value) { query.filters[column] = value; return query; },
+        neq(column, value) { query.filters[`!${column}`] = value; return query; },
+        is(column, value) { query.filters[`is:${column}`] = value; return query; },
+        limit(value) { query.limit = value; return query; },
         order() {
           if (firstDeferredMessages) {
             const pending = firstDeferredMessages;
@@ -339,6 +390,27 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
                 : null;
           return Promise.resolve({ data, error: null });
         },
+        then(resolve, reject) {
+          if (query.action === 'update') {
+            const performUpdate = () => {
+              const row = remoteRowsById.get(query.filters.id);
+              if (row && (!query.filters.conversation_id || row.conversation_id === query.filters.conversation_id)) {
+                Object.assign(row, query.updatePatch || {});
+              }
+              return { data: row || null, error: null };
+            };
+            return (deferredUpdate ? deferredUpdate.promise : Promise.resolve().then(performUpdate)).then(resolve, reject);
+          }
+          const filteredRows = [...remoteRowsById.values()].filter(row => Object.entries(query.filters).every(([key, value]) => {
+            if (key.startsWith('!')) return row[key.slice(1)] !== value;
+            if (key.startsWith('is:')) return (row[key.slice(3)] ?? null) === value;
+            if (key === 'metadata->>bucket') return row.metadata?.bucket === value;
+            if (key === 'metadata->>path') return row.metadata?.path === value;
+            return row[key] === value;
+          }));
+          const rows = query.limit ? filteredRows.slice(0, query.limit) : filteredRows;
+          return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
+        },
         insert(rows) { insertCalls += 1; query.action = 'insert'; query.insertedRows = rows; insertedRows.push(structuredClone(rows)); return query; },
         single() {
           if (firstDeferredInsert) {
@@ -358,11 +430,7 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
             ...row
           }, error: null });
         },
-        update() { updateCalls += 1; query.action = 'update'; return query; },
-        then(resolve, reject) {
-          const result = deferredUpdate ? deferredUpdate.promise : Promise.resolve({ data: null, error: null });
-          return result.then(resolve, reject);
-        }
+        update(patch) { updateCalls += 1; query.action = 'update'; query.updatePatch = patch; return query; }
       };
       return query;
     }
@@ -374,6 +442,17 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
     sessionStorage: makeStorage(),
     indexedDB: database.indexedDB,
     crypto: webcrypto,
+    carnetSupabaseConfig: { url: 'https://project.supabase.co' },
+    tus: tusUploadHandler ? {
+      Upload: class {
+        constructor(blob, options) { this.blob = blob; this.options = options; }
+        start() {
+          void Promise.resolve().then(() => tusUploadHandler({
+            blob: this.blob, options: this.options, storedMedia
+          })).catch(error => { void this.options.onError?.(error); });
+        }
+      }
+    } : undefined,
     IDBKeyRange: { only: value => ({ value }) },
     supabaseClient,
     normalizeMessage: message => ({
@@ -417,6 +496,7 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
     CustomEvent: class CustomEvent { constructor(type, options = {}) { this.type = type; this.detail = options.detail; } },
     TextEncoder,
     Response,
+    URL,
     setTimeout,
     clearTimeout,
     setImmediate
@@ -441,6 +521,7 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
     storedMedia,
     storageUploads,
     signedMediaUrls,
+    storageRemovals,
     realtime(payload) { return window.RealtimeModule.fire(payload); },
     elements
   };
@@ -1354,6 +1435,180 @@ function namedBlob(content, type, name) {
   return blob;
 }
 
+async function queueOfflineVideo(database = makePersistentIndexedDB(), storage = new Map()) {
+  await seedAccount(database, storage, 'user-a');
+  const offline = makeApp({ database, storage, online: false, getSessionError: new Error('offline') });
+  await offline.window.MessageModule.initialize();
+  const file = namedBlob('video bytes', 'video/mp4', 'clip.mp4');
+  const result = await offline.window.MessageModule.sendMediaFiles([file], 'video', null, [12]);
+  assert.equal(result.messages.length, 1);
+  return { database, storage, offline, id: result.messages[0].id, file };
+}
+
+async function completeTusUpload({ blob, options, storedMedia }) {
+  storedMedia.set(`${options.metadata.bucketName}/${options.metadata.objectName}`, blob);
+  await options.onSuccess();
+}
+
+test('une vidéo en attente conserve son Blob dans le message et l’outbox', async () => {
+  const { database, offline, id } = await queueOfflineVideo();
+  const cached = database.getMessageRecord('user-a', 'conversation-user-a', id);
+  const queued = database.listOutbox('user-a', 'conversation-user-a')[0];
+  assert.equal(offline.window.MessageModule.getMessage(id).deliveryState, 'queued');
+  assert.equal(cached.metadata.localBlob.size > 0, true);
+  assert.equal(queued.message.metadata.localBlob.size, cached.metadata.localBlob.size);
+});
+
+test('une vidéo en cours de transfert conserve son Blob jusqu’à la confirmation', async () => {
+  const { database, storage, id } = await queueOfflineVideo();
+  const progress = makeDeferred();
+  const hold = makeDeferred();
+  let uploadOptions;
+  const uploading = makeApp({
+    database, storage, online: true, session: makeSession('user-a'),
+    tusUploadHandler: async ({ blob, options }) => {
+      uploadOptions = options;
+      options.onProgress(Math.max(1, Math.floor(blob.size / 2)), blob.size);
+      progress.resolve();
+      await hold.promise;
+    }
+  });
+  await uploading.window.MessageModule.initialize();
+  await progress.promise;
+  await settle();
+  assert.equal(uploading.window.MessageModule.getMessage(id).deliveryState, 'sending');
+  assert.ok(database.getMessageRecord('user-a', 'conversation-user-a', id).metadata.localBlob);
+  assert.ok(database.listOutbox('user-a', 'conversation-user-a')[0].message.metadata.localBlob);
+  await uploadOptions.onError(new Error('simulated interrupted upload'));
+  hold.resolve();
+  await settle();
+  assert.ok(database.getMessageRecord('user-a', 'conversation-user-a', id).metadata.localBlob);
+});
+
+test('une vidéo dont le téléversement échoue conserve son Blob pour la reprise', async () => {
+  const { database, storage, id } = await queueOfflineVideo();
+  const failed = makeApp({
+    database, storage, online: true, session: makeSession('user-a'),
+    tusUploadHandler: async ({ options }) => { await options.onError(new Error('simulated upload failure')); }
+  });
+  await failed.window.MessageModule.initialize();
+  await settle();
+  assert.equal(failed.window.MessageModule.getMessage(id).deliveryState, 'failed');
+  assert.ok(database.getMessageRecord('user-a', 'conversation-user-a', id).metadata.localBlob);
+  assert.ok(database.listOutbox('user-a', 'conversation-user-a')[0].message.metadata.localBlob);
+});
+
+test('une vidéo confirmée dans Storage et par UUID distant libère son Blob local', async () => {
+  const { database, storage, id } = await queueOfflineVideo();
+  const sent = makeApp({
+    database, storage, online: true, session: makeSession('user-a'),
+    tusUploadHandler: completeTusUpload
+  });
+  await sent.window.MessageModule.initialize();
+  await settle();
+  const row = sent.remoteRowsById.get(id);
+  assert.equal(row.id, id);
+  assert.equal(row.sender_id, 'user-a');
+  assert.equal(row.conversation_id, 'conversation-user-a');
+  assert.equal(sent.window.MessageModule.getMessage(id).deliveryState, 'sent');
+  const delivered = sent.window.MessageModule.getMessage(id);
+  const cached = database.getMessageRecord('user-a', 'conversation-user-a', id);
+  assert.equal(Object.hasOwn(delivered.metadata, 'localBlob'), false);
+  assert.equal(Object.hasOwn(cached.metadata, 'localBlob'), false);
+  assert.equal(Object.hasOwn(delivered, 'videoUploadUrl'), false);
+  assert.equal(Object.hasOwn(delivered, 'deliveryProgress'), false);
+  assert.equal(Object.hasOwn(cached, 'videoUploadUrl'), false);
+  assert.equal(Object.hasOwn(cached, 'deliveryProgress'), false);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', id), false);
+});
+
+test('une confirmation distante incertaine ne supprime pas le Blob vidéo', async () => {
+  const { database, storage, id } = await queueOfflineVideo();
+  const uncertain = makeApp({
+    database, storage, online: true, session: makeSession('user-a'),
+    tusUploadHandler: completeTusUpload,
+    insertHandler(rows, call, remoteRows) {
+      remoteRows.set(rows.id, { ...rows, id: rows.id, created_at: rows.created_at });
+      return { data: null, error: { status: 503, message: 'response lost after commit' } };
+    }
+  });
+  await uncertain.window.MessageModule.initialize();
+  await settle();
+  assert.equal(uncertain.remoteRowsById.has(id), true, 'la réponse perdue rend la confirmation ambiguë');
+  assert.ok(database.getMessageRecord('user-a', 'conversation-user-a', id).metadata.localBlob);
+  const queued = database.listOutbox('user-a', 'conversation-user-a')[0];
+  assert.ok(queued.message.metadata.localBlob);
+  assert.match(queued.videoStorageConfirmedFor, /couple-videos/);
+});
+
+test('une reprise de cache ne retire que les vidéos anciennes dont la ligne et l’objet Storage sont confirmés', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  const file = namedBlob('old video', 'video/mp4', 'old.mp4');
+  const id = 'old-confirmed-video';
+  const metadata = {
+    kind: 'video', bucket: 'couple-videos', path: `couple-user-a/user-a/${id}.mp4`,
+    name: file.name, mimeType: file.type, size: file.size, duration: 8
+  };
+  database.seedMessage('user-a', 'conversation-user-a', {
+    id, type: 'video', sender: 'me', text: 'old video', metadata: { ...metadata, localBlob: file },
+    createdAt: Date.now(), deliveryState: 'sent'
+  });
+  const app = makeApp({
+    database, storage, online: true, session: makeSession('user-a'),
+    messagesByUser: { 'user-a': [{
+      id, conversation_id: 'conversation-user-a', sender_id: 'user-a', content: 'old video',
+      message_type: 'video', metadata, created_at: new Date().toISOString()
+    }] }
+  });
+  app.storedMedia.set(`couple-videos/${metadata.path}`, file);
+  await app.window.MessageModule.initialize();
+  await settle();
+  assert.equal(Object.hasOwn(database.getMessageRecord('user-a', 'conversation-user-a', id).metadata, 'localBlob'), false);
+  assert.equal(Object.hasOwn(app.window.MessageModule.getMessage(id).metadata, 'localBlob'), false);
+});
+
+test('les blobs de photos, musique et stickers sont conservés par l’accusé de réception vidéo', async () => {
+  const app = await seedAccount(makePersistentIndexedDB(), new Map(), 'user-a');
+  const cases = [
+    { type: 'image', file: namedBlob('photo', 'image/jpeg', 'photo.jpg') },
+    { type: 'music', file: namedBlob('music', 'audio/mpeg', 'music.mp3') },
+    { type: 'sticker', file: namedBlob('sticker', 'image/png', 'sticker.png') }
+  ];
+  for (const item of cases) {
+    const sent = await app.window.MessageModule.sendMediaFiles([item.file], item.type);
+    await settle();
+    const message = app.window.MessageModule.getMessage(sent.messages[0].id);
+    assert.equal(message.type, item.type);
+    assert.equal(message.metadata.localBlob.size, item.file.size);
+  }
+  const voice = await app.window.MessageModule.sendVoiceMessage('data:audio/webm;base64,AQID', 1);
+  await settle();
+  assert.equal(app.window.MessageModule.getMessage(voice.message.id).type, 'voice');
+});
+
+test('un échec de nettoyage IndexedDB conserve ensemble le Blob et l’outbox vidéo', async () => {
+  const database = makePersistentIndexedDB();
+  const { storage, id } = await queueOfflineVideo(database);
+  const cleanupFailure = makeApp({
+    database, storage, online: true, session: makeSession('user-a'),
+    tusUploadHandler: completeTusUpload,
+    insertHandler(rows, call, remoteRows) {
+      const confirmed = { ...rows, id: rows.id, created_at: rows.created_at };
+      remoteRows.set(confirmed.id, confirmed);
+      database.failNextWrite();
+      return { data: confirmed, error: null };
+    }
+  });
+  await cleanupFailure.window.MessageModule.initialize();
+  await settle();
+  assert.ok(database.getMessageRecord('user-a', 'conversation-user-a', id).metadata.localBlob);
+  assert.ok(database.listOutbox('user-a', 'conversation-user-a')[0].message.metadata.localBlob);
+  assert.equal(database.hasOutbox('user-a', 'conversation-user-a', id), true);
+  assert.equal(cleanupFailure.remoteRowsById.has(id), true, 'la ligne distante est confirmée malgré l’échec local');
+});
+
 test('plusieurs photos hors ligne sont persistées et envoyées une seule fois après réouverture', async () => {
   const database = makePersistentIndexedDB();
   const storage = new Map();
@@ -1579,4 +1834,293 @@ test('un média reçu utilise une URL signée au rendu et conserve seulement le 
   assert.equal(app.window.MessageModule.getMessage('received-music').metadata.localBlob.size, audio.size);
   assert.equal(app.window.MessageModule.getMessage('received-music').metadata.signedUrl, undefined);
   assert.equal(app.signedMediaUrls.length, 1, 'la mise en cache du fichier ne recrée ni ne persiste l’URL signée');
+});
+
+const CLEANUP_MESSAGE_UUID = '11111111-1111-4111-8111-111111111111';
+
+function storageMessageFixture(kind, overrides = {}) {
+  const bucket = ({ image: 'couple-photos', sticker: 'couple-photos', music: 'couple-music', video: 'couple-videos' })[kind];
+  const extension = ({ image: 'jpg', sticker: 'png', music: 'mp3', video: 'mp4' })[kind];
+  const metadata = {
+    kind, bucket, path: `couple-user-a/user-a/${CLEANUP_MESSAGE_UUID}.${extension}`,
+    name: `item.${extension}`, mimeType: kind === 'image' ? 'image/jpeg' : kind === 'sticker' ? 'image/png' : kind === 'music' ? 'audio/mpeg' : 'video/mp4',
+    size: 123, ...(kind === 'video' ? { duration: 4 } : {}), ...(kind === 'sticker' ? { stickerId: 'sticker-1', category: 'love', title: 'Love' } : {}),
+    ...overrides
+  };
+  return {
+    id: CLEANUP_MESSAGE_UUID, conversation_id: 'conversation-user-a', sender_id: 'user-a',
+    content: 'media', message_type: kind === 'music' ? 'audio' : kind, metadata,
+    deleted_at: null, created_at: '2026-01-01T00:00:00Z'
+  };
+}
+
+async function initializedStorageMessage(kind, options = {}) {
+  const database = options.database || makePersistentIndexedDB();
+  const row = storageMessageFixture(kind, options.metadataOverrides);
+  const app = makeApp({
+    database, storage: new Map(), online: true, session: makeSession('user-a'),
+    messagesByUser: { 'user-a': [row, ...(options.extraRows || [])] },
+    remoteRowsById: new Map([[row.id, row], ...(options.extraRows || []).map(extra => [extra.id, extra])]),
+    deferredUpdate: options.deferredUpdate || null,
+    storageRemoveHandler: options.storageRemoveHandler || null
+  });
+  await app.window.MessageModule.initialize();
+  await settle();
+  return { app, database, row };
+}
+
+for (const kind of ['image', 'music', 'sticker', 'video']) {
+  test(`la suppression globale d’un ${kind} nettoie son objet dans le bucket correspondant`, async () => {
+    const { app, database, row } = await initializedStorageMessage(kind);
+    const deleted = await app.window.MessageModule.deleteMessage(row.id, true);
+    assert.equal(deleted?.deletedForEveryone, true);
+    assert.deepEqual(app.storageRemovals, [{ bucket: row.metadata.bucket, paths: [row.metadata.path] }]);
+    assert.equal(database.listStore('storage_cleanup').length, 0);
+    assert.ok(app.remoteRowsById.get(row.id).deleted_at);
+  });
+}
+
+test('un échec Storage garde une tâche durable et une nouvelle tentative après redémarrage réussit', async () => {
+  let removeAttempts = 0;
+  const removeHandler = async () => {
+    removeAttempts += 1;
+    return removeAttempts === 1
+      ? { data: null, error: { message: 'temporary failure' } }
+      : { data: [], error: null };
+  };
+  const first = await initializedStorageMessage('image', { storageRemoveHandler: removeHandler });
+  assert.ok((await first.app.window.MessageModule.deleteMessage(first.row.id, true))?.deletedForEveryone);
+  assert.equal(first.database.listStore('storage_cleanup').length, 1);
+  first.database.setStorageCleanupNextAttemptAt(first.row.id, 0);
+
+  const reopened = makeApp({
+    database: first.database, storage: new Map(), online: true, session: makeSession('user-a'),
+    messagesByUser: { 'user-a': [first.app.remoteRowsById.get(first.row.id)] },
+    remoteRowsById: first.app.remoteRowsById,
+    storageRemoveHandler: removeHandler
+  });
+  await reopened.window.MessageModule.initialize();
+  await settle();
+  assert.equal(removeAttempts, 2);
+  assert.equal(first.database.listStore('storage_cleanup').length, 0);
+});
+
+test('un objet encore référencé par un autre message n’est pas supprimé', async () => {
+  const row = storageMessageFixture('image');
+  const other = { ...row, id: '22222222-2222-4222-8222-222222222222', content: 'référence partagée', deleted_at: null };
+  const { app, database } = await initializedStorageMessage('image', { extraRows: [other] });
+  assert.ok(await app.window.MessageModule.deleteMessage(row.id, true));
+  assert.equal(app.storageRemovals.length, 0);
+  assert.equal(database.listStore('storage_cleanup').length, 0);
+  assert.equal(app.remoteRowsById.get(other.id).deleted_at, null);
+});
+
+test('un chemin associé à un autre utilisateur ou couple bloque suppression et nettoyage', async () => {
+  for (const path of [
+    `couple-user-a/user-b/${CLEANUP_MESSAGE_UUID}.jpg`,
+    `couple-other/user-a/${CLEANUP_MESSAGE_UUID}.jpg`
+  ]) {
+    const { app, database, row } = await initializedStorageMessage('image', { metadataOverrides: { path } });
+    assert.ok(await app.window.MessageModule.deleteMessage(row.id, true));
+    assert.ok(app.remoteRowsById.get(row.id).deleted_at, 'le message garde le comportement global de suppression existant');
+    assert.equal(app.storageRemovals.length, 0);
+    assert.equal(database.listStore('storage_cleanup').length, 0);
+  }
+});
+
+test('supprimer pour vous reste local et ne crée aucune tâche ni suppression Storage', async () => {
+  const { app, database, row } = await initializedStorageMessage('video');
+  assert.equal((await app.window.MessageModule.deleteMessage(row.id, false)).deletedForMe, true);
+  assert.equal(app.remoteRowsById.get(row.id).deleted_at, null);
+  assert.equal(app.storageRemovals.length, 0);
+  assert.equal(database.listStore('storage_cleanup').length, 0);
+});
+
+test('un échec de suppression distante conserve le message et retire la tâche préparée', async () => {
+  const { app, database, row } = await initializedStorageMessage('music', {
+    deferredUpdate: { promise: Promise.resolve({ data: null, error: { message: 'remote update failed' } }) }
+  });
+  assert.equal(await app.window.MessageModule.deleteMessage(row.id, true), null);
+  assert.equal(app.remoteRowsById.get(row.id).deleted_at, null);
+  assert.equal(app.window.MessageModule.getMessage(row.id).deletedForEveryone, false);
+  assert.equal(app.storageRemovals.length, 0);
+  assert.equal(database.listStore('storage_cleanup').length, 0);
+});
+
+function makeTusHttpError(status, method = 'PATCH') {
+  const error = new Error(`TUS HTTP ${status}`);
+  error.originalResponse = { getStatus: () => status };
+  error.originalRequest = { getMethod: () => method };
+  return error;
+}
+
+async function failQueuedVideo(error, { uploadUrl = null, tusUploadHandler = null } = {}) {
+  const queued = await queueOfflineVideo();
+  const { database, storage, id } = queued;
+  if (uploadUrl) database.updateOutbox('user-a', 'conversation-user-a', id, { videoUploadUrl: uploadUrl });
+  let attempts = 0;
+  let observedUploadUrl = undefined;
+  const app = makeApp({
+    database, storage, online: true, session: makeSession('user-a'),
+    tusUploadHandler: tusUploadHandler || (async ({ options }) => {
+      attempts += 1;
+      observedUploadUrl = options.uploadUrl;
+      await options.onError(error);
+    })
+  });
+  await app.window.MessageModule.initialize();
+  await settle();
+  return { ...queued, app, attempts: () => attempts, observedUploadUrl, entry: database.listOutbox('user-a', 'conversation-user-a')[0] };
+}
+
+test('TUS HTTP 400 devient un échec permanent sans reprise automatique', async () => {
+  const failed = await failQueuedVideo(makeTusHttpError(400));
+  assert.equal(failed.attempts(), 1);
+  assert.equal(failed.entry.videoErrorStatus, 400);
+  assert.equal(failed.entry.videoErrorCategory, 'request_rejected');
+  assert.equal(failed.entry.videoRetryBlocked, true);
+  assert.equal(failed.app.pendingTimers(), 0);
+  assert.ok(failed.database.getMessageRecord('user-a', 'conversation-user-a', failed.id).metadata.localBlob);
+});
+
+test('TUS HTTP 401 demande une reconnexion et 403 reste un refus manuel', async () => {
+  const unauthorized = await failQueuedVideo(makeTusHttpError(401), { uploadUrl: 'https://tus.invalid/session-401' });
+  assert.equal(unauthorized.entry.videoErrorCategory, 'auth_required');
+  assert.equal(unauthorized.entry.videoRetryBlocked, true);
+  assert.equal(unauthorized.entry.videoUploadUrl, 'https://tus.invalid/session-401');
+  assert.equal(unauthorized.app.pendingTimers(), 0);
+
+  const forbidden = await failQueuedVideo(makeTusHttpError(403));
+  assert.equal(forbidden.entry.videoErrorCategory, 'permission_denied');
+  assert.equal(forbidden.entry.videoRetryBlocked, true);
+  assert.equal(forbidden.app.pendingTimers(), 0);
+});
+
+test('TUS HTTP 408 autorise une reprise temporisée', async () => {
+  const failed = await failQueuedVideo(makeTusHttpError(408));
+  assert.equal(failed.entry.videoErrorCategory, 'request_timeout');
+  assert.equal(failed.entry.videoRetryBlocked, false);
+  assert.ok(failed.entry.nextAttemptAt > Date.now());
+  assert.equal(failed.app.pendingTimers(), 1);
+});
+
+test('TUS HTTP 413 et 415 sont permanents et gardent le Blob', async () => {
+  for (const [status, category] of [[413, 'file_too_large'], [415, 'unsupported_media']]) {
+    const failed = await failQueuedVideo(makeTusHttpError(status));
+    assert.equal(failed.entry.videoErrorStatus, status);
+    assert.equal(failed.entry.videoErrorCategory, category);
+    assert.equal(failed.entry.videoRetryBlocked, true);
+    assert.equal(failed.app.pendingTimers(), 0);
+    assert.ok(failed.database.getMessageRecord('user-a', 'conversation-user-a', failed.id).metadata.localBlob);
+  }
+});
+
+test('TUS HTTP 429 et 5xx autorisent des reprises différées avec statut conservé', async () => {
+  for (const [status, category] of [[429, 'rate_limited'], [503, 'server_temporary']]) {
+    const failed = await failQueuedVideo(makeTusHttpError(status));
+    assert.equal(failed.entry.videoErrorStatus, status);
+    assert.equal(failed.entry.videoErrorCategory, category);
+    assert.equal(failed.entry.videoRetryBlocked, false);
+    assert.ok(failed.entry.nextAttemptAt > Date.now());
+    assert.equal(failed.app.pendingTimers(), 1);
+  }
+});
+
+test('une erreur réseau TUS sans statut reste temporaire et conserve l’URL de reprise', async () => {
+  const failed = await failQueuedVideo(new TypeError('Network connection lost'), { uploadUrl: 'https://tus.invalid/session-network' });
+  assert.equal(failed.entry.videoErrorCategory, 'network_temporary');
+  assert.equal(failed.entry.videoErrorStatus, null);
+  assert.equal(failed.entry.videoRetryBlocked, false);
+  assert.equal(failed.entry.videoUploadUrl, 'https://tus.invalid/session-network');
+  assert.ok(failed.entry.nextAttemptAt > Date.now());
+});
+
+test('une URL TUS est invalidée uniquement après un 404 ou 410 sur une reprise explicite', async () => {
+  for (const status of [404, 410]) {
+    const expired = await failQueuedVideo(makeTusHttpError(status, 'PATCH'), { uploadUrl: `https://tus.invalid/expired-${status}` });
+    assert.equal(expired.observedUploadUrl, `https://tus.invalid/expired-${status}`);
+    assert.equal(expired.entry.videoErrorCategory, 'resume_resource_expired');
+    assert.equal(expired.entry.videoUploadUrl, null);
+    assert.equal(expired.entry.videoRetryBlocked, false);
+  }
+
+  const endpointError = await failQueuedVideo(makeTusHttpError(404, 'POST'));
+  assert.equal(endpointError.entry.videoErrorCategory, 'request_rejected');
+  assert.equal(endpointError.entry.videoRetryBlocked, true);
+});
+
+test('les reprises automatiques vidéo sont plafonnées et le compteur persiste après redémarrage', async () => {
+  const queued = await queueOfflineVideo();
+  let attempts = 0;
+  const makeFailingApp = () => makeApp({
+    database: queued.database, storage: queued.storage, online: true, session: makeSession('user-a'),
+    tusUploadHandler: async ({ options }) => { attempts += 1; await options.onError(makeTusHttpError(500)); }
+  });
+  const app = makeFailingApp();
+  await app.window.MessageModule.initialize(); await settle();
+  const retryDelays = [queued.database.listOutbox('user-a', 'conversation-user-a')[0].nextAttemptAt - Date.now()];
+  for (let i = 2; i <= 6; i += 1) {
+    queued.database.updateOutbox('user-a', 'conversation-user-a', queued.id, { nextAttemptAt: 0 });
+    await app.emit('online'); await settle();
+    retryDelays.push(queued.database.listOutbox('user-a', 'conversation-user-a')[0].nextAttemptAt - Date.now());
+  }
+  let entry = queued.database.listOutbox('user-a', 'conversation-user-a')[0];
+  assert.equal(attempts, 6, 'un envoi initial, puis au maximum cinq reprises automatiques');
+  assert.equal(entry.videoAutomaticAttempts, 6);
+  assert.equal(entry.videoRetryBlocked, true);
+  assert.ok(retryDelays.slice(1, 5).every((delay, index) => delay > retryDelays[index]), 'le délai de reprise augmente à chaque reprise autorisée');
+  assert.ok(retryDelays[5] <= 0, 'aucun nouveau délai automatique après épuisement du plafond');
+  assert.ok(queued.database.getMessageRecord('user-a', 'conversation-user-a', queued.id).metadata.localBlob);
+
+  queued.database.updateOutbox('user-a', 'conversation-user-a', queued.id, { nextAttemptAt: 0 });
+  const reopened = makeFailingApp();
+  await reopened.window.MessageModule.initialize(); await settle();
+  entry = queued.database.listOutbox('user-a', 'conversation-user-a')[0];
+  assert.equal(attempts, 6, 'l’ouverture ne redémarre pas automatiquement une file épuisée');
+  assert.equal(entry.videoAutomaticAttempts, 6);
+  assert.ok(queued.database.getMessageRecord('user-a', 'conversation-user-a', queued.id).metadata.localBlob);
+});
+
+test('une nouvelle tentative manuelle réinitialise le plafond et peut envoyer la vidéo', async () => {
+  const queued = await queueOfflineVideo();
+  let attempts = 0;
+  const app = makeApp({
+    database: queued.database, storage: queued.storage, online: true, session: makeSession('user-a'),
+    tusUploadHandler: async ({ blob, options, storedMedia }) => {
+      attempts += 1;
+      if (attempts === 1) await options.onError(makeTusHttpError(413));
+      else await completeTusUpload({ blob, options, storedMedia });
+    }
+  });
+  await app.window.MessageModule.initialize(); await settle();
+  const retry = await app.window.MessageModule.retryQueuedMessage(queued.id);
+  await settle();
+  assert.equal(retry.status, 'queued');
+  assert.equal(attempts, 2);
+  assert.equal(queued.database.hasOutbox('user-a', 'conversation-user-a', queued.id), false);
+  assert.equal(app.window.MessageModule.getMessage(queued.id).deliveryState, 'sent');
+});
+
+test('l’échec vidéo conserve l’outbox et le Blob au redémarrage, sans altérer la reprise des images', async () => {
+  const failed = await failQueuedVideo(makeTusHttpError(415));
+  const reopened = makeApp({
+    database: failed.database, storage: failed.storage, online: true, session: makeSession('user-a'),
+    tusUploadHandler: async () => { throw new Error('une vidéo bloquée ne doit pas être relancée'); }
+  });
+  await reopened.window.MessageModule.initialize(); await settle();
+  assert.equal(failed.database.hasOutbox('user-a', 'conversation-user-a', failed.id), true);
+  assert.ok(failed.database.getMessageRecord('user-a', 'conversation-user-a', failed.id).metadata.localBlob);
+  assert.equal(failed.database.listOutbox('user-a', 'conversation-user-a')[0].videoErrorStatus, 415);
+
+  const image = await queueOfflineVideo();
+  const imageId = (await image.offline.window.MessageModule.sendMediaFiles([namedBlob('photo', 'image/jpeg', 'photo.jpg')], 'image')).messages[0].id;
+  const imageFailure = makeApp({
+    database: image.database, storage: image.storage, online: true, session: makeSession('user-a'),
+    storageUploadHandler: async () => ({ data: null, error: { statusCode: 400, message: 'invalid image request' } })
+  });
+  await imageFailure.window.MessageModule.initialize(); await settle();
+  const imageEntry = image.database.listOutbox('user-a', 'conversation-user-a').find(item => item.clientMessageId === imageId);
+  assert.ok(imageEntry);
+  assert.equal(Object.hasOwn(imageEntry, 'videoRetryBlocked'), false);
+  assert.equal(image.database.getMessageRecord('user-a', 'conversation-user-a', imageId).metadata.localBlob.size > 0, true);
 });

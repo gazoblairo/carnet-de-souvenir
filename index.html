@@ -12,13 +12,15 @@
   <script src="supabase.js"></script>
   <script src="js/phone-auth.js?v=20261205b"></script>
   <script src="js/realtime.js?v=20261203b"></script>
-  <script src="js/messages.js?v=20261205g"></script>
+  <script src="vendor/tus-js-client-4.3.1.min.js?v=20261206a"></script>
+  <script src="js/messages.js?v=20261206a"></script>
   <script src="js/stickers.js?v=20261205a"></script>
-  <script src="js/i18n.js?v=20261205c"></script>
+  <script src="js/i18n.js?v=20261206a"></script>
   <script src="js/app-lock.js?v=20261128b"></script>
   <script src="js/notifications.js?v=20261205a"></script>
   <script src="js/visual-customizer.js?v=20261126b"></script>
   <script src="js/storage-manager.js?v=20261202b"></script>
+  <script src="js/local-data-scope.js?v=20261207a"></script>
   <script>
     try {
       const lockSettings = JSON.parse(localStorage.getItem('carnet_app_lock') || 'null');
@@ -39,7 +41,9 @@
     try {
       const rawSettings = localStorage.getItem('carnet_settings');
       const parsed = rawSettings ? JSON.parse(rawSettings) : null;
-      const mode = parsed && ['dark', 'light', 'auto'].includes(parsed.theme) ? parsed.theme : 'dark';
+      const device = JSON.parse(localStorage.getItem('carnet_device_preferences_v1') || 'null');
+      const savedMode = device?.theme || parsed?.theme;
+      const mode = ['dark', 'light', 'auto'].includes(savedMode) ? savedMode : 'dark';
       const hour = new Date().getHours();
       const effective = mode === 'auto' ? (hour >= 6 && hour < 18 ? 'light' : 'dark') : mode;
       document.documentElement.setAttribute('data-theme', effective);
@@ -54,7 +58,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261205h">
+  <link rel="stylesheet" href="css/style.css?v=20261206a">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -288,6 +292,14 @@
                       </div>
                       <label class="messages-setting-field" for="conversationThemeSelect"><span data-i18n="chat.themeLabel">Thème de l’application</span><select id="conversationThemeSelect"><option value="dark" data-i18n="chat.themeDark">Sombre</option><option value="light" data-i18n="chat.themeLight">Clair</option><option value="auto" data-i18n="chat.themeAuto">Automatique</option></select></label>
                       <label class="messages-setting-field" for="messageBubbleColorSelect"><span data-i18n="chat.bubbleColorLabel">Couleur de vos bulles</span><select id="messageBubbleColorSelect"><option value="rose" data-i18n="chat.bubbleRose">Rose tendre</option><option value="plum" data-i18n="chat.bubblePlum">Prune</option><option value="berry" data-i18n="chat.bubbleBerry">Framboise</option><option value="sage" data-i18n="chat.bubbleSage">Vert sauge</option></select></label>
+                      <fieldset class="message-bubble-color-controls">
+                        <legend data-i18n="chat.customBubbleColors">Couleurs personnalisées</legend>
+                        <label class="messages-setting-field" for="messageBubbleColorSent"><span data-i18n="chat.sentBubbleColor">Messages envoyés</span><input id="messageBubbleColorSent" type="color" value="#ad456e" data-message-bubble-color="sent"></label>
+                        <label class="messages-setting-field" for="messageBubbleColorReceived"><span data-i18n="chat.receivedBubbleColor">Messages reçus</span><input id="messageBubbleColorReceived" type="color" value="#b87998" data-message-bubble-color="received"></label>
+                        <label class="messages-setting-field" for="messageBubbleColorSentVoice"><span data-i18n="chat.sentVoiceColor">Vocaux envoyés</span><input id="messageBubbleColorSentVoice" type="color" value="#8d365d" data-message-bubble-color="sentVoice"></label>
+                        <label class="messages-setting-field" for="messageBubbleColorReceivedVoice"><span data-i18n="chat.receivedVoiceColor">Vocaux reçus</span><input id="messageBubbleColorReceivedVoice" type="color" value="#985d7a" data-message-bubble-color="receivedVoice"></label>
+                      </fieldset>
+                      <button class="messages-settings-secondary" id="resetMessageBubbleColors" type="button" data-i18n="chat.resetBubbleColors">Réinitialiser les couleurs</button>
                       <button class="messages-settings-secondary" id="restoreMessageAppearance" type="button" data-i18n="chat.restoreAppearance">Restaurer l’apparence par défaut</button>
                     </section>
 
@@ -418,7 +430,7 @@
                       <h4 data-i18n="chat.media">Médias et fichiers</h4>
                       <button class="messages-settings-action" type="button" data-media-filter="image"><span data-i18n="chat.photos">🖼️ Photos</span> <span id="settingsPhotoCount">0</span></button>
                       <button class="messages-settings-action" type="button" data-media-filter="document"><span data-i18n="chat.files">📄 Fichiers</span> <span id="settingsFileCount">0</span></button>
-                      <button class="messages-settings-action" type="button" data-media-filter="video" disabled><span data-i18n="chat.videos">🎞️ Vidéos</span> <span id="settingsVideoCount">0</span></button>
+                      <button class="messages-settings-action" type="button" data-media-filter="video"><span data-i18n="chat.videos">🎞️ Vidéos</span> <span id="settingsVideoCount">0</span></button>
                       <button class="messages-settings-action" type="button" data-media-filter="link"><span data-i18n="chat.links">🔗 Liens partagés</span> <span id="settingsLinkCount">0</span></button>
                       <p class="messages-settings-note" id="messageStorageEstimate" role="status" aria-live="polite">Estimation du stockage de cette application indisponible.</p>
                       <p class="messages-settings-note" data-i18n="chat.downloadNote">Les téléchargements sont conservés à leur emplacement d’origine; aucun gestionnaire de téléchargement n’est disponible.</p>
@@ -520,9 +532,10 @@
               </div>
             </section>
             <div class="composer-area">
-              <button type="button" class="message-attachment-trigger" id="openMessageAttachments" aria-label="Ajouter une photo, une musique ou un sticker" title="Ajouter un média">+</button>
+              <button type="button" class="message-attachment-trigger" id="openMessageAttachments" aria-label="Ajouter une photo, une vidéo, une musique ou un sticker" title="Ajouter un média">+</button>
               <input type="file" id="messagePhotosInput" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,.jpg,.jpeg,.png,.gif,.webp,.avif" multiple hidden>
               <input type="file" id="messageMusicInput" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.opus" hidden>
+              <input type="file" id="messageVideosInput" accept="video/mp4,.mp4,video/webm,.webm" multiple hidden>
               <details class="message-emoji-picker">
                 <summary aria-label="Insérer un emoji" title="Emoji" data-i18n-attr="aria-label,title" data-i18n-aria-label="chat.insertEmoji" data-i18n-title="chat.insertEmoji">☺</summary>
                 <div class="messages-v2-quick-reactions" aria-label="Insérer une réaction" data-i18n-attr="aria-label" data-i18n-aria-label="chat.insertReaction">
@@ -1831,6 +1844,7 @@
     <h3>Ajouter à la conversation</h3>
     <div class="message-attachment-options">
       <button type="button" id="chooseMessagePhotos"><span aria-hidden="true">▧</span><span>Photos</span></button>
+      <button type="button" id="chooseMessageVideos"><span aria-hidden="true">▶</span><span data-i18n="chat.videos">Vidéos</span></button>
       <button type="button" id="chooseMessageMusic"><span aria-hidden="true">♫</span><span>Musique</span></button>
       <button type="button" id="chooseMessageStickers"><span aria-hidden="true">♡</span><span>Stickers</span></button>
     </div>
@@ -1912,6 +1926,6 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261205i"></script>
+  <script src="js/script.js?v=20261207a"></script>
 </body>
 </html>

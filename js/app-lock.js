@@ -181,7 +181,6 @@
     }
     if (storageKey !== LEGACY_STORAGE_KEY && !window.localStorage.getItem(storageKey)) {
       window.localStorage.setItem(storageKey, JSON.stringify(parsed));
-      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
     }
     return parsed;
   }
@@ -670,11 +669,9 @@
         securityKey = `carnet_app_lock_security${suffix}`;
         if (!window.localStorage.getItem(policyKey) && window.localStorage.getItem('carnet_app_lock_policy')) {
           window.localStorage.setItem(policyKey, window.localStorage.getItem('carnet_app_lock_policy'));
-          window.localStorage.removeItem('carnet_app_lock_policy');
         }
         if (!window.localStorage.getItem(lastUnlockKey) && window.localStorage.getItem('carnet_app_last_unlock')) {
           window.localStorage.setItem(lastUnlockKey, window.localStorage.getItem('carnet_app_last_unlock'));
-          window.localStorage.removeItem('carnet_app_last_unlock');
         }
       }
     } catch { /* Keep the legacy local-only key if pairing state is unavailable. */ }

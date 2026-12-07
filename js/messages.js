@@ -16,19 +16,25 @@
   let onlineRefreshPromise = null;
   const activeCacheTransactions = new Set();
   const MESSAGE_CACHE_DB = 'carnet-message-cache-db';
-  const MESSAGE_CACHE_VERSION = 3;
+  const MESSAGE_CACHE_VERSION = 4;
   const MESSAGE_CACHE_BLOCKED_TIMEOUT_MS = 3000;
   const OUTBOX_LEASE_MS = 30000;
   const OUTBOX_RETRY_BASE_MS = 1000;
   const OUTBOX_RETRY_MAX_MS = 60000;
+  const VIDEO_AUTOMATIC_RETRY_LIMIT = 5;
+  const STORAGE_CLEANUP_RETRY_BASE_MS = 5000;
+  const STORAGE_CLEANUP_RETRY_MAX_MS = 5 * 60 * 1000;
   const MEDIA_BUCKETS = Object.freeze({
     image: { bucket: 'couple-photos', maxBytes: 50 * 1024 * 1024 },
     music: { bucket: 'couple-music', maxBytes: 100 * 1024 * 1024 },
-    sticker: { bucket: 'couple-photos', maxBytes: 50 * 1024 * 1024 }
+    sticker: { bucket: 'couple-photos', maxBytes: 50 * 1024 * 1024 },
+    video: { bucket: 'couple-videos', maxBytes: 25 * 1024 * 1024 }
   });
   let messageCacheDbPromise = null;
   let outboxRetryTimer = null;
   let outboxRetryDelay = OUTBOX_RETRY_BASE_MS;
+  let storageCleanupRetryTimer = null;
+  const storageCleanupFlushPromises = new Map();
   const outboxFlushPromises = new Map();
 
   function captureOperationContext() {
@@ -127,6 +133,11 @@
             keyPath: ['userId', 'conversationId', 'clientMessageId']
           });
           outbox.createIndex('by_user_conversation', ['userId', 'conversationId'], { unique: false });
+        }
+        if (!db.objectStoreNames.contains('storage_cleanup')) {
+          db.createObjectStore('storage_cleanup', {
+            keyPath: ['userId', 'conversationId', 'messageId']
+          });
         }
       };
       request.onsuccess = () => {
@@ -324,10 +335,31 @@
     return type === 'audio' || type === 'voice' ? 'voice' : type;
   }
 
+  function validateVideoBatch(files) {
+    const selected = Array.from(files || []);
+    const errors = [];
+    const videoText = (key, fallback) => window.I18n?.t(`chat.${key}`) || fallback;
+    if (selected.length > 3) errors.push({ error: videoText('videoBatchCount', 'Vous pouvez envoyer au maximum 3 vidéos à la fois.') });
+    if (selected.reduce((total, file) => total + Number(file?.size || 0), 0) > 50 * 1024 * 1024) {
+      errors.push({ error: videoText('videoBatchSize', 'La sélection dépasse la limite totale de 50 Mio.') });
+    }
+    selected.forEach(file => {
+      const extension = String(file?.name || '').split('.').pop().toLowerCase();
+      const mimeType = String(file?.type || '').toLowerCase().split(';')[0];
+      const compatiblePair = (mimeType === 'video/mp4' && extension === 'mp4')
+        || (mimeType === 'video/webm' && extension === 'webm');
+      if (!compatiblePair) errors.push({ name: file?.name || '', error: videoText('videoUnsupported', 'Utilisez une vidéo MP4 ou WebM lisible par ce navigateur.') });
+      if (!Number(file?.size) || Number(file.size) > 25 * 1024 * 1024) {
+        errors.push({ name: file?.name || '', error: videoText('videoTooLarge', 'Chaque vidéo doit peser au maximum 25 Mio.') });
+      }
+    });
+    return { valid: errors.length === 0, errors };
+  }
+
   function normalizeStorageMetadata(metadata) {
     if (!metadata || typeof metadata !== 'object') return null;
     const { kind, bucket, path, name, mimeType, size } = metadata;
-    if (!['image', 'music', 'sticker'].includes(kind) || !bucket || !path) return null;
+    if (!MEDIA_BUCKETS[kind] || bucket !== MEDIA_BUCKETS[kind].bucket || !path) return null;
     const normalized = {
       kind, bucket, path,
       name: typeof name === 'string' ? name : '',
@@ -339,11 +371,187 @@
       normalized.category = typeof metadata.category === 'string' ? metadata.category : '';
       normalized.title = typeof metadata.title === 'string' ? metadata.title : normalized.name;
     }
+    if (kind === 'video') normalized.duration = Number.isFinite(Number(metadata.duration)) ? Number(metadata.duration) : null;
     return normalized;
   }
 
+  function validateStorageCleanupTarget(context, messageId, metadata) {
+    const normalized = normalizeStorageMetadata(metadata);
+    if (!normalized || !context?.userId || !context?.conversationId || !state.coupleId) return null;
+    const parts = normalized.path.split('/');
+    const filename = parts[2] || '';
+    const extension = filename.split('.').pop().toLowerCase();
+    const filenameId = filename.slice(0, -(extension.length + 1));
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    if (parts.length !== 3 || parts[0] !== state.coupleId || parts[1] !== context.userId
+      || !uuidPattern.test(String(messageId)) || filenameId.toLowerCase() !== String(messageId).toLowerCase()
+      || !/^[a-z0-9]{1,10}$/.test(extension) || parts.some(part => !part || part === '.' || part === '..')) return null;
+    return normalized;
+  }
+
+  function persistStorageCleanup(context, messageId, metadata) {
+    const target = validateStorageCleanupTarget(context, messageId, metadata);
+    if (!target) return Promise.resolve(false);
+    return openMessageCache().then(db => new Promise(resolve => {
+      if (!db || !isCurrentOperation(context)) return resolve(false);
+      try {
+        const transaction = db.transaction('storage_cleanup', 'readwrite');
+        transaction.objectStore('storage_cleanup').put({
+          userId: context.userId, conversationId: context.conversationId, messageId: String(messageId),
+          coupleId: state.coupleId, bucket: target.bucket, path: target.path, kind: target.kind,
+          metadata: target, createdAt: Date.now(), attempts: 0, nextAttemptAt: 0, leaseUntil: 0
+        });
+        transaction.oncomplete = () => resolve(true);
+        transaction.onerror = transaction.onabort = () => resolve(false);
+      } catch (error) {
+        console.warn('Could not persist Storage cleanup task:', error);
+        resolve(false);
+      }
+    }));
+  }
+
+  function removeStorageCleanupTask(context, messageId) {
+    return openMessageCache().then(db => new Promise(resolve => {
+      if (!db) return resolve(false);
+      try {
+        const transaction = db.transaction('storage_cleanup', 'readwrite');
+        transaction.objectStore('storage_cleanup').delete([context.userId, context.conversationId, String(messageId)]);
+        transaction.oncomplete = () => resolve(true);
+        transaction.onerror = transaction.onabort = () => resolve(false);
+      } catch { resolve(false); }
+    }));
+  }
+
+  function listStorageCleanupTasks(context) {
+    return openMessageCache().then(db => new Promise(resolve => {
+      if (!db) return resolve([]);
+      try {
+        const request = db.transaction('storage_cleanup', 'readonly').objectStore('storage_cleanup').getAll();
+        request.onsuccess = () => resolve((request.result || []).filter(item => item.userId === context.userId));
+        request.onerror = () => resolve([]);
+      } catch { resolve([]); }
+    }));
+  }
+
+  function scheduleStorageCleanupRetry(context, delay) {
+    if (storageCleanupRetryTimer !== null) window.clearTimeout(storageCleanupRetryTimer);
+    storageCleanupRetryTimer = window.setTimeout(() => {
+      storageCleanupRetryTimer = null;
+      void flushStorageCleanupQueue(context);
+    }, Math.max(1000, delay));
+  }
+
+  async function flushStorageCleanupQueue(context = captureOperationContext()) {
+    const flushKey = `${context.userId}:${context.conversationId}`;
+    if (storageCleanupFlushPromises.has(flushKey)) return storageCleanupFlushPromises.get(flushKey);
+    if (!isCurrentOperation(context)) return false;
+    const run = (async () => {
+      const tasks = await listStorageCleanupTasks(context);
+      for (const task of tasks) {
+        if (!isCurrentOperation(context)) return false;
+        if (task.nextAttemptAt > Date.now() || task.leaseUntil > Date.now()) {
+          scheduleStorageCleanupRetry(context, Math.max(1000, task.nextAttemptAt - Date.now(), task.leaseUntil - Date.now()));
+          continue;
+        }
+        const valid = validateStorageCleanupTarget(context, task.messageId, task.metadata);
+        if (!valid || task.coupleId !== state.coupleId || task.bucket !== valid.bucket || task.path !== valid.path
+          || !window.supabaseClient?.from || !window.supabaseClient?.storage?.from) continue;
+        try {
+          const leaseUntil = Date.now() + OUTBOX_LEASE_MS;
+          const db = await openMessageCache();
+          if (!db) return false;
+          const claim = await new Promise(resolve => {
+            const transaction = db.transaction('storage_cleanup', 'readwrite');
+            const store = transaction.objectStore('storage_cleanup');
+            const request = store.get([context.userId, context.conversationId, task.messageId]);
+            let claimed = false;
+            request.onsuccess = () => {
+              const current = request.result;
+              if (current && current.leaseUntil <= Date.now()) {
+                current.leaseUntil = leaseUntil;
+                store.put(current);
+                claimed = true;
+              }
+            };
+            transaction.oncomplete = () => resolve(claimed);
+            transaction.onerror = transaction.onabort = () => resolve(false);
+          });
+          if (!claim) continue;
+
+          const client = window.supabaseClient;
+          const { data: sessionData, error: sessionError } = await client.auth.getSession();
+          if (!isCurrentOperation(context) || sessionError || sessionData?.session?.user?.id !== context.userId) continue;
+          const { data: row, error: rowError } = await client.from('messages').select('id, conversation_id, sender_id, metadata, deleted_at')
+            .eq('id', task.messageId).eq('conversation_id', context.conversationId).maybeSingle();
+          if (!isCurrentOperation(context)) continue;
+          if (rowError || !row || !row.deleted_at) {
+            await releaseStorageCleanupTask(context, task, false);
+            continue;
+          }
+          if (String(row.id) !== task.messageId || row.conversation_id !== context.conversationId
+            || row.sender_id !== context.userId
+            || stableJson(normalizeStorageMetadata(row.metadata)) !== stableJson(valid)) {
+            await releaseStorageCleanupTask(context, task, true);
+            continue;
+          }
+          const references = await client.from('messages').select('id, deleted_at')
+            .eq('metadata->>bucket', valid.bucket).eq('metadata->>path', valid.path)
+            .neq('id', task.messageId).is('deleted_at', null).limit(1);
+          if (!isCurrentOperation(context) || references.error) {
+            await releaseStorageCleanupTask(context, task, false);
+            continue;
+          }
+          const shared = (references.data || []).length > 0;
+          if (shared) {
+            await removeStorageCleanupTask(context, task.messageId);
+            continue;
+          }
+          const { error: removeError } = await client.storage.from(valid.bucket).remove([valid.path]);
+          if (!isCurrentOperation(context)) return false;
+          if (removeError) await releaseStorageCleanupTask(context, task, false);
+          else await removeStorageCleanupTask(context, task.messageId);
+        } catch (error) {
+          console.warn('Storage cleanup task will be retried:', error);
+          await releaseStorageCleanupTask(context, task, false);
+        }
+      }
+      return true;
+    })();
+    const tracked = run.finally(() => {
+      if (storageCleanupFlushPromises.get(flushKey) === tracked) storageCleanupFlushPromises.delete(flushKey);
+    });
+    storageCleanupFlushPromises.set(flushKey, tracked);
+    return tracked;
+  }
+
+  async function releaseStorageCleanupTask(context, task, permanent) {
+    const db = await openMessageCache();
+    if (!db) return false;
+    return new Promise(resolve => {
+      try {
+        const transaction = db.transaction('storage_cleanup', 'readwrite');
+        const store = transaction.objectStore('storage_cleanup');
+        const request = store.get([context.userId, context.conversationId, task.messageId]);
+        request.onsuccess = () => {
+          const current = request.result;
+          if (!current) return;
+          if (permanent) store.delete([context.userId, context.conversationId, task.messageId]);
+          else {
+            current.attempts = Number(current.attempts || 0) + 1;
+            current.nextAttemptAt = Date.now() + Math.min(STORAGE_CLEANUP_RETRY_BASE_MS * (2 ** Math.min(current.attempts - 1, 6)), STORAGE_CLEANUP_RETRY_MAX_MS);
+            current.leaseUntil = 0;
+            store.put(current);
+            scheduleStorageCleanupRetry(context, current.nextAttemptAt - Date.now());
+          }
+        };
+        transaction.oncomplete = () => resolve(true);
+        transaction.onerror = transaction.onabort = () => resolve(false);
+      } catch { resolve(false); }
+    });
+  }
+
   function getSerializableMediaMetadata(message) {
-    if (!['image', 'music', 'sticker'].includes(message?.type)) return null;
+    if (!['image', 'music', 'sticker', 'video'].includes(message?.type)) return null;
     return normalizeStorageMetadata(message.metadata);
   }
 
@@ -384,6 +592,15 @@
     }
 
     const storage = window.supabaseClient?.storage?.from?.(metadata.bucket);
+    if (metadata.kind === 'video') {
+      const uploaded = await uploadQueuedVideo(context, entry, metadata, blob, storage);
+      if (!uploaded || !isCurrentOperation(context)) return false;
+      if (!await persistVideoStorageConfirmation(context, entry.clientMessageId, metadata)) {
+        throw new Error('Could not persist the confirmed video upload state.');
+      }
+      entry.videoStorageConfirmed = true;
+      return true;
+    }
     if (!storage?.upload) {
       const error = new Error('Le stockage privé des médias est indisponible.');
       error.status = 503;
@@ -411,7 +628,285 @@
     return true;
   }
 
-  async function createSignedMediaUrl(bucket, path) {
+  function persistVideoUploadState(context, messageId, patch) {
+    return openMessageCache().then(db => new Promise(resolve => {
+      if (!db || !isCurrentQueueContext(context)) return resolve(false);
+      let transaction;
+      try {
+        transaction = db.transaction(['outbox', 'messages'], 'readwrite');
+        const outbox = transaction.objectStore('outbox');
+        const request = outbox.get([context.userId, context.conversationId, messageId]);
+        request.onsuccess = () => {
+          if (!request.result || !isCurrentQueueContext(context)) return;
+          Object.assign(request.result, patch);
+          outbox.put(request.result);
+          const messageStore = transaction.objectStore('messages');
+          const cached = messageStore.get([context.userId, context.conversationId, String(messageId)]);
+          cached.onsuccess = () => {
+            if (!cached.result || !isCurrentQueueContext(context)) return;
+            const message = { ...cached.result.message, ...patch };
+            messageStore.put({ ...cached.result, message });
+          };
+        };
+        request.onerror = () => { try { transaction.abort(); } catch { /* Transaction already ended. */ } };
+        transaction.oncomplete = () => resolve(true);
+        transaction.onerror = transaction.onabort = () => resolve(false);
+      } catch (error) {
+        console.warn('Could not persist video upload progress:', error);
+        resolve(false);
+      }
+    }));
+  }
+
+  function persistVideoStorageConfirmation(context, messageId, expectedMetadata) {
+    return openMessageCache().then(db => new Promise(resolve => {
+      if (!db || !isCurrentQueueContext(context)) return resolve(false);
+      let transaction;
+      let saved = false;
+      try {
+        transaction = db.transaction('outbox', 'readwrite');
+        const store = transaction.objectStore('outbox');
+        const request = store.get([context.userId, context.conversationId, messageId]);
+        request.onsuccess = () => {
+          if (!isCurrentQueueContext(context)) {
+            try { transaction.abort(); } catch { /* The transaction may already be inactive. */ }
+            return;
+          }
+          const entry = request.result;
+          const metadata = normalizeStorageMetadata(entry?.row?.metadata);
+          if (!entry || String(entry.clientMessageId) !== String(messageId)
+            || String(entry.row?.id) !== String(messageId)
+            || entry.userId !== context.userId || entry.conversationId !== context.conversationId
+            || entry.row?.sender_id !== context.userId || entry.row?.conversation_id !== context.conversationId
+            || entry.message?.type !== 'video' || entry.row?.message_type !== 'video'
+            || metadata?.kind !== 'video'
+            || stableJson(metadata) !== stableJson(expectedMetadata)) return;
+          entry.videoStorageConfirmedFor = stableJson(metadata);
+          store.put(entry);
+          saved = true;
+        };
+        request.onerror = () => { try { transaction.abort(); } catch { /* Already inactive. */ } };
+        transaction.oncomplete = () => resolve(saved);
+        transaction.onerror = transaction.onabort = () => resolve(false);
+      } catch (error) {
+        console.warn('Could not persist video upload confirmation:', error);
+        resolve(false);
+      }
+    }));
+  }
+
+  function stripLocalVideoData(message) {
+    if (message?.type !== 'video') return message;
+    const { videoUploadUrl, videoStorageConfirmedFor, deliveryProgress, ...cleanMessage } = message;
+    if (!message.metadata || !Object.prototype.hasOwnProperty.call(message.metadata, 'localBlob')) return cleanMessage;
+    const { localBlob, ...metadata } = message.metadata;
+    return { ...cleanMessage, metadata };
+  }
+
+  function removeCachedConfirmedVideoBlob(context, messageId, expectedMetadata) {
+    return openMessageCache().then(db => new Promise(resolve => {
+      if (!db || !isCurrentOperation(context)) return resolve(false);
+      let transaction;
+      let messageLoaded = false;
+      let outboxLoaded = false;
+      let removed = false;
+      let settled = false;
+      const finish = value => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      try {
+        transaction = db.transaction(['messages', 'outbox'], 'readwrite');
+        const messageStore = transaction.objectStore('messages');
+        const messageRequest = messageStore.get([context.userId, context.conversationId, String(messageId)]);
+        const outboxRequest = transaction.objectStore('outbox')
+          .get([context.userId, context.conversationId, String(messageId)]);
+        const removeIfSafe = () => {
+          if (!messageLoaded || !outboxLoaded) return;
+          if (!isCurrentOperation(context)) {
+            try { transaction.abort(); } catch { /* The transaction may already be inactive. */ }
+            return;
+          }
+          const record = messageRequest.result;
+          const message = record?.message;
+          if (outboxRequest.result || message?.type !== 'video' || !message.metadata?.localBlob
+            || stableJson(normalizeStorageMetadata(message.metadata)) !== stableJson(expectedMetadata)) return;
+          messageStore.put({ ...record, message: stripLocalVideoData(message) });
+          removed = true;
+        };
+        messageRequest.onsuccess = () => { messageLoaded = true; removeIfSafe(); };
+        outboxRequest.onsuccess = () => { outboxLoaded = true; removeIfSafe(); };
+        messageRequest.onerror = outboxRequest.onerror = () => {
+          try { transaction.abort(); } catch { /* Already inactive. */ }
+        };
+        transaction.oncomplete = () => {
+          if (removed && isCurrentOperation(context)) {
+            state.messages = state.messages.map(message => String(message.id) === String(messageId)
+              && stableJson(normalizeStorageMetadata(message.metadata)) === stableJson(expectedMetadata)
+              ? stripLocalVideoData(message) : message);
+            notifyListeners();
+          }
+          finish(removed);
+        };
+        transaction.onerror = transaction.onabort = () => finish(false);
+      } catch (error) {
+        console.warn('Could not remove a confirmed local video copy:', error);
+        finish(false);
+      }
+    }));
+  }
+
+  async function cleanupConfirmedCachedVideos(context, rows) {
+    if (!isCurrentOperation(context) || !Array.isArray(rows) || !state.coupleId) return;
+    for (const row of rows) {
+      if (!isCurrentOperation(context)) return;
+      if (!row?.id || row.sender_id !== context.userId || row.conversation_id !== context.conversationId) continue;
+      const metadata = normalizeStorageMetadata(row.metadata);
+      if (metadata?.kind !== 'video') continue;
+      const pathParts = metadata.path.split('/');
+      if (pathParts.length !== 3 || pathParts[0] !== state.coupleId || pathParts[1] !== context.userId) continue;
+      const cached = state.messages.find(message => String(message.id) === String(row.id));
+      if (cached?.type !== 'video' || !cached.metadata?.localBlob
+        || stableJson(normalizeStorageMetadata(cached.metadata)) !== stableJson(metadata)) continue;
+      try {
+        const storage = window.supabaseClient?.storage?.from?.(metadata.bucket);
+        if (!await verifyStoredVideo(storage, metadata) || !isCurrentOperation(context)) continue;
+        await removeCachedConfirmedVideoBlob(context, row.id, metadata);
+      } catch (error) {
+        console.warn('Could not verify a cached sent video for local cleanup:', error);
+      }
+    }
+  }
+
+  async function verifyStoredVideo(storage, metadata) {
+    if (!storage?.list) return false;
+    const parts = metadata.path.split('/');
+    const fileName = parts.pop();
+    const folder = parts.join('/');
+    const { data, error } = await storage.list(folder, { search: fileName, limit: 100 });
+    if (error || !Array.isArray(data)) return false;
+    const object = data.find(item => item.name === fileName);
+    const storedSize = Number(object?.metadata?.size ?? object?.metadata?.contentLength ?? NaN);
+    const storedType = object?.metadata?.mimetype || object?.metadata?.contentType || '';
+    return !!object && storedSize === metadata.size && (!storedType || storedType === metadata.mimeType);
+  }
+
+  async function uploadQueuedVideo(context, entry, metadata, blob, storage) {
+    const TusUpload = window.tus?.Upload;
+    const config = window.carnetSupabaseConfig;
+    if (!TusUpload || !storage?.list || !config?.url || !window.supabaseClient?.auth?.getSession) {
+      throw new Error(window.I18n?.t('chat.videoUploadUnavailable') || 'Le téléversement vidéo reprenable est indisponible.');
+    }
+    if (await verifyStoredVideo(storage, metadata)) return true;
+    const sessionResult = await window.supabaseClient.auth.getSession();
+    const accessToken = sessionResult?.data?.session?.access_token;
+    if (sessionResult?.error || !accessToken) {
+      const error = new Error(window.I18n?.t('chat.videoSessionExpired') || 'La session a expiré. Reconnectez-vous pour reprendre la vidéo.');
+      error.status = 401;
+      error.category = 'auth_required';
+      throw error;
+    }
+    const projectUrl = new URL(config.url);
+    const endpointHost = projectUrl.hostname.endsWith('.supabase.co')
+      ? projectUrl.hostname.replace(/\.supabase\.co$/, '.storage.supabase.co')
+      : projectUrl.host;
+    const endpoint = `${projectUrl.protocol}//${endpointHost}/storage/v1/upload/resumable`;
+    let lastPersistedAt = 0;
+    const saveCheckpoint = async (patch, force = false) => {
+      if (!force && Date.now() - lastPersistedAt < 750) return;
+      lastPersistedAt = Date.now();
+      await persistVideoUploadState(context, entry.clientMessageId, patch);
+    };
+    const setVisibleProgress = (deliveryState, percent) => {
+      state.messages = state.messages.map(message => String(message.id) === String(entry.clientMessageId)
+        ? { ...message, deliveryState, deliveryProgress: percent } : message);
+      const bubble = Array.from(document.querySelectorAll('#modernMessagesList .message-bubble'))
+        .find(element => element.dataset.messageId === String(entry.clientMessageId));
+      const status = bubble?.querySelector('.message-delivery-status');
+      if (status) {
+        const rounded = Math.max(0, Math.min(99, Number(percent) || 0));
+        status.textContent = deliveryState === 'preparing'
+          ? (window.I18n?.t('chat.videoPreparing') || 'Préparation')
+          : (window.I18n?.t('chat.videoSending', { percent: rounded }) || `Envoi ${rounded}%`);
+        status.setAttribute('aria-label', status.textContent);
+      }
+    };
+    setVisibleProgress('preparing', Number(entry.deliveryProgress || 0));
+    await saveCheckpoint({ deliveryState: 'preparing' }, true);
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = async error => {
+        if (settled) return;
+        settled = true;
+        if (!error) {
+          setVisibleProgress('sending', 100);
+          await saveCheckpoint({ deliveryState: 'sending', deliveryProgress: 100 }, true);
+          resolve(true);
+          return;
+        }
+        const status = Number(error?.originalResponse?.getStatus?.() || error?.status || error?.statusCode || 0);
+        const requestMethod = String(error?.originalRequest?.getMethod?.() || '').toUpperCase();
+        const expiredResumeUrl = !!entry.videoUploadUrl && (status === 404 || status === 410)
+          && ['HEAD', 'PATCH'].includes(requestMethod);
+        const failure = classifyVideoUploadError(error, { status, expiredResumeUrl });
+        if (expiredResumeUrl) {
+          await saveCheckpoint({ videoUploadUrl: null, deliveryProgress: 0 }, true);
+        }
+        const reported = new Error(failure.userMessage);
+        reported.status = failure.status;
+        reported.code = error?.code || error?.name || undefined;
+        reported.category = failure.category;
+        reported.retryable = failure.retryable;
+        reported.invalidateTusUrl = expiredResumeUrl;
+        reject(reported);
+      };
+      const upload = new TusUpload(blob, {
+        endpoint,
+        uploadUrl: typeof entry.videoUploadUrl === 'string' ? entry.videoUploadUrl : undefined,
+        chunkSize: 6 * 1024 * 1024,
+        retryDelays: [0, 1500, 4000, 9000, 20000],
+        storeFingerprintForResuming: false,
+        removeFingerprintOnSuccess: false,
+        fingerprint: async () => `notre-carnet:${context.userId}:${context.conversationId}:${entry.clientMessageId}`,
+        headers: { authorization: `Bearer ${accessToken}` },
+        metadata: {
+          bucketName: metadata.bucket,
+          objectName: metadata.path,
+          contentType: metadata.mimeType,
+          cacheControl: '3600'
+        },
+        onAfterResponse: async (request, response) => {
+          const location = response.getHeader('Location');
+          if (location && request.getMethod() === 'POST') {
+            entry.videoUploadUrl = new URL(location, endpoint).href;
+            await saveCheckpoint({ videoUploadUrl: entry.videoUploadUrl }, true);
+          }
+        },
+        onProgress: (sent, total) => {
+          const percent = Math.min(99, Math.floor((sent / Math.max(total, 1)) * 100));
+          setVisibleProgress('sending', percent);
+          void saveCheckpoint({ deliveryState: 'sending', deliveryProgress: percent });
+        },
+        onSuccess: async () => {
+          try {
+            if (!await verifyStoredVideo(storage, metadata)) throw new Error(window.I18n?.t('chat.videoUploadUnconfirmed') || 'Supabase n’a pas confirmé le fichier vidéo complet.');
+            await finish();
+          } catch (error) { await finish(error); }
+        },
+        onError: async error => {
+          try {
+            if (await verifyStoredVideo(storage, metadata)) await finish();
+            else await finish(error);
+          } catch (verifyError) { await finish(verifyError || error); }
+        }
+      });
+      setVisibleProgress('sending', Number(entry.deliveryProgress || 0));
+      upload.start();
+    });
+  }
+
+  async function createSignedMediaUrl(bucket, path, options = {}) {
     const config = Object.values(MEDIA_BUCKETS).find(item => item.bucket === bucket);
     const context = captureOperationContext();
     if (!config || !path || !isCurrentOperation(context) || !state.coupleId
@@ -422,7 +917,10 @@
     const storage = window.supabaseClient?.storage?.from?.(bucket);
     if (!storage?.createSignedUrl) return null;
     try {
-      const { data, error } = await storage.createSignedUrl(path, 60 * 60);
+      const signedOptions = typeof options.download === 'string' && options.download
+        ? { download: options.download }
+        : undefined;
+      const { data, error } = await storage.createSignedUrl(path, 60 * 60, signedOptions);
       if (error || !isCurrentOperation(context)) return null;
       return typeof data?.signedUrl === 'string' ? data.signedUrl : null;
     } catch (error) {
@@ -465,7 +963,7 @@
     if (!isCurrentOperation(context) || !await verifyQueueDeliveryContext(context) || !isCurrentOperation(context)) return null;
     const message = state.messages.find(item => String(item.id) === String(messageId));
     const metadata = normalizeStorageMetadata(message?.metadata);
-    if (!metadata) return null;
+    if (!metadata || metadata.kind === 'video') return null;
     if (message.metadata.localBlob) return message.metadata.localBlob;
     const result = await window.supabaseClient.storage.from(metadata.bucket).download(metadata.path);
     if (!isCurrentOperation(context) || result.error || !result.data
@@ -743,7 +1241,7 @@
     return window.normalizeMessage({
       id: row.id || `${createdAt}-${Math.random().toString(36).slice(2, 8)}`,
       sender: senderId === state.userId ? 'me' : 'partner',
-      text: voiceSrc ? 'Note vocale' : row.content || (mediaMetadata?.name ? `${type === 'music' ? '🎵' : '📷'} ${mediaMetadata.name}` : ''),
+      text: voiceSrc ? 'Note vocale' : row.content || (mediaMetadata?.name ? `${type === 'music' ? '🎵' : type === 'video' ? '🎞️' : '📷'} ${mediaMetadata.name}` : ''),
       type,
       createdAt,
       time: new Date(createdAt).toLocaleTimeString(window.I18n?.getLocale() || 'fr-FR', { hour: '2-digit', minute: '2-digit' }),
@@ -804,9 +1302,24 @@
 
   async function acknowledgeOutboxEntry(context, entry, row) {
     if (!isCurrentOperation(context) || !serverRowMatchesOutbox(row, entry, context)) return false;
+    const isVideo = entry.message?.type === 'video' || entry.row?.message_type === 'video';
+    const entryVideoMetadata = normalizeStorageMetadata(entry.row?.metadata);
+    const entryVideoConfirmation = entry.videoStorageConfirmedFor;
+    const storageWasConfirmed = isVideo && entryVideoMetadata?.kind === 'video'
+      && entryVideoConfirmation === stableJson(entryVideoMetadata);
+    if (isVideo && !storageWasConfirmed) {
+      const metadata = normalizeStorageMetadata(entry.row?.metadata);
+      const storage = metadata?.kind === 'video'
+        ? window.supabaseClient?.storage?.from?.(metadata.bucket)
+        : null;
+      if (!metadata || !await verifyStoredVideo(storage, metadata) || !isCurrentOperation(context)) return false;
+      if (!await persistVideoStorageConfirmation(context, entry.clientMessageId, metadata) || !isCurrentOperation(context)) return false;
+      entry.videoStorageConfirmedFor = stableJson(metadata);
+    }
     const db = await openMessageCache();
     if (!db || !isCurrentOperation(context)) return false;
     let transaction;
+    let acknowledged = false;
     try {
       transaction = db.transaction(['messages', 'outbox'], 'readwrite');
       const outbox = transaction.objectStore('outbox');
@@ -818,25 +1331,40 @@
         }
         const stored = request.result;
         if (!stored || !serverRowMatchesOutbox(row, stored, context)) return;
+        const storedVideo = stored.message?.type === 'video' || stored.row?.message_type === 'video';
+        const storedVideoMetadata = normalizeStorageMetadata(stored.row?.metadata);
+        if (storedVideo && (storedVideoMetadata?.kind !== 'video'
+          || stored.videoStorageConfirmedFor !== stableJson(storedVideoMetadata))) return;
         const delivered = mapDbRowToMessage(row);
         delivered.deliveryState = 'sent';
         delivered.status = 'sent';
+        const merged = mergeMessages([stored.message], [delivered])[0];
         transaction.objectStore('messages').put({
           userId: context.userId,
           conversationId: context.conversationId,
           messageId: String(delivered.id),
-          message: mergeMessages([stored.message], [delivered])[0]
+          message: storedVideo ? stripLocalVideoData(merged) : merged
         });
         outbox.delete([context.userId, context.conversationId, entry.clientMessageId]);
+        acknowledged = true;
       };
       request.onerror = () => { try { transaction.abort(); } catch { /* Already inactive. */ } };
       await transactionResult(transaction);
       if (!isCurrentOperation(context)) return false;
+      if (!acknowledged) {
+        scheduleOutboxRetry();
+        return false;
+      }
+      if (isVideo) entry.message = stripLocalVideoData(entry.message);
       outboxRetryDelay = OUTBOX_RETRY_BASE_MS;
       const delivered = mapDbRowToMessage(row);
       delivered.deliveryState = 'sent';
       delivered.status = 'sent';
       state.messages = mergeMessages(state.messages, [delivered]);
+      if (isVideo) {
+        state.messages = state.messages.map(message => String(message.id) === String(entry.clientMessageId)
+          ? stripLocalVideoData(message) : message);
+      }
       notifyListeners();
       return true;
     } catch (error) {
@@ -876,7 +1404,48 @@
     return true;
   }
 
-  async function setOutboxFailure(context, entry, leaseOwner, error, retryable) {
+  function classifyVideoUploadError(error, { status: suppliedStatus = 0, expiredResumeUrl = false } = {}) {
+    const status = Number(suppliedStatus || error?.status || error?.statusCode || 0) || null;
+    if (error?.category && typeof error?.retryable === 'boolean') {
+      return { status, category: error.category, retryable: error.retryable, userMessage: String(error.message || '') };
+    }
+    let category = 'network_temporary';
+    let retryable = true;
+    let userMessage = window.I18n?.t('chat.videoTransferInterrupted') || 'Le transfert vidéo a été interrompu. Il sera repris dès que possible.';
+    if (expiredResumeUrl) {
+      category = 'resume_resource_expired';
+      retryable = true;
+      userMessage = window.I18n?.t('chat.videoResumeFailed') || 'La reprise du transfert a échoué. Réessayez l’envoi de la vidéo.';
+    } else if (status === 401 || error?.category === 'auth_required') {
+      category = 'auth_required';
+      retryable = false;
+      userMessage = window.I18n?.t('chat.videoSessionExpired') || 'La session a expiré. Reconnectez-vous pour reprendre la vidéo.';
+    } else if (status === 403) {
+      category = 'permission_denied';
+      retryable = false;
+      userMessage = window.I18n?.t('chat.videoFailed') || 'Échec de l’envoi vidéo.';
+    } else if (status === 413) {
+      category = 'file_too_large';
+      retryable = false;
+      userMessage = window.I18n?.t('chat.videoTooLarge') || 'La vidéo dépasse la taille autorisée.';
+    } else if (status === 415) {
+      category = 'unsupported_media';
+      retryable = false;
+      userMessage = window.I18n?.t('chat.videoUnsupported') || 'Le format vidéo n’est pas accepté.';
+    } else if (status === 400 || status === 404 || status === 410 || (status >= 400 && status < 500 && status !== 408 && status !== 429)) {
+      category = status === 422 ? 'validation_failed' : 'request_rejected';
+      retryable = false;
+      userMessage = window.I18n?.t('chat.videoFailed') || 'Échec de l’envoi vidéo.';
+    } else if (status === 408 || status === 429 || status >= 500) {
+      category = status === 408 ? 'request_timeout' : status === 429 ? 'rate_limited' : 'server_temporary';
+    } else if (error?.retryable === false) {
+      category = error?.category || 'validation_failed';
+      retryable = false;
+    }
+    return { status, category, retryable, userMessage };
+  }
+
+  async function setOutboxFailure(context, entry, leaseOwner, error, retryable, videoFailure = null) {
     if (!isCurrentOperation(context)) return false;
     const db = await openMessageCache();
     if (!db || !isCurrentOperation(context)) return false;
@@ -894,13 +1463,27 @@
         const stored = request.result;
         if (!stored || stored.leaseOwner !== leaseOwner) return;
         stored.attempts = (stored.attempts || 0) + 1;
+        if (videoFailure) {
+          stored.videoAutomaticAttempts = (stored.videoAutomaticAttempts || 0) + 1;
+          videoFailure.scheduleAutomatic = videoFailure.retryable
+            && stored.videoAutomaticAttempts <= VIDEO_AUTOMATIC_RETRY_LIMIT;
+          stored.videoRetryBlocked = !videoFailure.scheduleAutomatic;
+          stored.videoErrorStatus = videoFailure.status;
+          stored.videoErrorCategory = videoFailure.category;
+        }
         stored.leaseOwner = null;
         stored.leaseUntil = 0;
         stored.lastError = String(error?.message || error || 'Message delivery failed').slice(0, 240);
-        stored.nextAttemptAt = retryable
-          ? Date.now() + Math.min(OUTBOX_RETRY_BASE_MS * (2 ** Math.min(stored.attempts - 1, 6)), OUTBOX_RETRY_MAX_MS)
+        const shouldRetry = videoFailure ? videoFailure.scheduleAutomatic : retryable;
+        const retryAttempt = videoFailure ? stored.videoAutomaticAttempts : stored.attempts;
+        stored.nextAttemptAt = shouldRetry
+          ? Date.now() + Math.min(OUTBOX_RETRY_BASE_MS * (2 ** Math.min(retryAttempt - 1, 6)), OUTBOX_RETRY_MAX_MS)
           : 0;
-        failedMessage = { ...stored.message, deliveryState: 'failed' };
+        failedMessage = {
+          ...stored.message,
+          deliveryState: 'failed',
+          ...(videoFailure ? { deliveryErrorCategory: videoFailure.category, deliveryErrorStatus: videoFailure.status } : {})
+        };
         stored.message = failedMessage;
         outbox.put(stored);
         transaction.objectStore('messages').put({
@@ -967,6 +1550,7 @@
       const leaseOwner = createMessageUuid();
       for (const entry of entries.sort((a, b) => a.createdAt - b.createdAt)) {
         if (!isCurrentOperation(context)) return false;
+          if (entry.message?.type === 'video' && entry.videoRetryBlocked) continue;
         if (entry.nextAttemptAt > Date.now()) {
           scheduleOutboxRetry(entry.nextAttemptAt - Date.now());
           continue;
@@ -991,7 +1575,7 @@
         }
 
         try {
-          if (['image', 'music', 'sticker'].includes(entry.message?.type)) {
+          if (['image', 'music', 'sticker', 'video'].includes(entry.message?.type)) {
             await uploadQueuedMedia(context, entry);
             if (!isCurrentOperation(context)) return false;
             const deletedAfterUpload = await isLocallyDeleted(context.userId, context.conversationId, entry.clientMessageId);
@@ -1038,14 +1622,16 @@
             );
           }
 
-          const retryable = isRetryableInsertError(error);
-          const retained = await setOutboxFailure(context, entry, leaseOwner, error, retryable);
-          if (retryable && retained) scheduleOutboxRetry();
+          const videoFailure = entry.message?.type === 'video' ? classifyVideoUploadError(error) : null;
+          const retryable = videoFailure ? videoFailure.retryable : isRetryableInsertError(error);
+          const retained = await setOutboxFailure(context, entry, leaseOwner, error, retryable, videoFailure);
+          if ((videoFailure ? videoFailure.scheduleAutomatic : retryable) && retained) scheduleOutboxRetry();
         } catch (error) {
           if (!isCurrentOperation(context)) return false;
-          const retryable = isRetryableInsertError(error);
-          const retained = await setOutboxFailure(context, entry, leaseOwner, error, retryable);
-          if (retryable && retained) scheduleOutboxRetry();
+          const videoFailure = entry.message?.type === 'video' ? classifyVideoUploadError(error) : null;
+          const retryable = videoFailure ? videoFailure.retryable : isRetryableInsertError(error);
+          const retained = await setOutboxFailure(context, entry, leaseOwner, error, retryable, videoFailure);
+          if ((videoFailure ? videoFailure.scheduleAutomatic : retryable) && retained) scheduleOutboxRetry();
         }
       }
       return true;
@@ -1068,6 +1654,14 @@
     entry.message = message;
     entry.nextAttemptAt = 0;
     entry.lastError = null;
+    if (entry.message?.type === 'video') {
+      entry.videoAutomaticAttempts = 0;
+      entry.videoRetryBlocked = false;
+      entry.videoErrorStatus = null;
+      entry.videoErrorCategory = null;
+      delete message.deliveryErrorCategory;
+      delete message.deliveryErrorStatus;
+    }
     entry.leaseOwner = null;
     entry.leaseUntil = 0;
     const db = await openMessageCache();
@@ -1099,7 +1693,7 @@
     message.createdAt = createdAt;
     message.status = 'pending';
     message.deliveryState = 'queued';
-    if (['image', 'music', 'sticker'].includes(message.type)) {
+    if (['image', 'music', 'sticker', 'video'].includes(message.type)) {
       const config = MEDIA_BUCKETS[message.type];
       const file = message.metadata?.localBlob;
       const extension = String(message.metadata?.name || '').split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin';
@@ -1191,6 +1785,9 @@
     if (!isCurrentOperation(context)) return false;
     await cacheMessages(userId, conversationId, state.messages, context);
     if (!isCurrentOperation(context)) return true;
+    void cleanupConfirmedCachedVideos(context, data || []).catch(error => {
+      console.warn('Confirmed cached video cleanup was deferred:', error);
+    });
     await markPartnerMessagesRead(generation, context);
     return true;
   }
@@ -1291,7 +1888,7 @@
     }, replyId);
   }
 
-  async function sendMediaFiles(files, type, replyId = null) {
+  async function sendMediaFiles(files, type, replyId = null, videoDurations = []) {
     const config = MEDIA_BUCKETS[type];
     if (!config) throw new Error('Ce type de pièce jointe n’est pas pris en charge.');
     const context = captureOperationContext();
@@ -1300,12 +1897,23 @@
     }
     const selected = Array.from(files || []);
     if (!selected.length) return { saved: true, messages: [], errors: [] };
+    if (type === 'video') {
+      const validation = validateVideoBatch(selected);
+      const durations = Array.from(videoDurations || []);
+      if (durations.length !== selected.length || durations.some(duration => !Number.isFinite(Number(duration)) || Number(duration) <= 0 || Number(duration) > 90)) {
+        validation.errors.push({ error: window.I18n?.t('chat.videoTooLong') || 'Chaque vidéo doit durer au maximum 90 secondes.' });
+        validation.valid = false;
+      }
+      if (!validation.valid) return { saved: false, messages: [], errors: validation.errors };
+    }
     const messages = [];
     const errors = [];
     for (const file of selected) {
       const mimeType = String(file?.type || '').toLowerCase();
       const extension = String(file?.name || '').split('.').pop().toLowerCase();
-      const validType = type === 'sticker'
+      const validType = type === 'video'
+        ? ((mimeType === 'video/mp4' && extension === 'mp4') || (mimeType === 'video/webm' && extension === 'webm'))
+        : type === 'sticker'
         ? mimeType === 'image/png' && extension === 'png'
         : type === 'image'
         ? ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif'].includes(mimeType)
@@ -1313,22 +1921,27 @@
         : mimeType.startsWith('audio/')
           || ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus'].includes(extension);
       if (!file || !validType) {
-        errors.push({ name: file?.name || '', error: 'Format de fichier non pris en charge.' });
+        errors.push({ name: file?.name || '', error: type === 'video'
+          ? window.I18n?.t('chat.videoUnsupported') || 'Utilisez une vidéo MP4 ou WebM lisible par ce navigateur.'
+          : 'Format de fichier non pris en charge.' });
         continue;
       }
       if (!file.size || file.size > config.maxBytes) {
-        errors.push({ name: file.name || '', error: `Le fichier dépasse la limite de ${type === 'music' ? '100' : '50'} Mio ou est vide.` });
+        errors.push({ name: file.name || '', error: type === 'video'
+          ? window.I18n?.t('chat.videoTooLarge') || 'Chaque vidéo doit peser au maximum 25 Mio.'
+          : `Le fichier dépasse la limite de ${type === 'music' ? '100' : '50'} Mio ou est vide.` });
         continue;
       }
-      const inferredMime = type === 'sticker' ? 'image/png' : type === 'image'
+      const inferredMime = type === 'video' ? mimeType : type === 'sticker' ? 'image/png' : type === 'image'
         ? ({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif' }[extension] || mimeType)
         : ({ mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', opus: 'audio/ogg' }[extension] || mimeType);
       const localBlob = file.slice(0, file.size, inferredMime);
       const payload = {
-        text: type === 'sticker' ? `Sticker · ${file.name}` : type === 'image' ? `📷 ${file.name}` : `🎵 ${file.name}`,
+        text: type === 'video' ? `🎞️ ${file.name}` : type === 'sticker' ? `Sticker · ${file.name}` : type === 'image' ? `📷 ${file.name}` : `🎵 ${file.name}`,
         type,
         metadata: {
           name: file.name, mimeType: inferredMime, size: file.size, localBlob,
+          ...(type === 'video' ? { duration: Number(videoDurations[selected.indexOf(file)]) } : {}),
           ...(type === 'sticker' ? {
             stickerId: typeof file.stickerId === 'string' ? file.stickerId : '',
             category: typeof file.category === 'string' ? file.category : '',
@@ -1338,7 +1951,9 @@
       };
       try {
         const result = await queueMessageFromUser(payload, replyId, context);
-        if (!result.saved) errors.push({ name: file.name, error: 'Impossible d’enregistrer ce fichier dans la file locale.' });
+        if (!result.saved) errors.push({ name: file.name, error: type === 'video'
+          ? window.I18n?.t('chat.videoQueueSaveFailed') || 'Impossible d’enregistrer la vidéo dans la file locale.'
+          : 'Impossible d’enregistrer ce fichier dans la file locale.' });
         else messages.push(result.message);
       } catch (error) {
         errors.push({ name: file.name, error: String(error?.message || error) });
@@ -1399,7 +2014,51 @@
   async function deleteMessage(messageId, forEveryone = false) {
     if (forEveryone) {
       if (!await requireOnlineSession() || !messageId) return null;
-      return updateMessage(messageId, { deletedForEveryone: true });
+      const existing = state.messages.find(item => String(item.id) === String(messageId));
+      const metadata = normalizeStorageMetadata(existing?.metadata);
+      const context = captureOperationContext();
+      const target = metadata ? validateStorageCleanupTarget(context, messageId, metadata) : null;
+      if (metadata && !target) window.showToast?.('Le message sera supprimé, mais son fichier ne peut pas être nettoyé sans vérification sûre.');
+      if (target) {
+        if (existing?.deliveryState && existing.deliveryState !== 'sent') return null;
+        const remote = await window.supabaseClient.from('messages')
+          .select('id, conversation_id, sender_id, metadata, deleted_at')
+          .eq('id', messageId)
+          .eq('conversation_id', context.conversationId)
+          .maybeSingle();
+        if (!isCurrentOperation(context) || remote.error || !remote.data
+          || String(remote.data.id) !== String(messageId)
+          || remote.data.conversation_id !== context.conversationId
+          || remote.data.sender_id !== context.userId
+          || stableJson(normalizeStorageMetadata(remote.data.metadata)) !== stableJson(metadata)) return null;
+        if (!await persistStorageCleanup(context, messageId, metadata)) {
+          window.showToast?.('La tâche de nettoyage ne peut pas être enregistrée localement; la suppression globale est annulée.');
+          return null;
+        }
+      }
+      const deleted = await updateMessage(messageId, { deletedForEveryone: true });
+      if (!deleted) {
+        if (target) await removeStorageCleanupTask(context, messageId);
+        return null;
+      }
+      if (target) {
+        const confirmation = await window.supabaseClient.from('messages')
+          .select('id, conversation_id, sender_id, metadata, deleted_at')
+          .eq('id', messageId)
+          .eq('conversation_id', context.conversationId)
+          .maybeSingle();
+        if (!isCurrentOperation(context) || confirmation.error || !confirmation.data?.deleted_at
+          || stableJson(normalizeStorageMetadata(confirmation.data.metadata)) !== stableJson(metadata)
+          || String(confirmation.data.id) !== String(messageId)
+          || confirmation.data.conversation_id !== context.conversationId
+          || confirmation.data.sender_id !== context.userId) {
+          // Keep the durable task: the remote result may be delayed or ambiguous.
+          scheduleStorageCleanupRetry(context, STORAGE_CLEANUP_RETRY_BASE_MS);
+          return null;
+        }
+        await flushStorageCleanupQueue(context);
+      }
+      return deleted;
     }
     const context = captureOperationContext();
     if (!messageId || !context.userId || !context.conversationId || !state.ready) return null;
@@ -1619,6 +2278,7 @@
         if (!subscribed) throw new Error('Realtime subscription was cancelled before completion.');
         initializedUserId = userId;
         void flushOutgoingQueue(captureOperationContext());
+        void flushStorageCleanupQueue(captureOperationContext());
       } catch (error) {
         if (generation !== initializationGeneration) return;
         console.error('❌ MessageModule initialization failed:', error);
@@ -1677,6 +2337,7 @@
     sendTextMessage,
     sendVoiceMessage,
     sendMediaFiles,
+    validateVideoBatch,
     createSignedMediaUrl,
     cacheRemoteMedia,
     retryQueuedMessage,

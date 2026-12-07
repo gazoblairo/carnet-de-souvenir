@@ -54,11 +54,11 @@ test('le démarrage attend un état de session sûr mais pas les vérifications 
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261205h', 'js/script.js?v=20261205i', 'js/i18n.js?v=20261205c', 'js/messages.js?v=20261205g', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261206a', 'js/script.js?v=20261207a', 'js/local-data-scope.js?v=20261207a', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206a', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v117'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v119'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 
@@ -193,8 +193,8 @@ test('un appui extérieur ferme le menu sans laisser le clic ou Retour naviguer 
 
 test('le dernier message est affiché au rendu et un contrôle permet d’y revenir', () => {
   assert.match(html, /id="messagesJumpToLatest"/);
-  assert.match(script, /list\.scrollTop = preserveScroll \? previousScrollTop : list\.scrollHeight/);
-  assert.match(script, /if \(target === 'messages' && !messagesInitialLatestPositioned\)/);
+  assert.match(script, /preserveScroll \|\| !wasAtLatest \? previousScrollTop : list\.scrollHeight/);
+  assert.match(script, /target === 'messages' && !wasMessagesActive/);
   assert.match(script, /thread\.addEventListener\('scroll', updateMessagesJumpButton/);
   assert.match(script, /thread\.scrollTo\(\{ top: thread\.scrollHeight/);
 });
@@ -223,12 +223,35 @@ test('les animations vocales suivent la lecture réelle et cessent dès la pause
   assert.match(script, /attachment\?\.classList\.toggle\('is-playing', isPlaying\)/);
   assert.match(script, /classList\.toggle\('is-voice-playing', isPlaying\)/);
   assert.match(script, /currentTime \/ duration \* 100/);
-  assert.match(script, /\['loadedmetadata', 'durationchange', 'timeupdate', 'seeked'\]/);
+  assert.match(script, /\['loadedmetadata', 'durationchange', 'timeupdate', 'seeking', 'seeked', 'ended'\]/);
+  assert.match(script, /\['pause', 'ended', 'error'\]\.forEach\(type => voiceAudio\.addEventListener\(type, \(\) => \{\s*updateMessageVoiceProgress/);
   assert.match(script, /if \(activeVoicePlaybackAudio && activeVoicePlaybackAudio !== audio\) \{[\s\S]*?setMessageVoiceVisualState\(previousAudio, false\);[\s\S]*?previousAudio\.pause\(\)/);
   assert.match(css, /\.message-bubble\.is-voice-playing::after[\s\S]*?animation: messageVoiceSheen/);
-  assert.match(css, /\.message-voice-attachment\.is-playing::before[\s\S]*?animation: messageVoiceWavePulse/);
+  assert.doesNotMatch(css, /\.message-voice-attachment\.is-playing::before\s*\{[^}]*animation:/);
   assert.match(css, /\.message-reactions:not\(:empty\) > \.message-reaction-chip \{ animation: messageReactionArrive/);
   assert.match(css, /data-message-animations="false"[\s\S]*?animation: none !important/);
+});
+
+test('les quatre couleurs personnalisées sont distinctes et stockées dans l’espace du compte', () => {
+  for (const id of ['messageBubbleColorSent', 'messageBubbleColorReceived', 'messageBubbleColorSentVoice', 'messageBubbleColorReceivedVoice']) {
+    assert.match(html, new RegExp(`id="${id}" type="color"`));
+  }
+  for (const key of ['sent', 'received', 'sentVoice', 'receivedVoice']) {
+    assert.match(html, new RegExp(`data-message-bubble-color="${key}"`));
+  }
+  assert.match(script, /scope\.write\('bubbleColors', colors\)/);
+  assert.match(script, /context\.kind !== 'account'/);
+  assert.match(html, /id="resetMessageBubbleColors"/);
+  assert.match(script, /resetMessageBubbleColors'[\s\S]*?scope\.write\('bubbleColors', \{ \.\.\.MESSAGE_BUBBLE_COLOR_DEFAULTS \}\)/);
+  assert.match(html, /id="restoreMessageAppearance"/);
+  assert.match(css, /var\(--message-sent-color/);
+  assert.match(css, /var\(--message-received-voice-color/);
+  assert.match(css, /:root\[data-theme="dark"\] #messages \.message-bubble--their \.message-voice-attachment/);
+});
+
+test('le retour dans la conversation se replace instantanément sans déplacer le lecteur pendant le rendu', () => {
+  assert.match(script, /behavior: 'instant'/);
+  assert.match(script, /preserveScroll \|\| !wasAtLatest \? previousScrollTop : list\.scrollHeight/);
 });
 
 test('les réactions, sélections et bulles écrites n’ont que des transitions ou animations brèves', () => {
@@ -254,9 +277,9 @@ test('le second clic arrête et envoie le vocal via l’outbox existante', () =>
   assert.match(script, /function stopVoicePlaybackForMusicCommand\(\)/);
 });
 
-test('le filtre de liens partagés fonctionne et les médias indisponibles restent désactivés', () => {
+test('le filtre de liens partagés fonctionne et les vidéos sont disponibles dans les médias', () => {
   assert.match(html, /data-media-filter="link"[^>]*><span/);
   assert.match(script, /activeMessageMediaType === 'link' && !\/https\?:\\\/\\\/\/i\.test/);
   assert.match(script, /activeMessageMediaType !== 'link' && message\.type !== activeMessageMediaType/);
-  assert.match(html, /data-media-filter="video" disabled/);
+  assert.match(html, /data-media-filter="video"><span/);
 });

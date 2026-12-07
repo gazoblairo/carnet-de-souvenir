@@ -1,2 +1,5 @@
 [functions.webauthn]
 verify_jwt = true
+
+[functions.phone-auth]
+verify_jwt = false
