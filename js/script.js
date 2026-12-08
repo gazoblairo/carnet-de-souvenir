@@ -2207,6 +2207,8 @@ window.MessageReplyBridge = {
 let messageTypingTimer = null;
 let activeMessageView = 'all';
 let activeMessageMediaType = null;
+let messageVisibilityObserver = null;
+let messageReceiptVisibilityListenerBound = false;
 let messageSelectionMode = false;
 const selectedMessageIds = new Set();
 let messageReactionPaletteCloseTimer = null;
@@ -3065,7 +3067,7 @@ function normalizeMessage(message, index = 0) {
       type: 'text',
       createdAt: Date.now() + index,
       time: '',
-      status: 'read',
+      status: 'pending',
       reactions: {},
       pinned: false,
       favorite: false,
@@ -3087,8 +3089,10 @@ function normalizeMessage(message, index = 0) {
     type: message.type || 'text',
     createdAt,
     time: message.time || new Date(createdAt).toLocaleTimeString(window.I18n?.getLocale() || 'fr-FR', { hour: '2-digit', minute: '2-digit' }),
-    status: message.status || (sender === 'me' ? 'read' : 'sent'),
+    status: message.status || (sender === 'me' ? 'pending' : 'delivered'),
     deliveryState: message.deliveryState || null,
+    openedAt: message.openedAt || message.opened_at || null,
+    seenAt: message.seenAt || message.seen_at || message.readAt || null,
     deliveryProgress: Number.isFinite(Number(message.deliveryProgress)) ? Number(message.deliveryProgress) : 0,
     reactions: message.reactions || {},
     pinned: !!message.pinned,
@@ -3100,6 +3104,13 @@ function normalizeMessage(message, index = 0) {
     metadata: message.metadata || null,
     author: message.author || (sender === 'me' ? 'Vous' : 'Votre moitié')
   };
+}
+
+function getMessageReceiptStatusMarkup(message) {
+  if (message.sender !== 'me' || message.deliveryState !== 'sent') return '';
+  if (message.status === 'read') return '<span class="message-delivery-status message-delivery-status--receipt" aria-label="Vu">👀 Vu</span>';
+  if (message.status === 'opened') return '<span class="message-delivery-status message-delivery-status--receipt" aria-label="Ouvert">💗 Ouvert</span>';
+  return '<span class="message-delivery-status message-delivery-status--receipt" aria-label="Envoyé">📤 Envoyé</span>';
 }
 
 function getMessages() {
@@ -3332,6 +3343,7 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
     empty.hidden = false;
     if (typing) typing.hidden = true;
     updateMessagesJumpButton();
+    observeVisiblePartnerMessages();
     activeMessageAttachmentUrls = null;
     return;
   }
@@ -3389,11 +3401,7 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
         ? `<span class="message-delivery-status" aria-label="${message.deliveryState === 'sending' ? window.I18n?.t('chat.videoSending', { percent: Number(message.deliveryProgress) || 0 }) || 'Envoi en cours' : message.deliveryState === 'preparing' ? window.I18n?.t('chat.videoPreparing') || 'Préparation' : window.I18n?.t('chat.videoPending') || 'En attente'}">${message.deliveryState === 'preparing' ? window.I18n?.t('chat.videoPreparing') || 'Préparation' : message.deliveryState === 'sending' ? window.I18n?.t('chat.videoSending', { percent: Math.max(0, Math.min(99, Number(message.deliveryProgress) || 0)) }) || `Envoi ${Math.max(0, Math.min(99, Number(message.deliveryProgress) || 0))}%` : window.I18n?.t('chat.videoPending') || 'En attente'}</span>`
         : message.deliveryState === 'failed'
           ? `<span title="${escapeHtml(videoFailureText)}" aria-label="${escapeHtml(videoFailureText)}">⚠ ${escapeHtml(videoFailureText)}</span>`
-      : message.status === 'read'
-        ? '<span aria-label="Lu">✓✓ Lu</span>'
-        : message.status === 'delivered'
-          ? '<span aria-label="Distribué">✓ Distribué</span>'
-          : '<span aria-label="Envoyé">✓ Envoyé</span>';
+          : getMessageReceiptStatusMarkup(message);
     bubble.innerHTML = `
       ${selectionMarkup}
       ${message.edited ? '<div class="message-bubble-header"><span>Modifié</span></div>' : ''}
@@ -3501,6 +3509,61 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
   list.scrollTop = preserveScroll || !wasAtLatest ? previousScrollTop : list.scrollHeight;
   updateMessagesJumpButton();
   updateMessageSelectionControls();
+  observeVisiblePartnerMessages();
+}
+
+function observeVisiblePartnerMessages() {
+  messageVisibilityObserver?.disconnect();
+  messageVisibilityObserver = null;
+  const list = document.getElementById('modernMessagesList');
+  if (!list || typeof window.IntersectionObserver !== 'function') return;
+
+  const observer = new window.IntersectionObserver(entries => {
+    const messagesSection = document.getElementById('messages');
+    if (!messagesSection?.classList.contains('active') || document.visibilityState !== 'visible') return;
+    const visibleIds = [];
+    const visibleBubbles = [];
+    entries.forEach(entry => {
+      if (!entry.isIntersecting || entry.intersectionRatio < 0.5
+        || entry.isVisible === false || !entry.target.isConnected) return;
+      const messageId = entry.target.dataset.messageId;
+      const message = window.MessageModule?.getMessage?.(messageId);
+      if (!message || message.sender !== 'partner') return;
+      visibleIds.push(messageId);
+      visibleBubbles.push(entry.target);
+    });
+    if (visibleIds.length) {
+      Promise.resolve(window.MessageModule?.markMessagesSeen?.(visibleIds))
+        .then(persisted => {
+          visibleBubbles.forEach(bubble => {
+            if (persisted) observer.unobserve(bubble);
+            else if (bubble.isConnected) observer.observe(bubble);
+          });
+        })
+        .catch(error => {
+          console.error('Could not record visible message receipts:', error);
+          visibleBubbles.forEach(bubble => {
+            if (bubble.isConnected) observer.observe(bubble);
+          });
+        });
+    }
+  }, { root: list, threshold: 0.5 });
+
+  messageVisibilityObserver = observer;
+  list.querySelectorAll('.message-bubble[data-message-id]').forEach(bubble => {
+    const message = window.MessageModule?.getMessage?.(bubble.dataset.messageId);
+    if (message?.sender === 'partner' && !message.deletedForMe && !message.deletedForEveryone) {
+      observer.observe(bubble);
+    }
+  });
+}
+
+function syncMessageReceiptConversationVisibility() {
+  const messagesActive = document.getElementById('messages')?.classList.contains('active');
+  const visible = messagesActive && document.visibilityState === 'visible';
+  Promise.resolve(window.MessageModule?.setConversationActive?.(visible))
+    .catch(error => console.error('Could not update message conversation visibility:', error));
+  if (visible) observeVisiblePartnerMessages();
 }
 
 function bindMessageMediaElements(bubble) {
@@ -3781,11 +3844,11 @@ function updateMessageSelectionControls() {
     let visible = false;
     if (action === 'cancel') visible = true;
     else if (action === 'copy-selected') visible = selectedCount > 1;
+    else if (action === 'delete') visible = selectedCount > 0;
     else if (selectedMessage && selectedCount === 1) {
       visible = action === 'reply'
         || action === 'pin'
         || action === 'favorite'
-        || action === 'delete-for-me'
         || action === 'open-reactions'
         || (action === 'copy' && Boolean(selectedMessage.text || selectedMessage.metadata?.name || selectedMessage.type === 'voice'))
         || (action === 'edit' && selectedMessage.sender === 'me' && selectedMessage.type === 'text')
@@ -3862,10 +3925,9 @@ function setMessageSelectionMode(enabled, initialMessageId = null) {
   updateMessageSelectionControls();
 }
 
-function shouldDismissMessageSelectionClick(target, toolbar, suppressedMessageId) {
+function shouldDismissMessageSelectionClick(target, toolbar) {
   if (toolbar?.contains(target)) return false;
-  const bubble = target?.closest?.('.message-bubble');
-  return !(suppressedMessageId && bubble?.dataset.messageId === suppressedMessageId);
+  return !target?.closest?.('.message-bubble');
 }
 
 function toggleMessageSelection(messageId) {
@@ -3873,8 +3935,22 @@ function toggleMessageSelection(messageId) {
   if (!messageSelectionMode || !id) return;
   if (selectedMessageIds.has(id)) selectedMessageIds.delete(id);
   else selectedMessageIds.add(id);
+  if (selectedMessageIds.size === 0) {
+    setMessageSelectionMode(false);
+    return;
+  }
   syncRenderedMessageSelection();
   updateMessageSelectionControls();
+}
+
+function canDeleteMessageForEveryone(message) {
+  const hasRemoteStorageReference = Boolean(message?.metadata?.bucket || message?.metadata?.path);
+  const hasSupportedStorageCleanup = ['image', 'music', 'sticker', 'video'].includes(message?.type);
+  return message?.sender === 'me'
+    && (!message.deliveryState || message.deliveryState === 'sent')
+    && !message.deletedForMe
+    && !message.deletedForEveryone
+    && (!hasRemoteStorageReference || hasSupportedStorageCleanup);
 }
 
 async function copySelectedMessagesToClipboard() {
@@ -3948,7 +4024,7 @@ function createMessagePayload(text, type = 'text', metadata = null, replyId = nu
     type,
     createdAt: Date.now(),
     time: new Date().toLocaleTimeString(window.I18n?.getLocale() || 'fr-FR', { hour: '2-digit', minute: '2-digit' }),
-    status: 'read',
+    status: 'pending',
     reactions: {},
     pinned: false,
     favorite: false,
@@ -4058,29 +4134,28 @@ async function handleMessageAction(action, messageId, reaction = null) {
   }
 
   if (action === 'delete-for-me') {
-    let deleted = null;
-    if (window.MessageModule && window.MessageModule.getState && window.MessageModule.getState().ready) {
-      deleted = await window.MessageModule.deleteMessage(messageId, false);
-    } else {
-      target.deletedForMe = true;
-      saveMessages(messages);
-      deleted = target;
+    if (!window.MessageModule?.getState?.()?.ready || !window.MessageModule?.deleteMessage) {
+      showToast('La suppression locale est indisponible tant que la messagerie n’est pas prête.');
+      return;
     }
+    const deleted = await window.MessageModule.deleteMessage(messageId, false);
     if (!deleted) { showToast(window.I18n?.t('chat.messageUnavailable') || 'La suppression locale n’a pas pu être enregistrée.'); return; }
     showToast(window.I18n?.t('chat.deletedForYou') || 'Supprimé pour vous');
     return;
   }
 
   if (action === 'delete-for-everyone') {
-    let deleted = null;
-    if (window.MessageModule && window.MessageModule.getState && window.MessageModule.getState().ready) {
-      deleted = await window.MessageModule.deleteMessage(messageId, true);
-    } else {
-      target.deletedForEveryone = true;
-      saveMessages(messages);
-      deleted = target;
+    if (!canDeleteMessageForEveryone(target)
+      || !window.MessageModule?.getState?.().ready
+      || !window.MessageModule?.deleteMessage) {
+      showToast('Suppression globale indisponible : seuls vos messages déjà envoyés peuvent être supprimés.');
+      return;
     }
-    if (!deleted) return;
+    const deleted = await window.MessageModule.deleteMessage(messageId, true);
+    if (!deleted) {
+      showToast('Le message n’a pas pu être supprimé pour tout le monde. Il reste sélectionnable.');
+      return;
+    }
     showToast(window.I18n?.t('chat.deletedForEveryone') || 'Supprimé pour tout le monde');
   }
 }
@@ -4900,7 +4975,7 @@ function initMessageProfilePhotos() {
   });
 }
 
-function canOpenComposerStickerPicker(composer, lastKeyboardActivity, now, isComposing) {
+function canUseComposerGesture(composer, lastKeyboardActivity, now, isComposing) {
   return Boolean(composer)
     && !isComposing
     && composer.value.length === 0
@@ -4911,9 +4986,11 @@ function canOpenComposerStickerPicker(composer, lastKeyboardActivity, now, isCom
 function registerComposerTripleTap(tapState, event, now) {
   const sameTapSequence = tapState.count > 0
     && now - tapState.lastAt <= 700
+    && now - tapState.startedAt <= 1000
     && tapState.pointerType === event.pointerType
     && Math.hypot(event.clientX - tapState.lastX, event.clientY - tapState.lastY) <= 36;
   tapState.count = sameTapSequence ? tapState.count + 1 : 1;
+  tapState.startedAt = sameTapSequence ? tapState.startedAt : now;
   tapState.lastAt = now;
   tapState.lastX = event.clientX;
   tapState.lastY = event.clientY;
@@ -4921,6 +4998,7 @@ function registerComposerTripleTap(tapState, event, now) {
   if (tapState.count < 3) return false;
   tapState.count = 0;
   tapState.lastAt = 0;
+  tapState.startedAt = 0;
   return true;
 }
 
@@ -4946,8 +5024,43 @@ function getMessageCameraErrorMessage(errorName, secureContext) {
   return 'Impossible d’ouvrir la caméra. Vérifiez les autorisations du navigateur et réessayez.';
 }
 
+function getCameraRecordingMimeType(MediaRecorderConstructor) {
+  const candidates = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4'
+  ];
+  if (typeof MediaRecorderConstructor?.isTypeSupported !== 'function') return '';
+  return candidates.find(type => {
+    try {
+      return MediaRecorderConstructor.isTypeSupported(type);
+    } catch {
+      return false;
+    }
+  }) || '';
+}
+
+function getCameraRecordingExtension(mimeType) {
+  const type = String(mimeType || '').toLowerCase().split(';')[0].trim();
+  if (type === 'video/webm') return 'webm';
+  if (type === 'video/mp4') return 'mp4';
+  return '';
+}
+
+function formatCameraRecordingTime(milliseconds) {
+  const totalSeconds = Math.max(0, Math.floor(Number(milliseconds) / 1000) || 0);
+  return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, '0')}`;
+}
+
 async function initMessages() {
   window.StickerModule?.initialize?.();
+  if (!messageReceiptVisibilityListenerBound) {
+    document.addEventListener('visibilitychange', syncMessageReceiptConversationVisibility);
+    messageReceiptVisibilityListenerBound = true;
+  }
+  syncMessageReceiptConversationVisibility();
   const btn = document.getElementById('messageSendBtn');
   const search = document.getElementById('messageSearch');
   const composer = document.getElementById('messageComposer');
@@ -4973,13 +5086,19 @@ async function initMessages() {
   const cameraDialog = document.getElementById('messageCameraDialog');
   const cameraVideo = document.getElementById('messageCameraVideo');
   const cameraCapturePreview = document.getElementById('messageCameraCapturePreview');
+  const cameraRecordingPreview = document.getElementById('messageCameraRecordingPreview');
   const cameraPlaceholder = document.getElementById('messageCameraPlaceholder');
   const cameraStatus = document.getElementById('messageCameraStatus');
   const cameraError = document.getElementById('messageCameraError');
   const cameraLiveControls = document.getElementById('messageCameraLiveControls');
   const cameraReviewControls = document.getElementById('messageCameraReviewControls');
+  const cameraTitle = document.getElementById('messageCameraTitle');
+  const cameraModeButtons = Array.from(cameraDialog?.querySelectorAll('[data-camera-mode]') || []);
   const cameraSwitchButton = document.getElementById('switchMessageCamera');
   const cameraCaptureButton = document.getElementById('captureMessagePhoto');
+  const cameraStartRecordingButton = document.getElementById('startMessageVideoRecording');
+  const cameraStopRecordingButton = document.getElementById('stopMessageVideoRecording');
+  const cameraRecordingTime = document.getElementById('messageCameraRecordingTime');
   const cameraRetakeButton = document.getElementById('retakeMessagePhoto');
   const cameraCancelButton = document.getElementById('cancelMessagePhoto');
   const cameraSendButton = document.getElementById('sendMessageCameraPhoto');
@@ -4990,14 +5109,136 @@ async function initMessages() {
   const mediaDraftPanel = document.getElementById('messageMediaDraftPanel');
   const mediaDraftList = document.getElementById('messageMediaDraftList');
   const mediaDraftSendButton = document.getElementById('sendMessageMediaDrafts');
+  const messageDeleteDialog = document.getElementById('messageDeleteDialog');
+  const messageDeleteCount = document.getElementById('messageDeleteCount');
+  const messageDeleteChoices = document.getElementById('messageDeleteChoices');
+  const messageDeleteEveryoneConfirmation = document.getElementById('messageDeleteEveryoneConfirmation');
+  const messageDeleteGlobalUnavailable = document.getElementById('messageDeleteGlobalUnavailable');
+  const messageDeleteLocalDescription = document.getElementById('messageDeleteLocalDescription');
+  const messageDeleteEveryoneChoice = messageDeleteDialog?.querySelector('[data-message-delete-choice="everyone"]');
   let mediaDrafts = [];
+  let pendingDeletionIds = [];
+  let messageDeletionInProgress = false;
   let cameraStream = null;
   let cameraRequestId = 0;
+  let cameraOpeningRequestId = null;
   let cameraDevices = [];
   let cameraDeviceId = null;
   let capturedCameraFile = null;
   let cameraCapturePreviewUrl = null;
+  let cameraMode = 'photo';
+  let cameraRecordingSession = null;
+  let cameraRecordingTimer = null;
   const videoText = (key, fallback, values) => window.I18n?.t(`chat.${key}`, values) || fallback;
+  const showMessageDeleteChoices = () => {
+    if (messageDeleteChoices) messageDeleteChoices.hidden = false;
+    if (messageDeleteEveryoneConfirmation) messageDeleteEveryoneConfirmation.hidden = true;
+  };
+  const openMessageDeleteDialog = () => {
+    if (!messageDeleteDialog) {
+      showToast('Le menu de suppression n’est pas disponible.');
+      return;
+    }
+    const selected = getMessages().filter(message => selectedMessageIds.has(String(message.id))
+      && !message.deletedForMe && !message.deletedForEveryone);
+    if (!selected.length) {
+      showToast('Aucun message à supprimer.');
+      return;
+    }
+    pendingDeletionIds = selected.map(message => String(message.id));
+    if (messageDeleteCount) {
+      messageDeleteCount.textContent = `${selected.length} message${selected.length > 1 ? 's' : ''} sélectionné${selected.length > 1 ? 's' : ''}`;
+    }
+    if (messageDeleteLocalDescription) {
+      const includesPending = selected.some(message => ['queued', 'preparing', 'sending', 'failed'].includes(message.deliveryState));
+      messageDeleteLocalDescription.textContent = includesPending
+        ? 'Masque ces messages sur cet appareil; les envois en attente seront annulés.'
+        : 'Masque ces messages uniquement sur cet appareil.';
+    }
+    const moduleReady = window.MessageModule?.getState?.()?.ready === true
+      && typeof window.MessageModule?.deleteMessage === 'function';
+    const canDeleteEveryone = moduleReady && selected.every(canDeleteMessageForEveryone);
+    const hasUnsupportedStorage = selected.some(message => Boolean(message.metadata?.bucket || message.metadata?.path)
+      && !['image', 'music', 'sticker', 'video'].includes(message.type));
+    if (messageDeleteEveryoneChoice) messageDeleteEveryoneChoice.disabled = !canDeleteEveryone;
+    if (messageDeleteGlobalUnavailable) {
+      messageDeleteGlobalUnavailable.hidden = canDeleteEveryone;
+      messageDeleteGlobalUnavailable.textContent = !moduleReady
+        ? 'La suppression globale nécessite une connexion active au service de messagerie.'
+        : hasUnsupportedStorage
+          ? 'Le fichier joint n’a pas de référence de stockage prise en charge pour un nettoyage distant sûr.'
+          : 'Seuls vos messages déjà envoyés et confirmés peuvent être supprimés pour tout le monde.';
+    }
+    showMessageDeleteChoices();
+    if (!messageDeleteDialog.open) messageDeleteDialog.showModal();
+  };
+  const executeMessageDeletion = async forEveryone => {
+    if (messageDeletionInProgress || !pendingDeletionIds.length) return;
+    const ids = [...pendingDeletionIds];
+    const selected = getMessages().filter(message => ids.includes(String(message.id))
+      && !message.deletedForMe && !message.deletedForEveryone);
+    if (selected.length !== ids.length) {
+      showToast('La sélection a changé. Vérifiez les messages avant de réessayer.');
+      return;
+    }
+    if (forEveryone && (!(window.MessageModule?.getState?.()?.ready)
+      || selected.some(message => !canDeleteMessageForEveryone(message)))) {
+      showToast('La suppression globale est indisponible pour un ou plusieurs messages sélectionnés.');
+      showMessageDeleteChoices();
+      openMessageDeleteDialog();
+      return;
+    }
+    if (!window.MessageModule?.getState?.()?.ready || !window.MessageModule?.deleteMessage) {
+      showToast('La suppression est indisponible tant que la messagerie n’est pas prête.');
+      return;
+    }
+
+    messageDeletionInProgress = true;
+    messageDeleteDialog?.querySelectorAll('button').forEach(button => {
+      button.dataset.disabledBeforeDeletion = String(button.disabled);
+      button.disabled = true;
+    });
+    const deletedIds = [];
+    let failed = false;
+    for (const id of ids) {
+      try {
+        const deleted = await window.MessageModule.deleteMessage(id, forEveryone);
+        if (!deleted) {
+          failed = true;
+          break;
+        }
+        deletedIds.push(id);
+        selectedMessageIds.delete(id);
+      } catch (error) {
+        console.warn('Message deletion failed:', error);
+        failed = true;
+        break;
+      }
+    }
+
+    const remainingIds = ids.filter(id => !deletedIds.includes(id));
+    pendingDeletionIds = remainingIds;
+    messageDeletionInProgress = false;
+    messageDeleteDialog?.querySelectorAll('button').forEach(button => {
+      button.disabled = button.dataset.disabledBeforeDeletion === 'true';
+      delete button.dataset.disabledBeforeDeletion;
+    });
+    if (messageDeleteDialog?.open) messageDeleteDialog.close();
+    if (remainingIds.length) {
+      syncRenderedMessageSelection();
+      updateMessageSelectionControls();
+      showToast(failed && !deletedIds.length
+        ? forEveryone
+          ? 'La suppression globale a échoué. Les messages sont conservés.'
+          : 'La suppression locale a échoué. Les messages sont conservés.'
+        : `${deletedIds.length} sur ${ids.length} message${ids.length > 1 ? 's' : ''} supprimé${deletedIds.length > 1 ? 's' : ''}. Le reste est conservé et toujours sélectionné.`);
+    } else {
+      setMessageSelectionMode(false);
+      showToast(forEveryone
+        ? `${deletedIds.length} message${deletedIds.length > 1 ? 's' : ''} supprimé${deletedIds.length > 1 ? 's' : ''} pour tout le monde.`
+        : `${deletedIds.length} message${deletedIds.length > 1 ? 's' : ''} supprimé${deletedIds.length > 1 ? 's' : ''} pour vous.`);
+    }
+  };
 
   const setCameraError = message => {
     if (!cameraError) return;
@@ -5008,6 +5249,40 @@ async function initMessages() {
     if (!cameraStatus) return;
     cameraStatus.textContent = message;
     cameraStatus.hidden = !message;
+  };
+  const updateCameraModeControls = () => {
+    const hasCapture = Boolean(capturedCameraFile);
+    const busy = cameraOpeningRequestId !== null || cameraRecordingSession !== null || hasCapture;
+    if (cameraDialog) cameraDialog.dataset.cameraMode = cameraMode;
+    cameraModeButtons.forEach(button => {
+      const selected = button.dataset.cameraMode === cameraMode;
+      button.setAttribute('aria-pressed', String(selected));
+      button.disabled = busy;
+    });
+    if (cameraTitle && !hasCapture) cameraTitle.textContent = cameraMode === 'video' ? 'Mode vidéo' : 'Mode photo';
+  };
+  const updateCameraControls = () => {
+    const isVideoMode = cameraMode === 'video';
+    const isRecording = cameraRecordingSession?.recorder?.state === 'recording';
+    if (cameraCaptureButton) {
+      cameraCaptureButton.hidden = isVideoMode;
+      cameraCaptureButton.disabled = !cameraStream || cameraOpeningRequestId !== null;
+    }
+    if (cameraStartRecordingButton) {
+      cameraStartRecordingButton.hidden = !isVideoMode || cameraRecordingSession !== null || Boolean(capturedCameraFile);
+      cameraStartRecordingButton.disabled = !cameraStream || cameraOpeningRequestId !== null;
+    }
+    if (cameraStopRecordingButton) {
+      cameraStopRecordingButton.hidden = !isRecording;
+      cameraStopRecordingButton.disabled = !isRecording;
+    }
+    if (cameraRecordingTime) {
+      cameraRecordingTime.hidden = !isVideoMode || cameraRecordingSession === null;
+    }
+    if (cameraSwitchButton) {
+      cameraSwitchButton.disabled = cameraRecordingSession !== null || cameraOpeningRequestId !== null;
+    }
+    updateCameraModeControls();
   };
   const stopCameraPreview = () => {
     cameraStream?.getTracks?.().forEach(track => track.stop());
@@ -5026,20 +5301,52 @@ async function initMessages() {
       cameraCapturePreview.removeAttribute('src');
       cameraCapturePreview.hidden = true;
     }
+    if (cameraRecordingPreview) {
+      cameraRecordingPreview.pause();
+      cameraRecordingPreview.removeAttribute('src');
+      cameraRecordingPreview.load?.();
+      cameraRecordingPreview.hidden = true;
+    }
+  };
+  const discardCameraRecording = () => {
+    const session = cameraRecordingSession;
+    if (!session) return;
+    session.discarded = true;
+    cameraRecordingSession = null;
+    if (cameraRecordingTimer !== null) window.clearInterval(cameraRecordingTimer);
+    cameraRecordingTimer = null;
+    if (session.recorder.state !== 'inactive') {
+      try {
+        session.recorder.stop();
+      } catch (error) {
+        console.warn('Camera recording could not be stopped cleanly:', error);
+      }
+    }
+    stopCameraPreview();
+    if (cameraRecordingTime) {
+      cameraRecordingTime.textContent = '0:00';
+      cameraRecordingTime.hidden = true;
+    }
+    updateCameraControls();
   };
   const resetCameraSession = () => {
     cameraRequestId += 1;
+    cameraOpeningRequestId = null;
+    discardCameraRecording();
     stopCameraPreview();
     clearCameraCapture();
     cameraDevices = [];
     cameraDeviceId = null;
+    cameraMode = 'photo';
     setCameraError('');
     setCameraStatus('');
     if (cameraPlaceholder) cameraPlaceholder.hidden = false;
     if (cameraLiveControls) cameraLiveControls.hidden = false;
     if (cameraReviewControls) cameraReviewControls.hidden = true;
     if (cameraSwitchButton) cameraSwitchButton.hidden = true;
-    if (cameraCaptureButton) cameraCaptureButton.disabled = true;
+    if (cameraRecordingTime) cameraRecordingTime.textContent = '0:00';
+    if (cameraTitle) cameraTitle.textContent = 'Caméra';
+    updateCameraControls();
   };
   const closeCameraDialog = () => {
     resetCameraSession();
@@ -5050,29 +5357,39 @@ async function initMessages() {
       setCameraError(getMessageCameraErrorMessage('NotSupportedError', window.isSecureContext));
       return;
     }
+    if (cameraOpeningRequestId !== null) return;
     const requestId = ++cameraRequestId;
+    cameraOpeningRequestId = requestId;
     stopCameraPreview();
     setCameraError('');
-    setCameraStatus('Connexion à la caméra…');
+    setCameraStatus(cameraMode === 'video' ? 'Connexion à la caméra et au microphone…' : 'Connexion à la caméra…');
     if (cameraPlaceholder) cameraPlaceholder.hidden = false;
-    if (cameraCaptureButton) cameraCaptureButton.disabled = true;
     if (cameraSwitchButton) cameraSwitchButton.hidden = true;
+    updateCameraControls();
     const video = deviceId
       ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
       : { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } };
+    let audioUnavailable = false;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video });
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: cameraMode === 'video', video });
+      } catch (error) {
+        if (cameraMode !== 'video' || error?.name !== 'NotFoundError') throw error;
+        stream = await navigator.mediaDevices.getUserMedia({ audio: false, video });
+        audioUnavailable = true;
+      }
       if (requestId !== cameraRequestId || !cameraDialog?.open) {
         stream.getTracks().forEach(track => track.stop());
         return;
       }
       cameraStream = stream;
+      if (cameraMode === 'video' && !stream.getAudioTracks?.().length) audioUnavailable = true;
       cameraVideo.srcObject = stream;
       cameraVideo.hidden = false;
       await cameraVideo.play();
       if (requestId !== cameraRequestId || !cameraDialog.open) return;
       if (cameraPlaceholder) cameraPlaceholder.hidden = true;
-      if (cameraCaptureButton) cameraCaptureButton.disabled = false;
       const activeDeviceId = stream.getVideoTracks()[0]?.getSettings?.().deviceId;
       cameraDeviceId = activeDeviceId || deviceId || null;
       try {
@@ -5085,13 +5402,18 @@ async function initMessages() {
         if (cameraSwitchButton) cameraSwitchButton.hidden = true;
         setCameraError('L’aperçu fonctionne, mais la liste des caméras n’a pas pu être chargée.');
       }
+      if (audioUnavailable) setCameraStatus('Aucun microphone disponible : la vidéo sera enregistrée sans son.');
     } catch (error) {
       if (requestId === cameraRequestId) {
         stopCameraPreview();
-        setCameraError(getMessageCameraErrorMessage(error?.name, window.isSecureContext));
+        setCameraError(cameraMode === 'video' && error?.name === 'NotAllowedError'
+          ? 'Autorisez l’accès à la caméra et au microphone dans les paramètres du site, puis réessayez.'
+          : getMessageCameraErrorMessage(error?.name, window.isSecureContext));
       }
     } finally {
-      if (requestId === cameraRequestId) setCameraStatus('');
+      if (cameraOpeningRequestId === requestId) cameraOpeningRequestId = null;
+      if (requestId === cameraRequestId && !audioUnavailable) setCameraStatus('');
+      updateCameraControls();
     }
   };
   const openMessageCamera = async () => {
@@ -5099,13 +5421,16 @@ async function initMessages() {
       showToast('L’interface caméra n’est pas disponible.');
       return;
     }
+    if (cameraDialog.open) return;
+    if (cameraStream || cameraOpeningRequestId !== null) return;
     if (attachmentDialog?.open) attachmentDialog.close();
     if (!cameraDialog.open) cameraDialog.showModal();
-    if (cameraStream) return;
+    cameraMode = 'photo';
     clearCameraCapture();
     if (cameraPlaceholder) cameraPlaceholder.hidden = false;
     if (cameraLiveControls) cameraLiveControls.hidden = false;
     if (cameraReviewControls) cameraReviewControls.hidden = true;
+    updateCameraControls();
     setCameraError('');
     if (window.isSecureContext === false) {
       setCameraError(getMessageCameraErrorMessage('', false));
@@ -5117,8 +5442,20 @@ async function initMessages() {
     }
     await startCameraPreview(cameraDeviceId);
   };
+  const setCameraMode = async mode => {
+    if (!['photo', 'video'].includes(mode) || mode === cameraMode
+      || cameraOpeningRequestId !== null || cameraRecordingSession || capturedCameraFile) return;
+    if (mode === 'video' && !window.MediaRecorder) {
+      setCameraError('L’enregistrement vidéo n’est pas disponible dans ce navigateur.');
+      return;
+    }
+    cameraMode = mode;
+    setCameraError('');
+    updateCameraControls();
+    if (cameraDialog?.open) await startCameraPreview(cameraDeviceId);
+  };
   const captureCameraPhoto = async () => {
-    if (!cameraStream || !cameraVideo?.videoWidth || !cameraVideo.videoHeight || !cameraCaptureButton) return;
+    if (cameraMode !== 'photo' || !cameraStream || !cameraVideo?.videoWidth || !cameraVideo.videoHeight || !cameraCaptureButton) return;
     cameraCaptureButton.disabled = true;
     const requestId = cameraRequestId;
     try {
@@ -5140,10 +5477,12 @@ async function initMessages() {
       if (cameraPlaceholder) cameraPlaceholder.hidden = true;
       if (cameraLiveControls) cameraLiveControls.hidden = true;
       if (cameraReviewControls) cameraReviewControls.hidden = false;
+      if (cameraTitle) cameraTitle.textContent = 'Aperçu de la photo';
+      updateCameraControls();
       setCameraError('');
     } catch (error) {
       setCameraError(error?.message || 'La photo n’a pas pu être capturée. Réessayez.');
-      if (cameraStream) cameraCaptureButton.disabled = false;
+      updateCameraControls();
     }
   };
   const resumeCameraPreview = async () => {
@@ -5151,10 +5490,125 @@ async function initMessages() {
     if (cameraPlaceholder) cameraPlaceholder.hidden = false;
     if (cameraLiveControls) cameraLiveControls.hidden = false;
     if (cameraReviewControls) cameraReviewControls.hidden = true;
+    if (cameraTitle) cameraTitle.textContent = cameraMode === 'video' ? 'Mode vidéo' : 'Mode photo';
+    updateCameraControls();
     await startCameraPreview(cameraDeviceId);
   };
+  const startCameraRecording = () => {
+    if (cameraMode !== 'video' || !cameraStream || cameraRecordingSession) return;
+    if (!window.MediaRecorder) {
+      setCameraError('L’enregistrement vidéo n’est pas disponible dans ce navigateur.');
+      return;
+    }
+    const mimeType = getCameraRecordingMimeType(window.MediaRecorder);
+    let recorder;
+    try {
+      recorder = new window.MediaRecorder(cameraStream, mimeType ? { mimeType } : undefined);
+    } catch (error) {
+      setCameraError(error?.message || 'Impossible de démarrer l’enregistrement vidéo sur cet appareil.');
+      return;
+    }
+    const session = { recorder, mimeType, chunks: [], startedAt: Date.now(), discarded: false, error: '' };
+    cameraRecordingSession = session;
+    recorder.addEventListener('dataavailable', event => {
+      if (!session.discarded && event.data?.size) session.chunks.push(event.data);
+    });
+    recorder.addEventListener('error', event => {
+      session.error = event.error?.message || 'Une erreur a interrompu l’enregistrement vidéo.';
+      if (recorder.state === 'recording') {
+        try {
+          recorder.stop();
+        } catch (error) {
+          console.warn('Camera recorder error could not be finalized:', error);
+          discardCameraRecording();
+          setCameraStatus('');
+          setCameraError(session.error);
+        }
+      }
+    });
+    recorder.addEventListener('stop', () => {
+      if (cameraRecordingSession === session && cameraRecordingTimer !== null) {
+        window.clearInterval(cameraRecordingTimer);
+        cameraRecordingTimer = null;
+      }
+      stopCameraPreview();
+      if (cameraRecordingSession !== session || session.discarded || !cameraDialog?.open) return;
+      cameraRecordingSession = null;
+      if (cameraRecordingTime) cameraRecordingTime.hidden = true;
+      if (session.error) {
+        updateCameraControls();
+        setCameraStatus('');
+        setCameraError(session.error);
+        return;
+      }
+      try {
+        const recordedBlob = new Blob(session.chunks, { type: recorder.mimeType || session.mimeType });
+        const actualMimeType = recordedBlob.type || recorder.mimeType || session.mimeType;
+        const extension = getCameraRecordingExtension(actualMimeType);
+        if (!recordedBlob.size || !extension) {
+          updateCameraControls();
+          setCameraStatus('');
+          setCameraError('Le navigateur a produit un format vidéo non pris en charge. Essayez un autre navigateur.');
+          return;
+        }
+        const normalizedMimeType = String(actualMimeType).toLowerCase().split(';')[0].trim();
+        capturedCameraFile = new File(
+          [recordedBlob],
+          `video-${Date.now()}.${extension}`,
+          { type: normalizedMimeType, lastModified: Date.now() }
+        );
+        cameraCapturePreviewUrl = URL.createObjectURL(capturedCameraFile);
+        cameraRecordingPreview.src = cameraCapturePreviewUrl;
+        cameraRecordingPreview.hidden = false;
+        if (cameraPlaceholder) cameraPlaceholder.hidden = true;
+        if (cameraLiveControls) cameraLiveControls.hidden = true;
+        if (cameraReviewControls) cameraReviewControls.hidden = false;
+        if (cameraTitle) cameraTitle.textContent = 'Aperçu de la vidéo';
+        setCameraStatus('');
+        updateCameraControls();
+        setCameraError('');
+      } catch (error) {
+        updateCameraControls();
+        setCameraStatus('');
+        setCameraError(error?.message || 'La vidéo enregistrée n’a pas pu être préparée.');
+      }
+    });
+    try {
+      recorder.start();
+      if (cameraRecordingTime) {
+        const updateDuration = () => {
+          cameraRecordingTime.textContent = formatCameraRecordingTime(Date.now() - session.startedAt);
+        };
+        updateDuration();
+        cameraRecordingTimer = window.setInterval(updateDuration, 1000);
+      }
+      setCameraError('');
+      setCameraStatus('Enregistrement vidéo en cours…');
+      updateCameraControls();
+    } catch (error) {
+      session.discarded = true;
+      cameraRecordingSession = null;
+      if (cameraRecordingTimer !== null) window.clearInterval(cameraRecordingTimer);
+      cameraRecordingTimer = null;
+      updateCameraControls();
+      setCameraError(error?.message || 'L’enregistrement vidéo n’a pas pu démarrer.');
+    }
+  };
+  const stopCameraRecording = () => {
+    const recorder = cameraRecordingSession?.recorder;
+    if (!recorder || recorder.state !== 'recording') return;
+    setCameraStatus('Préparation de l’aperçu vidéo…');
+    if (cameraStopRecordingButton) cameraStopRecordingButton.disabled = true;
+    try {
+      recorder.stop();
+    } catch (error) {
+      discardCameraRecording();
+      setCameraStatus('');
+      setCameraError(error?.message || 'L’enregistrement vidéo n’a pas pu être arrêté.');
+    }
+  };
   const switchCamera = async () => {
-    if (cameraDevices.length < 2) return;
+    if (cameraDevices.length < 2 || cameraRecordingSession) return;
     const activeId = cameraStream?.getVideoTracks?.()[0]?.getSettings?.().deviceId || cameraDeviceId;
     const activeIndex = cameraDevices.findIndex(device => device.deviceId === activeId);
     const nextDevice = cameraDevices[(activeIndex + 1 + cameraDevices.length) % cameraDevices.length];
@@ -5251,6 +5705,7 @@ async function initMessages() {
 
   const addVideoDrafts = async files => {
     const selected = Array.from(files || []);
+    const addedDrafts = [];
     for (const file of selected) {
       if (mediaDrafts.filter(draft => draft.type === 'video').length >= 3) {
         showToast(videoText('videoBatchCount', 'Vous pouvez préparer au maximum 3 vidéos à la fois.'));
@@ -5308,15 +5763,18 @@ async function initMessages() {
         showToast(videoText('videoTooLong', 'Chaque vidéo doit durer au maximum 90 secondes.'));
         continue;
       }
-      mediaDrafts.push({
+      const draft = {
         id: `draft-${Date.now()}-${++messageMediaDraftSequence}`,
         file,
         type: 'video',
         duration,
         previewUrl
-      });
+      };
+      mediaDrafts.push(draft);
+      addedDrafts.push(draft);
     }
     renderMediaDrafts();
+    return addedDrafts;
   };
 
   document.getElementById('openMessageAttachments')?.addEventListener('click', () => {
@@ -5338,12 +5796,17 @@ async function initMessages() {
     attachmentDialog?.close();
     void openMessageCamera();
   });
+  cameraModeButtons.forEach(button => {
+    button.addEventListener('click', () => { void setCameraMode(button.dataset.cameraMode); });
+  });
   closeCameraButton?.addEventListener('click', closeCameraDialog);
   cameraDialog?.addEventListener('click', event => {
     if (event.target === cameraDialog) closeCameraDialog();
   });
   cameraSwitchButton?.addEventListener('click', () => { void switchCamera(); });
   cameraCaptureButton?.addEventListener('click', () => { void captureCameraPhoto(); });
+  cameraStartRecordingButton?.addEventListener('click', startCameraRecording);
+  cameraStopRecordingButton?.addEventListener('click', stopCameraRecording);
   cameraRetakeButton?.addEventListener('click', () => { void resumeCameraPreview(); });
   cameraCancelButton?.addEventListener('click', closeCameraDialog);
   attachmentDialog?.addEventListener('click', event => {
@@ -5410,7 +5873,10 @@ async function initMessages() {
       setCameraError('Un envoi est déjà en cours. Attendez qu’il se termine, puis réessayez.');
       return;
     }
-    const [draft] = addMediaDrafts([capturedCameraFile], 'image');
+    const isVideo = capturedCameraFile.type.startsWith('video/');
+    const [draft] = isVideo
+      ? await addVideoDrafts([capturedCameraFile])
+      : addMediaDrafts([capturedCameraFile], 'image');
     if (!draft) return;
     closeCameraDialog();
     mediaDraftPanel?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
@@ -5492,6 +5958,9 @@ async function initMessages() {
           const src = await blobToDataUrl(blob);
           const voice = { src, mimeType: blob.type || mimeType || 'audio/webm', duration: Math.max(1, Math.round((Date.now() - voiceRecorderStartedAt) / 1000)) };
           if (voiceRecordingDuration) voiceRecordingDuration.textContent = 'Enregistrement vocal en cours d’envoi…';
+          btn.dataset.mode = 'voice-sending';
+          btn.setAttribute('aria-label', 'Envoi de la note vocale');
+          btn.title = 'Envoi de la note vocale';
           await sendVoicePayload(voice);
         } catch (error) {
           console.warn('Could not prepare the voice note preview:', error);
@@ -5628,13 +6097,14 @@ async function initMessages() {
   let composerLongPressTimer = null;
   let composerClickSuppressionUntil = 0;
   let lastCameraGestureAt = 0;
-  const composerTapState = { count: 0, lastAt: 0, lastX: 0, lastY: 0, pointerType: '' };
+  const composerTapState = { count: 0, startedAt: 0, lastAt: 0, lastX: 0, lastY: 0, pointerType: '' };
   const clearComposerLongPress = () => {
     if (composerLongPressTimer) window.clearTimeout(composerLongPressTimer);
     composerLongPressTimer = null;
   };
   const resetComposerTaps = () => {
     composerTapState.count = 0;
+    composerTapState.startedAt = 0;
     composerTapState.lastAt = 0;
   };
   const openComposerCamera = () => {
@@ -5655,7 +6125,7 @@ async function initMessages() {
   const openComposerStickerPicker = () => {
     if (!composerPress || composerPress.moved || composerPress.longPressTriggered
       || !isComposerPointInside(composerPress)
-      || !canOpenComposerStickerPicker(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)) return;
+      || !canUseComposerGesture(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)) return;
     composerPress.longPressTriggered = true;
     composerClickSuppressionUntil = Date.now() + 700;
     resetComposerTaps();
@@ -5689,7 +6159,7 @@ async function initMessages() {
         longPressTriggered: false
       };
       composerPress = press;
-      if (!canOpenComposerStickerPicker(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)) return;
+      if (!canUseComposerGesture(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)) return;
       composerLongPressTimer = window.setTimeout(() => {
         if (composerPress === press) openComposerStickerPicker();
       }, 540);
@@ -5709,15 +6179,22 @@ async function initMessages() {
       const press = composerPress;
       composerPress = null;
       clearComposerLongPress();
+      press.currentX = event.clientX;
+      press.currentY = event.clientY;
+      if (Math.hypot(press.currentX - press.startX, press.currentY - press.startY) > 12) press.moved = true;
       if (press.longPressTriggered) {
         event.preventDefault();
         return;
       }
-      if (!isComposerPointInside(press) || press.moved || Date.now() - press.startedAt > 400 || press.pointerType === 'mouse') {
+      if (!isComposerPointInside(press) || press.moved || Date.now() - press.startedAt > 400
+        || !canUseComposerGesture(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)) {
         resetComposerTaps();
         return;
       }
-      if (registerComposerTripleTap(composerTapState, event, Date.now())) openComposerCamera();
+      if (registerComposerTripleTap(composerTapState, event, Date.now())) {
+        event.preventDefault();
+        openComposerCamera();
+      }
     }, true);
     document.addEventListener('pointercancel', event => {
       if (!composerPress || composerPress.pointerId !== event.pointerId) return;
@@ -5727,7 +6204,7 @@ async function initMessages() {
     }, true);
     composer.addEventListener('contextmenu', event => {
       if (!composerPress || composerPress.pointerType === 'mouse') return;
-      if (!canOpenComposerStickerPicker(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)) return;
+      if (!canUseComposerGesture(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)) return;
       event.preventDefault();
       openComposerStickerPicker();
     });
@@ -5736,11 +6213,6 @@ async function initMessages() {
         event.preventDefault();
         event.stopPropagation();
         return;
-      }
-      if (event.detail >= 3) {
-        event.preventDefault();
-        event.stopPropagation();
-        openComposerCamera();
       }
     });
     composer.addEventListener('compositionstart', () => {
@@ -5834,6 +6306,35 @@ async function initMessages() {
     }, 1500);
   };
 
+  messageDeleteDialog?.querySelectorAll('[data-message-delete-choice]').forEach(button => {
+    button.addEventListener('click', () => {
+      if (button.disabled) return;
+      if (button.dataset.messageDeleteChoice === 'me') {
+        void executeMessageDeletion(false);
+      } else {
+        if (messageDeleteChoices) messageDeleteChoices.hidden = true;
+        if (messageDeleteEveryoneConfirmation) messageDeleteEveryoneConfirmation.hidden = false;
+      }
+    });
+  });
+  document.getElementById('confirmMessageDeleteEveryone')?.addEventListener('click', () => {
+    void executeMessageDeletion(true);
+  });
+  document.getElementById('backMessageDeleteChoices')?.addEventListener('click', showMessageDeleteChoices);
+  document.getElementById('cancelMessageDelete')?.addEventListener('click', () => messageDeleteDialog?.close());
+  document.getElementById('closeMessageDelete')?.addEventListener('click', () => messageDeleteDialog?.close());
+  messageDeleteDialog?.addEventListener('click', event => {
+    if (event.target === messageDeleteDialog) messageDeleteDialog.close();
+  });
+  messageDeleteDialog?.addEventListener('cancel', event => {
+    if (messageDeletionInProgress) event.preventDefault();
+  });
+  messageDeleteDialog?.addEventListener('close', () => {
+    if (messageDeletionInProgress) return;
+    pendingDeletionIds = [];
+    showMessageDeleteChoices();
+  });
+
   if (selectionToolbar) {
     selectionToolbar.addEventListener('pointerdown', event => {
       const button = event.target.closest('.message-selection-action');
@@ -5899,6 +6400,11 @@ async function initMessages() {
       }
       if (action === 'copy-selected') {
         void copySelectedMessagesToClipboard();
+        return;
+      }
+      if (action === 'delete') {
+        hideMessageSelectionActionTooltip();
+        openMessageDeleteDialog();
         return;
       }
       const messageId = button.dataset.messageId;
@@ -5980,7 +6486,7 @@ async function initMessages() {
     let clearLongPressClickTimer = null;
     document.getElementById('messages')?.addEventListener('click', event => {
       if (!messageSelectionMode
-        || !shouldDismissMessageSelectionClick(event.target, selectionToolbar, longPressClickMessageId)) return;
+        || !shouldDismissMessageSelectionClick(event.target, selectionToolbar)) return;
       setMessageSelectionMode(false);
     }, true);
     thread.addEventListener('change', event => {
@@ -5988,6 +6494,10 @@ async function initMessages() {
       if (!checkbox) return;
       if (checkbox.checked) selectedMessageIds.add(String(checkbox.dataset.selectMessage));
       else selectedMessageIds.delete(String(checkbox.dataset.selectMessage));
+      if (selectedMessageIds.size === 0) {
+        setMessageSelectionMode(false);
+        return;
+      }
       syncRenderedMessageSelection();
       updateMessageSelectionControls();
     });
@@ -6001,8 +6511,8 @@ async function initMessages() {
         return;
       }
       if (event.target.closest('.message-select-control')) return;
-      if (messageSelectionMode && bubble && !event.target.closest('button, input, summary, audio, video')) {
-        if (event.target.closest('a')) event.preventDefault();
+      if (messageSelectionMode && bubble) {
+        event.preventDefault();
         toggleMessageSelection(bubble.dataset.messageId);
         return;
       }
@@ -6345,12 +6855,17 @@ async function initMessages() {
       renderTimeline();
       updateStats();
       updateMessageSettingsSummary();
+      syncMessageReceiptConversationVisibility();
     });
   }
 
   if (window.MessageModule && typeof window.MessageModule.initialize === 'function') {
     void window.MessageModule.initialize()
-      .then(() => updateMessagesPairingUI())
+      .then(() => {
+        updateMessagesPairingUI();
+        syncMessageReceiptConversationVisibility();
+        observeVisiblePartnerMessages();
+      })
       .catch(error => console.warn('Message synchronization will continue in the background:', error));
   }
 
@@ -7161,6 +7676,7 @@ function setAppActiveSection(target) {
   updateNavMenuForActiveSection();
   updateSmartNavigation(target);
   document.body.classList.toggle('messages-open', target === 'messages');
+  syncMessageReceiptConversationVisibility();
   if (target === 'messages' && !wasMessagesActive) {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const messageThread = document.getElementById('modernMessagesList');
@@ -7168,6 +7684,7 @@ function setAppActiveSection(target) {
       messageThread.scrollTo({ top: messageThread.scrollHeight, behavior: 'instant' });
       messagesInitialLatestPositioned = true;
       updateMessagesJumpButton();
+      observeVisiblePartnerMessages();
     }));
   }
 

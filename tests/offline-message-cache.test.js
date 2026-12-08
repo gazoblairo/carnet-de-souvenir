@@ -243,7 +243,8 @@ function makeDeferred() {
 function makeApp({ database, storage = new Map(), online, session, getSessionError = null, getUserError = null,
   messagesError = null, messagesByUser = {}, deferredInsert = null, deferredUpdate = null,
   deferredMessages = null, insertHandler = null, conversationIds = {}, remoteRowsById = new Map(),
-  storageUploadHandler = null, storageDownloadHandler = null, storageRemoveHandler = null, tusUploadHandler = null }) {
+  storageUploadHandler = null, storageDownloadHandler = null, storageRemoveHandler = null, tusUploadHandler = null,
+  receiptRows = [], receiptSelectError = null, receiptRpcHandler = null }) {
   const elements = new Map();
   const documentReadyCallbacks = [];
   const windowListeners = new Map();
@@ -259,9 +260,12 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
   let insertCalls = 0;
   let updateCalls = 0;
   let realtimeCallback = null;
+  let receiptRealtimeCallback = null;
   let firstDeferredMessages = deferredMessages;
   let firstDeferredInsert = deferredInsert;
   const insertedRows = [];
+  const messageReceiptRows = structuredClone(receiptRows);
+  const receiptRpcCalls = [];
   const storedMedia = new Map();
   const storageUploads = [];
   const signedMediaUrls = [];
@@ -313,6 +317,38 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
   };
   const supabaseClient = {
     auth,
+    async rpc(name, args) {
+      receiptRpcCalls.push({ name, args: structuredClone(args) });
+      if (receiptRpcHandler) return receiptRpcHandler(name, args, messageReceiptRows, currentSession, messagesByUser);
+      if (name !== 'record_message_receipts') return { data: null, error: { code: 'PGRST202', message: `function ${name} does not exist` } };
+      const readerId = currentSession?.user?.id;
+      const messageRows = [
+        ...(messagesByUser[readerId] || []),
+        ...remoteRowsById.values()
+      ];
+      const now = new Date().toISOString();
+      args.p_message_ids.forEach(messageId => {
+        const message = messageRows.find(row => String(row.id) === String(messageId));
+        if (!message || message.conversation_id !== args.p_conversation_id || message.sender_id === readerId) {
+          return;
+        }
+        const existing = messageReceiptRows.find(row =>
+          String(row.message_id) === String(messageId) && row.reader_id === readerId);
+        if (existing) {
+          existing.opened_at ||= now;
+          if (args.p_level === 'seen') existing.seen_at ||= now;
+        } else {
+          messageReceiptRows.push({
+            message_id: String(messageId),
+            conversation_id: args.p_conversation_id,
+            reader_id: readerId,
+            opened_at: now,
+            seen_at: args.p_level === 'seen' ? now : null
+          });
+        }
+      });
+      return { data: null, error: null };
+    },
     storage: {
       from(bucket) {
         return {
@@ -392,6 +428,15 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
           return Promise.resolve({ data, error: null });
         },
         then(resolve, reject) {
+          if (table === 'message_receipts') {
+            const result = receiptSelectError
+              ? { data: null, error: receiptSelectError }
+              : {
+                data: messageReceiptRows.filter(row => row.conversation_id === query.filters.conversation_id),
+                error: null
+              };
+            return Promise.resolve(result).then(resolve, reject);
+          }
           if (query.action === 'update') {
             const performUpdate = () => {
               const row = remoteRowsById.get(query.filters.id);
@@ -485,6 +530,10 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
         realtimeCallback = callback;
         window.lastRealtimeConversationId = conversationId;
       },
+      async subscribeToMessageReceipts(conversationId, callback) {
+        receiptRealtimeCallback = callback;
+        window.lastReceiptRealtimeConversationId = conversationId;
+      },
       fire(payload) { return realtimeCallback?.(payload); }
     }
   };
@@ -516,7 +565,7 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
       await Promise.all((windowListeners.get(event) || []).map(callback => callback()));
     },
     fireAuthState(event, value) { authStateCallback?.(event, value); },
-    counters: () => ({ fromCalls, subscribeCalls, unsubscribeCalls, getUserCalls, insertCalls, updateCalls }),
+    counters: () => ({ fromCalls, subscribeCalls, unsubscribeCalls, getUserCalls, insertCalls, updateCalls, receiptRpcCalls: receiptRpcCalls.length }),
     pendingTimers: () => pendingWindowTimers.size,
     insertedRows,
     remoteRowsById,
@@ -524,7 +573,10 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
     storageUploads,
     signedMediaUrls,
     storageRemovals,
+    messageReceiptRows,
+    receiptRpcCalls,
     realtime(payload) { return window.RealtimeModule.fire(payload); },
+    receiptRealtime(payload) { return receiptRealtimeCallback?.(payload); },
     elements
   };
 }
@@ -763,7 +815,10 @@ test('le passage en lecture seule pendant une modification ignore sa réponse ta
   deferredUpdate.resolve({ data: null, error: null });
 
   assert.equal(await updating, null);
-  assert.deepEqual(Array.from(app.window.MessageModule.getMessages()), before);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(Array.from(app.window.MessageModule.getMessages()))),
+    JSON.parse(JSON.stringify(before))
+  );
 });
 
 test('un callback Realtime déjà engagé ne persiste pas après le passage en lecture seule', async () => {
@@ -1049,6 +1104,15 @@ test('la suppression locale d’un vocal déjà envoyé ne modifie pas Supabase'
 test('supprimer pour tout le monde conserve la mise à jour distante existante', async () => {
   const app = await seedAccount(makePersistentIndexedDB(), new Map(), 'user-a');
   const messageId = 'message-user-a';
+  app.remoteRowsById.set(messageId, {
+    id: messageId,
+    conversation_id: 'conversation-user-a',
+    sender_id: 'user-a',
+    content: 'hello-user-a',
+    message_type: 'text',
+    created_at: '2026-01-01T00:00:00.000Z',
+    deleted_at: null
+  });
   const deleted = await app.window.MessageModule.deleteMessage(messageId, true);
   assert.equal(app.counters().updateCalls, 1);
   assert.equal(deleted.deletedForEveryone, true);
@@ -1939,17 +2003,57 @@ test('un objet encore référencé par un autre message n’est pas supprimé', 
   assert.equal(app.remoteRowsById.get(other.id).deleted_at, null);
 });
 
-test('un chemin associé à un autre utilisateur ou couple bloque suppression et nettoyage', async () => {
+test('un chemin associé à un autre utilisateur ou couple bloque suppression globale et nettoyage', async () => {
   for (const path of [
     `couple-user-a/user-b/${CLEANUP_MESSAGE_UUID}.jpg`,
     `couple-other/user-a/${CLEANUP_MESSAGE_UUID}.jpg`
   ]) {
     const { app, database, row } = await initializedStorageMessage('image', { metadataOverrides: { path } });
-    assert.ok(await app.window.MessageModule.deleteMessage(row.id, true));
-    assert.ok(app.remoteRowsById.get(row.id).deleted_at, 'le message garde le comportement global de suppression existant');
+    assert.equal(await app.window.MessageModule.deleteMessage(row.id, true), null);
+    assert.equal(app.remoteRowsById.get(row.id).deleted_at, null);
+    assert.equal(app.window.MessageModule.getMessage(row.id).deletedForEveryone, false);
     assert.equal(app.storageRemovals.length, 0);
     assert.equal(database.listStore('storage_cleanup').length, 0);
   }
+});
+
+test('une suppression refusée par les permissions distantes restaure le message local', async () => {
+  const row = {
+    id: 'permission-denied-delete',
+    conversation_id: 'conversation-user-a',
+    sender_id: 'user-a',
+    content: 'message conservé chez le partenaire',
+    message_type: 'text',
+    created_at: '2026-01-01T00:00:00.000Z',
+    deleted_at: null
+  };
+  const app = makeApp({
+    database: makePersistentIndexedDB(),
+    online: true,
+    session: makeSession('user-a'),
+    messagesByUser: { 'user-a': [row] },
+    remoteRowsById: new Map([[row.id, { ...row }]]),
+    deferredUpdate: { promise: Promise.resolve({ data: null, error: null }) }
+  });
+  await app.window.MessageModule.initialize();
+  await settle();
+
+  assert.equal(await app.window.MessageModule.deleteMessage(row.id, true), null);
+  assert.equal(app.counters().updateCalls, 1);
+  assert.equal(app.remoteRowsById.get(row.id).deleted_at, null);
+  assert.equal(app.window.MessageModule.getMessage(row.id).deletedForEveryone, false);
+});
+
+test('un refus distant pour un média retire sa tâche préparée et restaure le message', async () => {
+  const { app, database, row } = await initializedStorageMessage('image', {
+    deferredUpdate: { promise: Promise.resolve({ data: null, error: null }) }
+  });
+
+  assert.equal(await app.window.MessageModule.deleteMessage(row.id, true), null);
+  assert.equal(app.remoteRowsById.get(row.id).deleted_at, null);
+  assert.equal(app.window.MessageModule.getMessage(row.id).deletedForEveryone, false);
+  assert.equal(database.listStore('storage_cleanup').length, 0);
+  assert.equal(app.storageRemovals.length, 0);
 });
 
 test('supprimer pour vous reste local et ne crée aucune tâche ni suppression Storage', async () => {
@@ -2147,4 +2251,165 @@ test('l’échec vidéo conserve l’outbox et le Blob au redémarrage, sans alt
   assert.ok(imageEntry);
   assert.equal(Object.hasOwn(imageEntry, 'videoRetryBlocked'), false);
   assert.equal(image.database.getMessageRecord('user-a', 'conversation-user-a', imageId).metadata.localBlob.size > 0, true);
+});
+
+test('les reçus sont créés seulement à l’ouverture puis à la visibilité, sans doublons', async () => {
+  const app = makeApp({
+    database: makePersistentIndexedDB(),
+    online: true,
+    session: makeSession('user-b'),
+    messagesByUser: {
+      'user-b': [
+        {
+          id: 'incoming-old',
+          conversation_id: 'conversation-user-b',
+          sender_id: 'user-a',
+          content: 'ancien message',
+          message_type: 'text',
+          created_at: '2025-01-01T00:00:00.000Z'
+        },
+        {
+          id: 'incoming-new',
+          conversation_id: 'conversation-user-b',
+          sender_id: 'user-a',
+          content: 'nouveau message',
+          message_type: 'text',
+          created_at: '2026-01-01T00:00:00.000Z'
+        }
+      ]
+    }
+  });
+
+  await app.window.MessageModule.initialize();
+  await settle();
+  assert.equal(app.receiptRpcCalls.length, 0);
+
+  await app.window.MessageModule.setConversationActive(true);
+  await settle();
+  assert.ok(app.receiptRpcCalls.some(call => call.args.p_level === 'opened'
+    && call.args.p_message_ids.includes('incoming-old')
+    && call.args.p_message_ids.includes('incoming-new')));
+  assert.ok(app.messageReceiptRows.every(row => row.opened_at && !row.seen_at));
+
+  await app.window.MessageModule.markMessagesSeen(['incoming-new']);
+  await settle();
+  assert.ok(app.receiptRpcCalls.some(call => call.args.p_level === 'seen'
+    && call.args.p_message_ids.includes('incoming-new')));
+  const seenCallCount = app.receiptRpcCalls.filter(call => call.args.p_level === 'seen').length;
+  await app.window.MessageModule.markMessagesSeen(['incoming-new']);
+  await settle();
+  assert.equal(app.receiptRpcCalls.filter(call => call.args.p_level === 'seen').length, seenCallCount);
+  assert.ok(app.messageReceiptRows.find(row => row.message_id === 'incoming-new').seen_at);
+
+  await app.window.MessageModule.setConversationActive(false);
+  const callsBeforeInactiveMark = app.receiptRpcCalls.length;
+  await app.window.MessageModule.markMessagesSeen(['incoming-old']);
+  await settle();
+  assert.equal(app.receiptRpcCalls.length, callsBeforeInactiveMark);
+});
+
+test('les reçus serveur survivent au chargement et ne régressent pas sur un événement Realtime ancien', async () => {
+  const app = makeApp({
+    database: makePersistentIndexedDB(),
+    online: true,
+    session: makeSession('user-a'),
+    messagesByUser: {
+      'user-a': [{
+        id: 'outgoing-receipt',
+        conversation_id: 'conversation-user-a',
+        sender_id: 'user-a',
+        content: 'message confirmé',
+        message_type: 'text',
+        created_at: '2026-01-01T00:00:00.000Z'
+      }]
+    },
+    receiptRows: [{
+      message_id: 'outgoing-receipt',
+      conversation_id: 'conversation-user-a',
+      reader_id: 'user-b',
+      opened_at: '2026-01-02T00:00:00.000Z',
+      seen_at: '2026-01-03T00:00:00.000Z'
+    }]
+  });
+
+  await app.window.MessageModule.initialize();
+  await settle();
+  assert.equal(app.window.MessageModule.getMessage('outgoing-receipt').status, 'read');
+  assert.equal(app.window.MessageModule.getMessage('outgoing-receipt').deliveryState, 'sent');
+
+  await app.receiptRealtime({
+    table: 'message_receipts',
+    new: {
+      message_id: 'outgoing-receipt',
+      conversation_id: 'conversation-user-a',
+      reader_id: 'user-b',
+      opened_at: '2026-01-02T00:00:00.000Z',
+      seen_at: null
+    }
+  });
+  await settle();
+  assert.equal(app.window.MessageModule.getMessage('outgoing-receipt').status, 'read');
+  assert.ok(app.window.MessageModule.getMessage('outgoing-receipt').seenAt);
+});
+
+test('les reçus capturés hors ligne restent dans IndexedDB et sont envoyés à la reconnexion', async () => {
+  const database = makePersistentIndexedDB();
+  const app = makeApp({
+    database,
+    online: true,
+    session: makeSession('user-b'),
+    messagesByUser: {
+      'user-b': [{
+        id: 'offline-incoming',
+        conversation_id: 'conversation-user-b',
+        sender_id: 'user-a',
+        content: 'message vu hors ligne',
+        message_type: 'text',
+        created_at: '2026-01-01T00:00:00.000Z'
+      }]
+    }
+  });
+
+  await app.window.MessageModule.initialize();
+  await settle();
+  app.setOnline(false);
+  await app.emit('offline');
+  await app.window.MessageModule.setConversationActive(true);
+  await settle();
+  assert.equal(app.receiptRpcCalls.length, 0);
+  assert.equal(database.listStore('message_receipts_outbox').some(item =>
+    item.messageId === 'offline-incoming' && item.level === 'opened'), true);
+
+  app.setOnline(true);
+  await app.emit('online');
+  await settle();
+  assert.ok(app.receiptRpcCalls.some(call => call.args.p_message_ids.includes('offline-incoming')));
+  assert.equal(database.listStore('message_receipts_outbox').some(item =>
+    item.messageId === 'offline-incoming'), false);
+});
+
+test('un ancien état local « Lu » sans accusé serveur ne devient pas une confirmation', async () => {
+  const database = makePersistentIndexedDB();
+  const storage = new Map();
+  await seedAccount(database, storage, 'user-a');
+  database.seedMessage('user-a', 'conversation-user-a', {
+    id: 'legacy-false-read',
+    sender: 'me',
+    text: 'message ancien',
+    type: 'text',
+    status: 'read',
+    createdAt: '2025-01-02T00:00:00.000Z'
+  });
+
+  const reopened = makeApp({
+    database,
+    storage,
+    online: false,
+    getSessionError: new Error('offline')
+  });
+  await reopened.window.MessageModule.initialize();
+
+  const restored = reopened.window.MessageModule.getMessage('legacy-false-read');
+  assert.equal(restored.status, 'pending');
+  assert.ok(!restored.deliveryState);
 });

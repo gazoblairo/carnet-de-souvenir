@@ -11,9 +11,9 @@
   <script src="vendor/supabase-js-2.120.0.js"></script>
   <script src="supabase.js"></script>
   <script src="js/phone-auth.js?v=20261205b"></script>
-  <script src="js/realtime.js?v=20261203b"></script>
+  <script src="js/realtime.js?v=20261203c"></script>
   <script src="vendor/tus-js-client-4.3.1.min.js?v=20261206a"></script>
-  <script src="js/messages.js?v=20261206a"></script>
+  <script src="js/messages.js?v=20261206b"></script>
   <script src="js/stickers.js?v=20261205a"></script>
   <script src="js/i18n.js?v=20261206a"></script>
   <script src="js/app-lock.js?v=20261128b"></script>
@@ -58,7 +58,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261209c">
+  <link rel="stylesheet" href="css/style.css?v=20261209g">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -490,7 +490,7 @@
               <button type="button" class="message-selection-action message-selection-reaction" data-selection-action="open-reactions" aria-label="Réactions" title="Réactions" data-tooltip="Réactions" aria-haspopup="dialog" aria-controls="messageReactionPalette" aria-expanded="false" hidden>
                 <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8"/><path d="M8 14.2a4.7 4.7 0 0 0 8 0M8.5 9.5h.01m7-.01h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
               </button>
-              <button type="button" class="message-selection-action" data-selection-action="delete-for-me" aria-label="Supprimer pour vous" title="Supprimer pour vous" data-tooltip="Supprimer pour vous" hidden>
+              <button type="button" class="message-selection-action" data-selection-action="delete" aria-label="Supprimer" title="Supprimer" data-tooltip="Supprimer" hidden>
                 <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h16m-10 4v6m4-6v6M6 7l1 14h10l1-14M9 7V4h6v3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
               <button type="button" class="message-selection-action" id="copySelectedMessages" data-selection-action="copy-selected" aria-label="Copier les messages sélectionnés" title="Copier les messages sélectionnés" data-tooltip="Copier les messages sélectionnés" disabled hidden>
@@ -552,6 +552,10 @@
           <div class="messages-v2-composer">
             <div class="voice-recording-panel" id="voiceRecordingPanel" hidden>
               <span id="voiceRecordingDuration" aria-live="polite">Enregistrement · 0:00</span>
+              <div class="voice-recording-visualizer" aria-hidden="true">
+                <span></span><span></span><span></span><span></span><span></span>
+                <span></span><span></span><span></span><span></span>
+              </div>
               <audio id="voiceRecordingPreview" controls preload="metadata" aria-label="Écouter la note vocale avant l’envoi"></audio>
               <button type="button" class="voice-recording-cancel" id="voiceRecordingCancel">Annuler</button>
             </div>
@@ -1874,6 +1878,37 @@
       <button type="button" data-image-preview-action="share">↗ Partager</button>
     </div>
   </dialog>
+  <dialog id="messageDeleteDialog" class="message-delete-dialog" aria-labelledby="messageDeleteTitle">
+    <header class="message-delete-header">
+      <span class="message-delete-header-icon" aria-hidden="true">⌫</span>
+      <div>
+        <h2 id="messageDeleteTitle">Supprimer les messages ?</h2>
+        <p id="messageDeleteCount" aria-live="polite"></p>
+      </div>
+      <button type="button" id="closeMessageDelete" aria-label="Fermer">×</button>
+    </header>
+    <section id="messageDeleteChoices">
+      <div class="message-delete-choice-list">
+        <button type="button" class="message-delete-choice" data-message-delete-choice="me">
+          <span class="message-delete-choice-icon" aria-hidden="true">👤</span>
+          <span><strong>Supprimer pour moi</strong><small id="messageDeleteLocalDescription">Masque ces messages uniquement sur cet appareil.</small></span>
+        </button>
+        <button type="button" class="message-delete-choice message-delete-choice--everyone" data-message-delete-choice="everyone">
+          <span class="message-delete-choice-icon" aria-hidden="true">🌍</span>
+          <span><strong>Supprimer pour tout le monde</strong><small>Retire ces messages de la conversation des deux côtés.</small></span>
+        </button>
+      </div>
+      <p id="messageDeleteGlobalUnavailable" class="message-delete-note" hidden></p>
+      <button type="button" id="cancelMessageDelete" class="message-delete-cancel">Annuler</button>
+    </section>
+    <section id="messageDeleteEveryoneConfirmation" hidden>
+      <p class="message-delete-warning">Cette action est irréversible pour la conversation. Le partenaire ne verra plus ces messages.</p>
+      <div class="message-delete-confirm-actions">
+        <button type="button" id="backMessageDeleteChoices" class="message-delete-cancel">Retour</button>
+        <button type="button" id="confirmMessageDeleteEveryone" class="message-delete-confirm">Supprimer pour tout le monde</button>
+      </div>
+    </section>
+  </dialog>
   <div id="messageReactionPalette" class="message-reaction-palette" role="dialog" aria-label="Choisir une réaction" hidden>
     <header class="message-reaction-palette-header">
       <strong>Choisir une réaction</strong>
@@ -1900,9 +1935,13 @@
 
   <dialog id="messageCameraDialog" class="message-camera-dialog" aria-labelledby="messageCameraTitle">
     <header class="message-camera-header">
-      <h2 id="messageCameraTitle">Prendre une photo</h2>
+      <h2 id="messageCameraTitle">Caméra</h2>
       <button type="button" id="closeMessageCamera" aria-label="Fermer la caméra">×</button>
     </header>
+    <div class="message-camera-mode-switch" role="group" aria-label="Mode caméra">
+      <button type="button" id="cameraPhotoMode" aria-pressed="true" data-camera-mode="photo">📷 Photo</button>
+      <button type="button" id="cameraVideoMode" aria-pressed="false" data-camera-mode="video">🎥 Vidéo</button>
+    </div>
     <p id="messageCameraStatus" class="message-camera-status" role="status" aria-live="polite" hidden></p>
     <div class="message-camera-preview">
       <div id="messageCameraPlaceholder" class="message-camera-placeholder">
@@ -1911,6 +1950,7 @@
       </div>
       <video id="messageCameraVideo" autoplay muted playsinline hidden aria-label="Aperçu en direct de la caméra"></video>
       <img id="messageCameraCapturePreview" alt="Aperçu de la photo capturée" hidden>
+      <video id="messageCameraRecordingPreview" controls playsinline preload="metadata" hidden aria-label="Aperçu de la vidéo enregistrée"></video>
     </div>
     <p id="messageCameraError" class="message-camera-error" role="alert" hidden></p>
     <div id="messageCameraLiveControls" class="message-camera-controls">
@@ -1918,9 +1958,18 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10l2 2h2v10H3V9h2l2-2Zm5 3.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z"/></svg>
         <span>Changer</span>
       </button>
-      <button type="button" id="captureMessagePhoto" class="message-camera-capture" aria-label="Prendre la photo" title="Prendre la photo" disabled>
-        <span aria-hidden="true"></span>
-      </button>
+      <div class="message-camera-primary-controls">
+        <button type="button" id="captureMessagePhoto" class="message-camera-capture" aria-label="Prendre la photo" title="Prendre la photo" disabled>
+          <span aria-hidden="true"></span>
+        </button>
+        <button type="button" id="startMessageVideoRecording" class="message-camera-capture message-camera-record-start" aria-label="Démarrer l’enregistrement vidéo" title="Démarrer l’enregistrement vidéo" disabled hidden>
+          <span aria-hidden="true"></span>
+        </button>
+        <button type="button" id="stopMessageVideoRecording" class="message-camera-capture message-camera-record-stop" aria-label="Arrêter l’enregistrement vidéo" title="Arrêter l’enregistrement vidéo" hidden>
+          <span aria-hidden="true"></span>
+        </button>
+        <output id="messageCameraRecordingTime" class="message-camera-recording-time" aria-live="off" hidden>0:00</output>
+      </div>
       <span class="message-camera-control-spacer" aria-hidden="true"></span>
     </div>
     <div id="messageCameraReviewControls" class="message-camera-review-controls" hidden>
@@ -2006,6 +2055,6 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261209e"></script>
+  <script src="js/script.js?v=20261209j"></script>
 </body>
 </html>

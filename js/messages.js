@@ -6,6 +6,7 @@
     messages: [],
     ready: false,
     offlineReadOnly: false,
+    conversationActive: false,
     listeners: []
   };
   let initializationPromise = null;
@@ -16,7 +17,7 @@
   let onlineRefreshPromise = null;
   const activeCacheTransactions = new Set();
   const MESSAGE_CACHE_DB = 'carnet-message-cache-db';
-  const MESSAGE_CACHE_VERSION = 4;
+  const MESSAGE_CACHE_VERSION = 5;
   const MESSAGE_CACHE_BLOCKED_TIMEOUT_MS = 3000;
   const OUTBOX_LEASE_MS = 30000;
   const OUTBOX_RETRY_BASE_MS = 1000;
@@ -24,6 +25,9 @@
   const VIDEO_AUTOMATIC_RETRY_LIMIT = 5;
   const STORAGE_CLEANUP_RETRY_BASE_MS = 5000;
   const STORAGE_CLEANUP_RETRY_MAX_MS = 5 * 60 * 1000;
+  const MESSAGE_RECEIPT_BATCH_SIZE = 100;
+  const MESSAGE_RECEIPT_RETRY_BASE_MS = 1000;
+  const MESSAGE_RECEIPT_RETRY_MAX_MS = 60000;
   const MEDIA_BUCKETS = Object.freeze({
     image: { bucket: 'couple-photos', maxBytes: 50 * 1024 * 1024 },
     music: { bucket: 'couple-music', maxBytes: 100 * 1024 * 1024 },
@@ -34,8 +38,15 @@
   let outboxRetryTimer = null;
   let outboxRetryDelay = OUTBOX_RETRY_BASE_MS;
   let storageCleanupRetryTimer = null;
+  let messageReceiptRetryTimer = null;
+  let messageReceiptRetryDelay = MESSAGE_RECEIPT_RETRY_BASE_MS;
+  let messageReceiptFlushPromise = null;
+  let messageReceiptSchemaAvailable = false;
+  let messageReceiptSchemaUnavailable = false;
+  let messageReceiptSchemaWarningLogged = false;
   const storageCleanupFlushPromises = new Map();
   const outboxFlushPromises = new Map();
+  const incomingReceiptStates = new Map();
 
   function captureOperationContext() {
     return {
@@ -138,6 +149,12 @@
           db.createObjectStore('storage_cleanup', {
             keyPath: ['userId', 'conversationId', 'messageId']
           });
+        }
+        if (!db.objectStoreNames.contains('message_receipts_outbox')) {
+          const receipts = db.createObjectStore('message_receipts_outbox', {
+            keyPath: ['userId', 'conversationId', 'messageId']
+          });
+          receipts.createIndex('by_user_conversation', ['userId', 'conversationId'], { unique: false });
         }
       };
       request.onsuccess = () => {
@@ -1156,12 +1173,12 @@
       const normalized = window.normalizeMessage(message);
       const previous = byId.get(String(normalized.id));
       if (!previous) {
-        byId.set(String(normalized.id), normalized);
+        byId.set(String(normalized.id), normalizeReceiptMessageState(normalized));
         return;
       }
 
       // These fields are not represented in the current messages table.
-      byId.set(String(normalized.id), {
+      const merged = {
         ...previous,
         ...normalized,
         reactions: normalized.reactions && Object.keys(normalized.reactions).length
@@ -1172,10 +1189,29 @@
         deletedForMe: normalized.deletedForMe || previous.deletedForMe,
         metadata: normalized.metadata
           ? { ...previous.metadata, ...normalized.metadata, localBlob: normalized.metadata.localBlob || previous.metadata?.localBlob }
-          : previous.metadata
-      });
+          : previous.metadata,
+        openedAt: earliestReceiptTimestamp(previous.openedAt, normalized.openedAt),
+        seenAt: earliestReceiptTimestamp(previous.seenAt, normalized.seenAt)
+      };
+      byId.set(String(normalized.id), normalizeReceiptMessageState(merged));
     });
     return [...byId.values()].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  }
+
+  function earliestReceiptTimestamp(...values) {
+    const timestamps = values
+      .filter(Boolean)
+      .map(value => new Date(value).getTime())
+      .filter(Number.isFinite);
+    return timestamps.length ? new Date(Math.min(...timestamps)).toISOString() : null;
+  }
+
+  function normalizeReceiptMessageState(message) {
+    if (message.sender !== 'me') return message;
+    if (message.deliveryState === 'sent') {
+      return { ...message, status: message.seenAt ? 'read' : message.openedAt ? 'opened' : 'sent' };
+    }
+    return { ...message, status: message.deliveryState === 'failed' ? 'failed' : 'pending' };
   }
 
   async function requireOnlineSession() {
@@ -1788,7 +1824,9 @@
     void cleanupConfirmedCachedVideos(context, data || []).catch(error => {
       console.warn('Confirmed cached video cleanup was deferred:', error);
     });
-    await markPartnerMessagesRead(generation, context);
+    await loadMessageReceipts(context);
+    if (!isCurrentOperation(context)) return false;
+    void flushPendingMessageReceipts(context);
     return true;
   }
 
@@ -1798,6 +1836,10 @@
 
   async function handleRealtimeMessage(payload, context) {
     if (!isCurrentOperation(context)) return;
+    if (payload?.table === 'message_receipts') {
+      applyMessageReceiptRows(payload.new ? [payload.new] : [], context);
+      return;
+    }
     const row = payload?.new;
     if (!row || row.conversation_id !== context.conversationId) return;
     if (row.id) {
@@ -1819,7 +1861,10 @@
     notifyListeners();
     await cacheMessages(context.userId, context.conversationId, state.messages, context);
     if (!isCurrentOperation(context)) return;
-    await markPartnerMessagesRead(context.generation, context);
+    if (isConversationVisibleForReceipts() && message.sender === 'partner'
+      && !message.deletedForMe && !message.deletedForEveryone) {
+      await queueMessageReceipts([message.id], 'opened', context);
+    }
   }
 
   async function subscribeRealtime() {
@@ -1836,19 +1881,284 @@
       await window.RealtimeModule.unsubscribe?.();
       return false;
     }
+    if (messageReceiptSchemaAvailable && window.RealtimeModule.subscribeToMessageReceipts) {
+      await window.RealtimeModule.subscribeToMessageReceipts(
+        context.conversationId,
+        payload => handleRealtimeMessage(payload, context)
+      );
+      if (!isCurrentOperation(context)) {
+        await window.RealtimeModule.unsubscribe?.();
+        return false;
+      }
+      await loadMessageReceipts(context);
+    }
     return true;
   }
 
-  // The confirmed messages schema has no status column; read receipts stay session-local.
-  async function markPartnerMessagesRead(generation = initializationGeneration, context = captureOperationContext()) {
-    if (!context?.userId || !isCurrentOperation(context) || generation !== initializationGeneration) return;
-    if (!await window.CarnetAuth?.hasSession?.() || !isCurrentOperation(context)
-      || generation !== initializationGeneration) return;
-    state.messages = state.messages.map(message => message.sender === 'partner'
-      ? { ...message, status: 'read' }
-      : message);
-    notifyListeners();
-    await cacheMessages(context.userId, context.conversationId, state.messages, context);
+  function isReceiptSchemaError(error) {
+    return ['PGRST202', 'PGRST205', '42P01', '42883'].includes(String(error?.code || ''))
+      || /could not find the .* in the schema cache|relation .* does not exist|function .* does not exist/i.test(String(error?.message || ''));
+  }
+
+  function reportReceiptError(error, operation) {
+    if (isReceiptSchemaError(error)) {
+      messageReceiptSchemaAvailable = false;
+      messageReceiptSchemaUnavailable = true;
+      if (!messageReceiptSchemaWarningLogged) {
+        console.error(`Message receipts are disabled until the approved Supabase schema is installed (${operation}):`, error.message || error);
+        messageReceiptSchemaWarningLogged = true;
+      }
+      return;
+    }
+    console.error(`Message receipt ${operation} failed; the local receipt queue is retained:`, error?.message || error);
+  }
+
+  function scheduleMessageReceiptRetry(context = captureOperationContext()) {
+    if (messageReceiptRetryTimer !== null || messageReceiptSchemaUnavailable || !isCurrentOperation(context)) return;
+    const delay = messageReceiptRetryDelay;
+    messageReceiptRetryDelay = Math.min(messageReceiptRetryDelay * 2, MESSAGE_RECEIPT_RETRY_MAX_MS);
+    messageReceiptRetryTimer = window.setTimeout(() => {
+      messageReceiptRetryTimer = null;
+      void flushPendingMessageReceipts(captureOperationContext());
+    }, delay);
+  }
+
+  async function queueMessageReceipts(messageIds, level, context = captureOperationContext()) {
+    if (!context?.userId || !context.conversationId || !['opened', 'seen'].includes(level)) return false;
+    const ids = [...new Set((messageIds || []).map(id => String(id || '')).filter(Boolean))];
+    if (!ids.length) return true;
+
+    const db = await openMessageCache();
+    if (!db) {
+      console.error('Cannot persist pending message receipts because IndexedDB is unavailable.');
+      return false;
+    }
+
+    let transaction;
+    let completion;
+    try {
+      transaction = db.transaction('message_receipts_outbox', 'readwrite');
+      const store = transaction.objectStore('message_receipts_outbox');
+      completion = transactionResult(transaction);
+      await Promise.all(ids.map(messageId => new Promise((resolve, reject) => {
+        const request = store.get([context.userId, context.conversationId, messageId]);
+        request.onsuccess = () => {
+          try {
+            const previous = request.result;
+            store.put({
+              userId: context.userId,
+              conversationId: context.conversationId,
+              messageId,
+              level: previous?.level === 'seen' || level === 'seen' ? 'seen' : 'opened',
+              queuedAt: previous?.queuedAt || Date.now()
+            });
+            resolve(true);
+          } catch (error) {
+            reject(error);
+          }
+        };
+        request.onerror = () => reject(request.error || new Error('Pending receipt lookup failed.'));
+      })));
+      await completion;
+    } catch (error) {
+      await completion?.catch(() => {});
+      console.error('Could not persist pending message receipts:', error);
+      return false;
+    }
+
+    ids.forEach(messageId => {
+      const current = incomingReceiptStates.get(messageId) || {};
+      incomingReceiptStates.set(messageId, {
+        opened: true,
+        seen: current.seen || level === 'seen'
+      });
+    });
+    if (window.navigator?.onLine !== false && !state.offlineReadOnly) {
+      if (messageReceiptFlushPromise) {
+        void messageReceiptFlushPromise.then(() => {
+          if (!messageReceiptSchemaUnavailable) void flushPendingMessageReceipts(captureOperationContext());
+        });
+      } else {
+        void flushPendingMessageReceipts(context);
+      }
+    }
+    return true;
+  }
+
+  async function readPendingMessageReceipts(context) {
+    const db = await openMessageCache();
+    if (!db) return null;
+    return new Promise(resolve => {
+      try {
+        const request = db.transaction('message_receipts_outbox', 'readonly')
+          .objectStore('message_receipts_outbox').getAll();
+        request.onsuccess = () => resolve((request.result || []).filter(item =>
+          item.userId === context.userId && item.conversationId === context.conversationId));
+        request.onerror = () => {
+          console.error('Could not read the pending message receipt queue:', request.error);
+          resolve(null);
+        };
+      } catch (error) {
+        console.error('Could not open the pending message receipt queue:', error);
+        resolve(null);
+      }
+    });
+  }
+
+  async function removePendingMessageReceipts(context, messageIds) {
+    const db = await openMessageCache();
+    if (!db) return false;
+    let transaction;
+    try {
+      transaction = db.transaction('message_receipts_outbox', 'readwrite');
+      const store = transaction.objectStore('message_receipts_outbox');
+      (messageIds || []).forEach(messageId => store.delete([
+        context.userId, context.conversationId, String(messageId)
+      ]));
+      await transactionResult(transaction);
+      return true;
+    } catch (error) {
+      console.error('Could not clear confirmed message receipts from the local queue:', error);
+      return false;
+    }
+  }
+
+  function applyMessageReceiptRows(rows, context = captureOperationContext()) {
+    if (!isCurrentOperation(context) || !Array.isArray(rows)) return false;
+    const updates = [];
+    let incomingStateChanged = false;
+    rows.forEach(row => {
+      if (!row || row.conversation_id !== context.conversationId || !row.message_id) return;
+      const message = state.messages.find(item => String(item.id) === String(row.message_id));
+      if (!message) return;
+      if (row.reader_id === context.userId && message.sender === 'partner') {
+        const previous = incomingReceiptStates.get(String(row.message_id)) || {};
+        incomingReceiptStates.set(String(row.message_id), {
+          opened: previous.opened || !!row.opened_at,
+          seen: previous.seen || !!row.seen_at
+        });
+        incomingStateChanged = true;
+      } else if (row.reader_id !== context.userId && message.sender === 'me') {
+        updates.push({
+          ...message,
+          openedAt: row.opened_at || message.openedAt || null,
+          seenAt: row.seen_at || message.seenAt || null
+        });
+      }
+    });
+    if (updates.length) {
+      state.messages = mergeMessages(state.messages, updates);
+      notifyListeners();
+      void cacheMessages(context.userId, context.conversationId, state.messages, context);
+    }
+    return !!updates.length || incomingStateChanged;
+  }
+
+  async function loadMessageReceipts(context = captureOperationContext()) {
+    if (!context?.userId || !context.conversationId || !isCurrentOperation(context)
+      || messageReceiptSchemaUnavailable || !window.supabaseClient?.from) return false;
+    try {
+      const { data, error } = await window.supabaseClient.from('message_receipts')
+        .select('message_id, conversation_id, reader_id, opened_at, seen_at')
+        .eq('conversation_id', context.conversationId);
+      if (!isCurrentOperation(context)) return false;
+      if (error) {
+        messageReceiptSchemaAvailable = false;
+        reportReceiptError(error, 'load');
+        return false;
+      }
+      messageReceiptSchemaAvailable = true;
+      applyMessageReceiptRows(data || [], context);
+      return true;
+    } catch (error) {
+      messageReceiptSchemaAvailable = false;
+      reportReceiptError(error, 'load');
+      return false;
+    }
+  }
+
+  async function flushPendingMessageReceipts(context = captureOperationContext()) {
+    if (messageReceiptFlushPromise) return messageReceiptFlushPromise;
+    if (!isCurrentOperation(context) || !messageReceiptSchemaAvailable
+      || messageReceiptSchemaUnavailable || !window.supabaseClient?.rpc) return false;
+
+    const run = (async () => {
+      const pending = await readPendingMessageReceipts(context);
+      if (!isCurrentOperation(context)) return false;
+      if (pending === null) {
+        scheduleMessageReceiptRetry(context);
+        return false;
+      }
+      if (!pending.length) return true;
+
+      for (const level of ['opened', 'seen']) {
+        const matching = pending.filter(item => (item.level === 'seen' ? 'seen' : 'opened') === level);
+        for (let offset = 0; offset < matching.length; offset += MESSAGE_RECEIPT_BATCH_SIZE) {
+          if (!isCurrentOperation(context)) return false;
+          const batch = matching.slice(offset, offset + MESSAGE_RECEIPT_BATCH_SIZE);
+          const messageIds = batch.map(item => item.messageId);
+          try {
+            const { error } = await window.supabaseClient.rpc('record_message_receipts', {
+              p_conversation_id: context.conversationId,
+              p_message_ids: messageIds,
+              p_level: level
+            });
+            if (!isCurrentOperation(context)) return false;
+            if (error) {
+              reportReceiptError(error, 'write');
+              scheduleMessageReceiptRetry(context);
+              return false;
+            }
+            if (!await removePendingMessageReceipts(context, messageIds)) {
+              scheduleMessageReceiptRetry(context);
+              return false;
+            }
+          } catch (error) {
+            reportReceiptError(error, 'write');
+            scheduleMessageReceiptRetry(context);
+            return false;
+          }
+        }
+      }
+
+      messageReceiptRetryDelay = MESSAGE_RECEIPT_RETRY_BASE_MS;
+      await loadMessageReceipts(context);
+      return true;
+    })();
+
+    messageReceiptFlushPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (messageReceiptFlushPromise === run) messageReceiptFlushPromise = null;
+    }
+  }
+
+  function setConversationActive(active) {
+    const visible = !!active && (!window.document || window.document.visibilityState === 'visible');
+    const becameActive = visible && !state.conversationActive;
+    state.conversationActive = visible;
+    if (!state.conversationActive || !state.ready || !becameActive) return Promise.resolve(false);
+    const messageIds = state.messages
+      .filter(message => message.sender === 'partner' && !message.deletedForMe && !message.deletedForEveryone
+        && !incomingReceiptStates.get(String(message.id))?.opened)
+      .map(message => message.id);
+    return queueMessageReceipts(messageIds, 'opened');
+  }
+
+  function markMessagesSeen(messageIds) {
+    if (!isConversationVisibleForReceipts() || !state.ready) return Promise.resolve(false);
+    const allowedIds = new Set(state.messages
+      .filter(message => message.sender === 'partner' && !message.deletedForMe && !message.deletedForEveryone
+        && !incomingReceiptStates.get(String(message.id))?.seen)
+      .map(message => String(message.id)));
+    const visibleIds = (messageIds || []).map(String).filter(id => allowedIds.has(id));
+    return queueMessageReceipts(visibleIds, 'seen');
+  }
+
+  function isConversationVisibleForReceipts() {
+    return state.conversationActive
+      && (!window.document || window.document.visibilityState === 'visible');
   }
 
   async function reset() {
@@ -1858,10 +2168,15 @@
     initializationUserId = null;
     initializedUserId = null;
     clearOutboxRetryTimer();
+    if (messageReceiptRetryTimer !== null) window.clearTimeout(messageReceiptRetryTimer);
+    messageReceiptRetryTimer = null;
+    messageReceiptFlushPromise = null;
     state.coupleId = state.conversationId = state.userId = null;
     state.messages = [];
     state.ready = true;
     state.offlineReadOnly = false;
+    state.conversationActive = false;
+    incomingReceiptStates.clear();
     notifyListeners();
     await window.RealtimeModule?.unsubscribe?.();
   }
@@ -2013,24 +2328,31 @@
 
   async function deleteMessage(messageId, forEveryone = false) {
     if (forEveryone) {
-      if (!await requireOnlineSession() || !messageId) return null;
+      if (!await requireOnlineSession() || !messageId || !window.supabaseClient?.from) return null;
       const existing = state.messages.find(item => String(item.id) === String(messageId));
-      const metadata = normalizeStorageMetadata(existing?.metadata);
       const context = captureOperationContext();
+      if (!existing || existing.sender !== 'me'
+        || (existing.deliveryState && existing.deliveryState !== 'sent')
+        || existing.deletedForMe || existing.deletedForEveryone) return null;
+      const metadata = normalizeStorageMetadata(existing.metadata);
+      const hasStorageReference = Boolean(existing.metadata?.bucket || existing.metadata?.path);
       const target = metadata ? validateStorageCleanupTarget(context, messageId, metadata) : null;
-      if (metadata && !target) window.showToast?.('Le message sera supprimé, mais son fichier ne peut pas être nettoyé sans vérification sûre.');
+      if (hasStorageReference && !target) {
+        window.showToast?.('La suppression globale est annulée : le fichier ne peut pas être nettoyé sans vérification sûre.');
+        return null;
+      }
+      const remote = await window.supabaseClient.from('messages')
+        .select('id, conversation_id, sender_id, metadata, deleted_at')
+        .eq('id', messageId)
+        .eq('conversation_id', context.conversationId)
+        .maybeSingle();
+      if (!isCurrentOperation(context) || remote.error || !remote.data
+        || String(remote.data.id) !== String(messageId)
+        || remote.data.conversation_id !== context.conversationId
+        || remote.data.sender_id !== context.userId
+        || remote.data.deleted_at
+        || (metadata && stableJson(normalizeStorageMetadata(remote.data.metadata)) !== stableJson(metadata))) return null;
       if (target) {
-        if (existing?.deliveryState && existing.deliveryState !== 'sent') return null;
-        const remote = await window.supabaseClient.from('messages')
-          .select('id, conversation_id, sender_id, metadata, deleted_at')
-          .eq('id', messageId)
-          .eq('conversation_id', context.conversationId)
-          .maybeSingle();
-        if (!isCurrentOperation(context) || remote.error || !remote.data
-          || String(remote.data.id) !== String(messageId)
-          || remote.data.conversation_id !== context.conversationId
-          || remote.data.sender_id !== context.userId
-          || stableJson(normalizeStorageMetadata(remote.data.metadata)) !== stableJson(metadata)) return null;
         if (!await persistStorageCleanup(context, messageId, metadata)) {
           window.showToast?.('La tâche de nettoyage ne peut pas être enregistrée localement; la suppression globale est annulée.');
           return null;
@@ -2041,21 +2363,45 @@
         if (target) await removeStorageCleanupTask(context, messageId);
         return null;
       }
-      if (target) {
-        const confirmation = await window.supabaseClient.from('messages')
-          .select('id, conversation_id, sender_id, metadata, deleted_at')
-          .eq('id', messageId)
-          .eq('conversation_id', context.conversationId)
-          .maybeSingle();
-        if (!isCurrentOperation(context) || confirmation.error || !confirmation.data?.deleted_at
-          || stableJson(normalizeStorageMetadata(confirmation.data.metadata)) !== stableJson(metadata)
-          || String(confirmation.data.id) !== String(messageId)
-          || confirmation.data.conversation_id !== context.conversationId
-          || confirmation.data.sender_id !== context.userId) {
+
+      const restoreLocalDeletion = async () => {
+        if (!isCurrentOperation(context)) return;
+        state.messages = mergeMessages([], state.messages.map(item => String(item.id) === String(messageId)
+          ? { ...item, deletedForEveryone: !!existing.deletedForEveryone } : item));
+        notifyListeners();
+        await cacheMessages(context.userId, context.conversationId, state.messages, context);
+      };
+      const confirmation = await window.supabaseClient.from('messages')
+        .select('id, conversation_id, sender_id, metadata, deleted_at')
+        .eq('id', messageId)
+        .eq('conversation_id', context.conversationId)
+        .maybeSingle();
+      if (!isCurrentOperation(context) || confirmation.error) {
+        if (target) scheduleStorageCleanupRetry(context, STORAGE_CLEANUP_RETRY_BASE_MS);
+        else await restoreLocalDeletion();
+        return null;
+      }
+      const confirmedRemoteMessage = confirmation.data
+        && String(confirmation.data.id) === String(messageId)
+        && confirmation.data.conversation_id === context.conversationId
+        && confirmation.data.sender_id === context.userId;
+      if (confirmedRemoteMessage && !confirmation.data.deleted_at) {
+        if (target) await removeStorageCleanupTask(context, messageId);
+        await restoreLocalDeletion();
+        return null;
+      }
+      if (!confirmation.data?.deleted_at
+        || !confirmedRemoteMessage
+        || (metadata && stableJson(normalizeStorageMetadata(confirmation.data.metadata)) !== stableJson(metadata))) {
+        if (target) {
           // Keep the durable task: the remote result may be delayed or ambiguous.
           scheduleStorageCleanupRetry(context, STORAGE_CLEANUP_RETRY_BASE_MS);
           return null;
         }
+        await restoreLocalDeletion();
+        return null;
+      }
+      if (target) {
         await flushStorageCleanupQueue(context);
       }
       return deleted;
@@ -2153,6 +2499,8 @@
       state.coupleId = state.conversationId = null;
       state.messages = [];
       state.ready = false;
+      state.conversationActive = false;
+      incomingReceiptStates.clear();
       notifyListeners();
     }
     state.userId = userId;
@@ -2197,6 +2545,8 @@
           if (state.conversationId && state.conversationId !== cachedConversationId) {
             state.messages = [];
             state.ready = false;
+            state.conversationActive = false;
+            incomingReceiptStates.clear();
           }
           state.conversationId = cachedConversationId;
           state.coupleId = cachedContext?.coupleId || state.coupleId;
@@ -2224,6 +2574,8 @@
           state.conversationId = null;
           state.messages = [];
           state.ready = !wasReadOnly;
+          state.conversationActive = false;
+          incomingReceiptStates.clear();
           if (!wasReadOnly) initializedUserId = userId;
           notifyListeners();
           return;
@@ -2246,6 +2598,8 @@
             state.messages = [];
             state.ready = true;
             initializedUserId = userId;
+            state.conversationActive = false;
+            incomingReceiptStates.clear();
           }
           notifyListeners();
           return;
@@ -2254,6 +2608,8 @@
         if (state.conversationId !== resolvedConversationId) {
           operationVersion += 1;
           state.conversationId = resolvedConversationId;
+          state.conversationActive = false;
+          incomingReceiptStates.clear();
           state.messages = [];
           state.ready = false;
           const conversationCache = await readCachedMessages(userId, resolvedConversationId);
@@ -2279,6 +2635,13 @@
         initializedUserId = userId;
         void flushOutgoingQueue(captureOperationContext());
         void flushStorageCleanupQueue(captureOperationContext());
+        void flushPendingMessageReceipts(captureOperationContext());
+        if (isConversationVisibleForReceipts()) {
+          const partnerMessageIds = state.messages
+            .filter(message => message.sender === 'partner' && !message.deletedForMe && !message.deletedForEveryone)
+            .map(message => message.id);
+          void queueMessageReceipts(partnerMessageIds, 'opened', captureOperationContext());
+        }
       } catch (error) {
         if (generation !== initializationGeneration) return;
         console.error('❌ MessageModule initialization failed:', error);
@@ -2347,6 +2710,8 @@
     getMessages,
     getMessage,
     onMessagesUpdated,
+    setConversationActive,
+    markMessagesSeen,
     importMessages,
     getState: () => ({ ...state })
   };

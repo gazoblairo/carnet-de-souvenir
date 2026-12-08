@@ -10,6 +10,7 @@ const css = fs.readFileSync(path.join(root, 'css/style.css'), 'utf8');
 const script = fs.readFileSync(path.join(root, 'js/script.js'), 'utf8');
 const stickers = fs.readFileSync(path.join(root, 'js/stickers.js'), 'utf8');
 const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
+const vercelIgnore = fs.readFileSync(path.join(root, '.vercelignore'), 'utf8');
 
 function getFunctionSource(name) {
   const match = script.match(new RegExp(`(?:async\\s+)?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`));
@@ -35,9 +36,15 @@ test('la bannière hors ligne ne capte aucun clic de la messagerie', () => {
 
 test('le compositeur contient un contrôle vocal et une préécoute annulable', () => {
   assert.match(html, /id="messageSendBtn"[^>]*data-mode="record"/);
+  assert.match(html, /class="voice-recording-visualizer" aria-hidden="true"[\s\S]*?<span><\/span>/);
   assert.match(html, /id="voiceRecordingPreview" controls/);
   assert.match(html, /id="voiceRecordingCancel"/);
   assert.match(css, /#messages \.message-voice-attachment audio/);
+  assert.match(css, /#messages \.messages-v2-composer \.composer-area \.message-send-btn\[data-mode="record"\]/);
+  assert.match(css, /#messages \.messages-v2-composer:has\(#messageSendBtn\[data-mode="recording"\]\) \.voice-recording-panel/);
+  assert.match(css, /#messages \.messages-v2-composer:has\(#messageSendBtn\[data-mode="voice-sending"\]\) \.voice-recording-visualizer/);
+  assert.match(css, /#messages \.voice-recording-panel\[hidden\]\s*\{\s*display:\s*none;/);
+  assert.match(script, /btn\.dataset\.mode = 'voice-sending'/);
 });
 
 test('les gestes du compositeur ouvrent les stickers ou la caméra sans envoyer avant confirmation', () => {
@@ -47,7 +54,8 @@ test('les gestes du compositeur ouvrent les stickers ou la caméra sans envoyer 
   assert.match(script, /document\.addEventListener\('pointermove'/);
   assert.match(script, /document\.addEventListener\('pointercancel'/);
   assert.match(script, /document\.getElementById\('chooseMessageStickers'\);[\s\S]*?stickerTrigger\.click\(\)/);
-  assert.match(script, /composer\.addEventListener\('click', event =>[\s\S]*?event\.detail >= 3/);
+  assert.match(script, /registerComposerTripleTap\(composerTapState, event, Date\.now\(\)\)[\s\S]*?openComposerCamera\(\)/);
+  assert.doesNotMatch(script, /event\.detail >= 3/);
   assert.match(script, /registerComposerTripleTap\(composerTapState, event, Date\.now\(\)\)/);
   assert.match(script, /navigator\.mediaDevices\?\.getUserMedia/);
   assert.match(script, /const openComposerCamera = \(\) => \{[\s\S]*?void openMessageCamera\(\)/);
@@ -56,24 +64,40 @@ test('les gestes du compositeur ouvrent les stickers ou la caméra sans envoyer 
 
   const context = {};
   vm.runInNewContext(`
-    ${getFunctionSource('canOpenComposerStickerPicker')}
+    ${getFunctionSource('canUseComposerGesture')}
     ${getFunctionSource('registerComposerTripleTap')}
     const empty = { value: '', selectionStart: 0, selectionEnd: 0 };
     const typed = { value: 'bonjour', selectionStart: 7, selectionEnd: 7 };
     const selected = { value: '', selectionStart: 0, selectionEnd: 1 };
-    const taps = { count: 0, lastAt: 0, lastX: 0, lastY: 0, pointerType: '' };
-    const tap = (time, x = 20) => registerComposerTripleTap(taps, { pointerType: 'touch', clientX: x, clientY: 20 }, time);
+    const mouseTaps = { count: 0, startedAt: 0, lastAt: 0, lastX: 0, lastY: 0, pointerType: '' };
+    const touchTaps = { count: 0, startedAt: 0, lastAt: 0, lastX: 0, lastY: 0, pointerType: '' };
+    const doubleTaps = { count: 0, startedAt: 0, lastAt: 0, lastX: 0, lastY: 0, pointerType: '' };
+    const delayedTaps = { count: 0, startedAt: 0, lastAt: 0, lastX: 0, lastY: 0, pointerType: '' };
+    const distantTaps = { count: 0, startedAt: 0, lastAt: 0, lastX: 0, lastY: 0, pointerType: '' };
+    const slowTaps = { count: 0, startedAt: 0, lastAt: 0, lastX: 0, lastY: 0, pointerType: '' };
+    const tap = (state, pointerType, time, x = 20) => registerComposerTripleTap(state, { pointerType, clientX: x, clientY: 20 }, time);
     globalThis.gestureTestResult = {
-      blankAllowed: canOpenComposerStickerPicker(empty, 0, 2000, false),
-      typedBlocked: canOpenComposerStickerPicker(typed, 0, 2000, false),
-      selectedBlocked: canOpenComposerStickerPicker(selected, 0, 2000, false),
-      keyboardBlocked: canOpenComposerStickerPicker(empty, 1500, 2000, false),
-      composingBlocked: canOpenComposerStickerPicker(empty, 0, 2000, true),
-      firstTap: tap(100),
-      secondTap: tap(300),
-      thirdTap: tap(500),
-      delayedTap: tap(1400),
-      distantTap: tap(1500, 100)
+      blankAllowed: canUseComposerGesture(empty, 0, 2000, false),
+      typedBlocked: canUseComposerGesture(typed, 0, 2000, false),
+      selectedBlocked: canUseComposerGesture(selected, 0, 2000, false),
+      keyboardBlocked: canUseComposerGesture(empty, 1500, 2000, false),
+      composingBlocked: canUseComposerGesture(empty, 0, 2000, true),
+      mouseFirstTap: tap(mouseTaps, 'mouse', 100),
+      mouseSecondTap: tap(mouseTaps, 'mouse', 300),
+      mouseThirdTap: tap(mouseTaps, 'mouse', 500),
+      touchFirstTap: tap(touchTaps, 'touch', 100),
+      touchSecondTap: tap(touchTaps, 'touch', 300),
+      touchThirdTap: tap(touchTaps, 'touch', 500),
+      touchAfterReset: tap(touchTaps, 'touch', 600),
+      doubleTapFirst: tap(doubleTaps, 'touch', 100),
+      doubleTapSecond: tap(doubleTaps, 'touch', 300),
+      delayedFirstTap: tap(delayedTaps, 'touch', 100),
+      delayedSecondTap: tap(delayedTaps, 'touch', 1000),
+      distantFirstTap: tap(distantTaps, 'touch', 100),
+      distantSecondTap: tap(distantTaps, 'touch', 200, 100),
+      slowFirstTap: tap(slowTaps, 'touch', 100),
+      slowSecondTap: tap(slowTaps, 'touch', 500),
+      slowThirdTap: tap(slowTaps, 'touch', 1101)
     };
   `, context);
   assert.equal(context.gestureTestResult.blankAllowed, true);
@@ -81,11 +105,22 @@ test('les gestes du compositeur ouvrent les stickers ou la caméra sans envoyer 
   assert.equal(context.gestureTestResult.selectedBlocked, false);
   assert.equal(context.gestureTestResult.keyboardBlocked, false);
   assert.equal(context.gestureTestResult.composingBlocked, false);
-  assert.equal(context.gestureTestResult.firstTap, false);
-  assert.equal(context.gestureTestResult.secondTap, false);
-  assert.equal(context.gestureTestResult.thirdTap, true);
-  assert.equal(context.gestureTestResult.delayedTap, false);
-  assert.equal(context.gestureTestResult.distantTap, false);
+  assert.equal(context.gestureTestResult.mouseFirstTap, false);
+  assert.equal(context.gestureTestResult.mouseSecondTap, false);
+  assert.equal(context.gestureTestResult.mouseThirdTap, true);
+  assert.equal(context.gestureTestResult.touchFirstTap, false);
+  assert.equal(context.gestureTestResult.touchSecondTap, false);
+  assert.equal(context.gestureTestResult.touchThirdTap, true);
+  assert.equal(context.gestureTestResult.touchAfterReset, false);
+  assert.equal(context.gestureTestResult.doubleTapFirst, false);
+  assert.equal(context.gestureTestResult.doubleTapSecond, false);
+  assert.equal(context.gestureTestResult.delayedFirstTap, false);
+  assert.equal(context.gestureTestResult.delayedSecondTap, false);
+  assert.equal(context.gestureTestResult.distantFirstTap, false);
+  assert.equal(context.gestureTestResult.distantSecondTap, false);
+  assert.equal(context.gestureTestResult.slowFirstTap, false);
+  assert.equal(context.gestureTestResult.slowSecondTap, false);
+  assert.equal(context.gestureTestResult.slowThirdTap, false);
 });
 
 test('la caméra gère les permissions, les appareils absents et les contextes non sécurisés', () => {
@@ -107,8 +142,39 @@ test('la caméra gère les permissions, les appareils absents et les contextes n
   assert.match(context.cameraErrors.busy, /déjà utilisée/);
   assert.match(script, /facingMode: \{ ideal: 'environment' \}/);
   assert.match(script, /deviceId: \{ exact: deviceId \}/);
+  assert.match(script, /if \(cameraStream \|\| cameraOpeningRequestId !== null\) return/);
+  assert.match(script, /cameraOpeningRequestId = requestId/);
   assert.match(script, /cameraStream\?\.getTracks\?\.\(\)\.forEach\(track => track\.stop\(\)\)/);
   assert.match(script, /cameraVideo\.srcObject = null/);
+});
+
+test('les formats et le chronomètre de la caméra vidéo suivent les capacités du navigateur', () => {
+  const context = {};
+  vm.runInNewContext(`
+    ${getFunctionSource('getCameraRecordingMimeType')}
+    ${getFunctionSource('getCameraRecordingExtension')}
+    ${getFunctionSource('formatCameraRecordingTime')}
+    class MockMediaRecorder {}
+    MockMediaRecorder.isTypeSupported = type => type === 'video/webm;codecs=vp8,opus';
+    globalThis.cameraRecordingHelpers = {
+      supportedType: getCameraRecordingMimeType(MockMediaRecorder),
+      unsupportedType: getCameraRecordingMimeType({ isTypeSupported: () => false }),
+      noProbeType: getCameraRecordingMimeType(class MockWithoutProbe {}),
+      webmExtension: getCameraRecordingExtension('video/webm;codecs=vp8,opus'),
+      mp4Extension: getCameraRecordingExtension('video/mp4'),
+      unsupportedExtension: getCameraRecordingExtension('video/quicktime'),
+      duration: formatCameraRecordingTime(6000000)
+    };
+  `, context);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.cameraRecordingHelpers)), {
+    supportedType: 'video/webm;codecs=vp8,opus',
+    unsupportedType: '',
+    noProbeType: '',
+    webmExtension: 'webm',
+    mp4Extension: 'mp4',
+    unsupportedExtension: '',
+    duration: '100:00'
+  });
 });
 
 test('la capture caméra permet la reprise, l’annulation et l’envoi via le brouillon existant', () => {
@@ -121,6 +187,28 @@ test('la capture caméra permet la reprise, l’annulation et l’envoi via le b
   assert.match(script, /cameraCancelButton\?\.addEventListener\('click', closeCameraDialog\)/);
   assert.match(script, /cameraSendButton\?\.addEventListener\('click', \(\) => \{ void sendCameraCapture\(\); \}\)/);
   assert.match(script, /const sendCameraCapture = async \(\) => \{[\s\S]*?addMediaDrafts\(\[capturedCameraFile\], 'image'\)[\s\S]*?sendMediaDrafts\(\[draft\]\)/);
+});
+
+test('la caméra enregistre, prévisualise, annule et envoie une vidéo par le flux existant', () => {
+  for (const id of [
+    'cameraPhotoMode', 'cameraVideoMode', 'messageCameraRecordingPreview',
+    'startMessageVideoRecording', 'stopMessageVideoRecording', 'messageCameraRecordingTime'
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(html, /message-camera-mode-switch[^]*?aria-pressed="true"[^]*?data-camera-mode="photo"[^]*?data-camera-mode="video"/);
+  assert.match(script, /getUserMedia\(\{ audio: cameraMode === 'video', video \}\)/);
+  assert.match(script, /new window\.MediaRecorder\(cameraStream/);
+  assert.match(script, /recorder\.start\(\)/);
+  assert.match(script, /recorder\.stop\(\)/);
+  assert.match(script, /cameraRecordingPreview\.src = cameraCapturePreviewUrl/);
+  assert.match(script, /cameraRecordingSession[\s\S]*?stopCameraPreview\(\)/);
+  assert.match(script, /const sendCameraCapture = async \(\) => \{[\s\S]*?addVideoDrafts\(\[capturedCameraFile\]\)[\s\S]*?sendMediaDrafts\(\[draft\]\)/);
+  assert.match(script, /const discardCameraRecording = \(\) => \{[\s\S]*?session\.discarded = true;[\s\S]*?stopCameraPreview\(\)/);
+  assert.match(css, /\.message-camera-mode-switch button\[aria-pressed="true"\]/);
+  assert.match(css, /\.message-camera-record-start span/);
+  const recordingImplementation = script.match(/const startCameraRecording = \(\) => \{[\s\S]*?\n  \};/)?.[0] || '';
+  assert.doesNotMatch(recordingImplementation, /90000|25 \* 1024 \* 1024/);
 });
 
 test('le menu média présente chaque action et garde ses gestionnaires existants', () => {
@@ -171,6 +259,7 @@ test('les capsules vocales utilisent des accents bleu et rose avec une onde issu
   assert.match(script, /sent: '#e97798'.*sentVoice: '#3478d4'.*receivedVoice: '#df8eaa'/);
   assert.match(html, /value="#3478d4" data-message-bubble-color="sentVoice"/);
   assert.match(html, /value="#df8eaa" data-message-bubble-color="receivedVoice"/);
+  assert.match(css, /#messages \.messages-v2-thread \.message-bubble--voice \.message-voice-attachment\.is-playing\s*\{[^}]*box-shadow:/);
   assert.match(script, /message-voice-divider/);
   assert.match(script, /AudioContextClass/);
   assert.match(script, /context\.decodeAudioData\(await response\.arrayBuffer\(\)\)/);
@@ -283,13 +372,34 @@ test('le démarrage attend une identité sûre et les chargements locaux avant d
   assert.match(css, /html\[data-app-startup="auth-required"\] \.app-startup-screen\s*\{\s*display:\s*none;/);
 });
 
+test('les accusés restent compacts, harmonisés avec les couleurs de bulle et réduisent les transitions', () => {
+  const receiptStyle = css.match(
+    /#messages \.message-bubble-footer > span:first-child > \.message-delivery-status--receipt\s*\{([^}]*)\}/
+  )?.[1] || '';
+  assert.match(receiptStyle, /display:\s*inline-flex/);
+  assert.match(receiptStyle, /max-width:\s*100%/);
+  assert.match(receiptStyle, /var\(--message-sent-color/);
+  assert.match(css, /#messages \.messages-v2-thread \.message-bubble--mine \.message-bubble-footer\s*\{[^}]*justify-content:\s*flex-end;[^}]*flex-wrap:\s*wrap;[^}]*transform:\s*none;/s);
+  assert.match(css, /@keyframes message-receipt-status-in/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*#messages \.message-delivery-status--receipt\s*\{\s*animation:\s*none;\s*transition:\s*none;/);
+});
+
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261209c', 'js/script.js?v=20261209e', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206a', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261209g', 'js/script.js?v=20261209j', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v134'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v140'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
+});
+
+test('le déploiement Vercel exclut les fichiers de développement et les sources Supabase non nécessaires', () => {
+  for (const pattern of ['.env.*', '**/.env.*', 'tests/', 'supabase/', '*.md', '**/*.md', '*.sql', '**/*.sql']) {
+    assert.ok(vercelIgnore.split(/\r?\n/).includes(pattern), `.vercelignore doit exclure ${pattern}`);
+  }
+  for (const requiredAsset of ['index.html', 'supabase.js', 'css/style.css', 'js/script.js', 'manifest.json', 'service-worker.js', 'assets/', 'vendor/']) {
+    assert.ok(!vercelIgnore.split(/\r?\n/).includes(requiredAsset), `.vercelignore ne doit pas exclure ${requiredAsset}`);
+  }
 });
 
 test('les bulles écrites gardent leur hauteur intrinsèque sans modifier le lecteur vocal', () => {
@@ -434,15 +544,27 @@ test('un appui long sélectionne le message dans la barre supérieure pour tous 
   assert.match(script, /is-selected-for-actions/);
   assert.ok(selectionToolbarPosition > headerStart && selectionToolbarPosition < headerEnd);
   assert.doesNotMatch(script, /message-more-actions|openMessageActionMenu/);
-  for (const action of ['copy', 'pin', 'reply', 'favorite', 'delete-for-me', 'copy-selected', 'cancel']) {
+  for (const action of ['copy', 'pin', 'reply', 'favorite', 'delete', 'copy-selected', 'cancel']) {
     assert.match(html, new RegExp(`data-selection-action="${action}"`));
   }
+  assert.match(html, /id="messageDeleteDialog"[\s\S]*?data-message-delete-choice="me"[\s\S]*?data-message-delete-choice="everyone"[\s\S]*?id="confirmMessageDeleteEveryone"/);
+  assert.match(html, /id="messageDeleteCount"[^>]*aria-live="polite"/);
+  assert.match(html, /id="messageDeleteLocalDescription"/);
+  assert.match(script, /else if \(action === 'delete'\) visible = selectedCount > 0/);
+  assert.match(script, /if \(action === 'delete'\) \{[\s\S]*?openMessageDeleteDialog\(\);[\s\S]*?return;/);
+  assert.match(script, /void executeMessageDeletion\(true\)/);
+  assert.match(script, /if \(messageSelectionMode && bubble\) \{/);
+  const bulkDeletion = script.match(/const executeMessageDeletion = async forEveryone => \{[\s\S]*?\n  \};/)?.[0] || '';
+  assert.match(bulkDeletion, /for \(const id of ids\)/);
+  assert.match(bulkDeletion, /window\.MessageModule\.deleteMessage\(id, forEveryone\)/);
+  assert.match(bulkDeletion, /const remainingIds = ids\.filter/);
+  assert.match(bulkDeletion, /selectedMessageIds\.delete\(id\)/);
   assert.match(html, /data-selection-action="open-reactions"[^>]*aria-haspopup="dialog"[\s\S]*?<svg/);
   assert.equal((html.match(/data-selection-action="react"/g) || []).length, 0);
 });
 
-test('un clic hors de la barre ferme la sélection sans bloquer ses actions ni le clic synthétique du maintien', () => {
-  assert.match(script, /getElementById\('messages'\)\?\.addEventListener\('click'[\s\S]*?shouldDismissMessageSelectionClick\(event\.target, selectionToolbar, longPressClickMessageId\)[\s\S]*?\}, true\)/);
+test('un clic sur une bulle conserve la sélection et un clic extérieur la ferme', () => {
+  assert.match(script, /getElementById\('messages'\)\?\.addEventListener\('click'[\s\S]*?shouldDismissMessageSelectionClick\(event\.target, selectionToolbar\)[\s\S]*?\}, true\)/);
   const context = {};
   vm.runInNewContext(`
     ${getFunctionSource('shouldDismissMessageSelectionClick')}
@@ -452,13 +574,13 @@ test('un clic hors de la barre ferme la sélection sans bloquer ses actions ni l
       closest: selector => selector === '.message-bubble' && messageId ? { dataset: { messageId } } : null
     });
     globalThis.dismissClickResults = [
-      shouldDismissMessageSelectionClick(target('', true), toolbar, null),
-      shouldDismissMessageSelectionClick(target(), toolbar, null),
-      shouldDismissMessageSelectionClick(target('message-1'), toolbar, 'message-1'),
-      shouldDismissMessageSelectionClick(target('message-2'), toolbar, 'message-1')
+      shouldDismissMessageSelectionClick(target('', true), toolbar),
+      shouldDismissMessageSelectionClick(target(), toolbar),
+      shouldDismissMessageSelectionClick(target('message-1'), toolbar),
+      shouldDismissMessageSelectionClick(target('message-2'), toolbar)
     ];
   `, context);
-  assert.deepEqual(Array.from(context.dismissClickResults), [false, true, false, true]);
+  assert.deepEqual(Array.from(context.dismissClickResults), [false, true, false, false]);
 });
 
 test('la palette de réactions est catégorisée, filtrable et reliée au système de réaction existant', () => {
@@ -616,13 +738,36 @@ test('le mode de sélection met à jour plusieurs éléments puis restaure l’i
   vm.runInNewContext(`
     ${getFunctionSource('setMessageSelectionMode')}
     ${getFunctionSource('toggleMessageSelection')}
+    globalThis.selectionCounts = [];
     setMessageSelectionMode(true, 'message-1');
+    selectionCounts.push(selectedMessageIds.size);
     toggleMessageSelection('message-2');
+    selectionCounts.push(selectedMessageIds.size);
     toggleMessageSelection('message-1');
-    setMessageSelectionMode(false);
+    selectionCounts.push(selectedMessageIds.size);
+    toggleMessageSelection('message-2');
   `, context);
   assert.equal(context.messageSelectionMode, false);
   assert.equal(context.selectedMessageIds.size, 0);
+  assert.deepEqual(Array.from(context.selectionCounts), [1, 2, 1]);
+  assert.match(script, /if \(selectedMessageIds\.size === 0\) \{\s*setMessageSelectionMode\(false\);/);
+  assert.match(script, /if \(checkbox\.checked\) selectedMessageIds\.add[\s\S]*?if \(selectedMessageIds\.size === 0\) \{\s*setMessageSelectionMode\(false\);/);
+});
+
+test('la suppression globale est réservée aux messages propres déjà envoyés', () => {
+  const context = {};
+  vm.runInNewContext(`
+    ${getFunctionSource('canDeleteMessageForEveryone')}
+    globalThis.globalDeleteEligibility = [
+      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'sent' }),
+      canDeleteMessageForEveryone({ sender: 'partner', deliveryState: 'sent' }),
+      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'queued' }),
+      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'failed' }),
+      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'sent', deletedForMe: true }),
+      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'sent', type: 'document', metadata: { bucket: 'unknown', path: 'file.bin' } })
+    ];
+  `, context);
+  assert.deepEqual(Array.from(context.globalDeleteEligibility), [true, false, false, false, false, false]);
 });
 
 test('la navigation garde son gestionnaire normal sans intercepteur du menu contextuel', () => {
@@ -832,4 +977,91 @@ test('les anciens formats restent normalisés et les bulles utilisent deux varia
   assert.match(script, /const remote = !src && message\.metadata\?\.bucket && message\.metadata\?\.path/);
   assert.match(css, /#messages \.messages-v2-thread \.message-bubble--text[\s\S]*?border-radius: 999px/);
   assert.match(css, /#messages \.messages-v2-thread \.message-bubble--voice[\s\S]*?background: transparent/);
+});
+
+test('un reçu « Vu » exige une bulle partenaire suffisamment visible dans la conversation active', async () => {
+  const bubbles = [
+    { dataset: { messageId: 'partner-visible' }, isConnected: true },
+    { dataset: { messageId: 'partner-partial' }, isConnected: true },
+    { dataset: { messageId: 'own-message' }, isConnected: true }
+  ];
+  const messages = new Map([
+    ['partner-visible', { id: 'partner-visible', sender: 'partner' }],
+    ['partner-partial', { id: 'partner-partial', sender: 'partner' }],
+    ['own-message', { id: 'own-message', sender: 'me' }]
+  ]);
+  const marked = [];
+  let sectionActive = true;
+  let visibilityState = 'visible';
+  let observer;
+  const list = { querySelectorAll: () => bubbles };
+  class TestIntersectionObserver {
+    constructor(callback, options) {
+      this.callback = callback;
+      this.options = options;
+      this.observed = [];
+      observer = this;
+    }
+    observe(target) { this.observed.push(target); }
+    unobserve(target) { this.observed = this.observed.filter(item => item !== target); }
+    disconnect() { this.observed = []; }
+  }
+  const window = {
+    IntersectionObserver: TestIntersectionObserver,
+    MessageModule: {
+      getMessage: id => messages.get(id),
+      markMessagesSeen: ids => { marked.push(...ids); return true; }
+    }
+  };
+  const document = {
+    visibilityState,
+    getElementById(id) {
+      if (id === 'modernMessagesList') return list;
+      if (id === 'messages') return { classList: { contains: () => sectionActive } };
+      return null;
+    }
+  };
+  const context = vm.createContext({ window, document, messageVisibilityObserver: null, console });
+  vm.runInContext(`${getFunctionSource('observeVisiblePartnerMessages')}\nobserveVisiblePartnerMessages();`, context);
+
+  assert.equal(observer.options.root, list);
+  assert.equal(observer.options.threshold, 0.5);
+  assert.deepEqual(observer.observed, [bubbles[0], bubbles[1]]);
+  observer.callback([
+    { isIntersecting: true, intersectionRatio: 0.49, target: bubbles[1] },
+    { isIntersecting: true, intersectionRatio: 0.5, target: bubbles[0] }
+  ]);
+  await Promise.resolve();
+  assert.deepEqual(marked, ['partner-visible']);
+
+  sectionActive = false;
+  observer.callback([{ isIntersecting: true, intersectionRatio: 1, target: bubbles[1] }]);
+  visibilityState = 'hidden';
+  document.visibilityState = visibilityState;
+  sectionActive = true;
+  observer.callback([{ isIntersecting: true, intersectionRatio: 1, target: bubbles[1] }]);
+  await Promise.resolve();
+  assert.deepEqual(marked, ['partner-visible']);
+});
+
+test('l’interface ne confirme « Envoyé », « Ouvert » ou « Vu » qu’avec l’état serveur correspondant', () => {
+  const result = JSON.parse(vm.runInNewContext(`
+    ${getFunctionSource('getMessageReceiptStatusMarkup')}
+    JSON.stringify([
+      getMessageReceiptStatusMarkup({ sender: 'me', deliveryState: 'queued', status: 'pending' }),
+      getMessageReceiptStatusMarkup({ sender: 'me', status: 'read' }),
+      getMessageReceiptStatusMarkup({ sender: 'me', deliveryState: 'sent', status: 'sent' }),
+      getMessageReceiptStatusMarkup({ sender: 'me', deliveryState: 'sent', status: 'opened' }),
+      getMessageReceiptStatusMarkup({ sender: 'me', deliveryState: 'sent', status: 'read' }),
+      getMessageReceiptStatusMarkup({ sender: 'partner', deliveryState: 'sent', status: 'read' })
+    ])
+  `));
+  assert.deepEqual(result, [
+    '',
+    '',
+    '<span class="message-delivery-status message-delivery-status--receipt" aria-label="Envoyé">📤 Envoyé</span>',
+    '<span class="message-delivery-status message-delivery-status--receipt" aria-label="Ouvert">💗 Ouvert</span>',
+    '<span class="message-delivery-status message-delivery-status--receipt" aria-label="Vu">👀 Vu</span>',
+    ''
+  ]);
 });

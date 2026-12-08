@@ -3,9 +3,16 @@
   const INITIAL_RECONNECT_DELAY_MS = 1000;
   const MAX_RECONNECT_DELAY_MS = 30000;
   const SUBSCRIPTION_TIMEOUT_MS = 30000;
+  const MAX_RECEIPT_RECONNECT_ATTEMPTS = 8;
 
   let channel = null;
   let channelConversationId = null;
+  let receiptChannel = null;
+  let receiptConversationId = null;
+  let receiptCallback = null;
+  let receiptReconnectTimer = null;
+  let receiptSubscriptionTimeout = null;
+  let receiptReconnectAttempts = 0;
   let subscribed = false;
   let subscriptionPromise = null;
   let resolveInitialSubscription = null;
@@ -35,8 +42,10 @@
     return cleanup;
   }
 
-  async function removeAllKnownChannels() {
-    const results = await Promise.allSettled([...knownChannels].map(removeChannel));
+  async function removeAllKnownChannels(excludedChannels = new Set()) {
+    const results = await Promise.allSettled([...knownChannels]
+      .filter(target => !excludedChannels.has(target))
+      .map(removeChannel));
     const failed = results.find(result => result.status === 'rejected');
     if (failed) throw failed.reason;
   }
@@ -46,6 +55,13 @@
     if (subscriptionTimeout !== null) window.clearTimeout(subscriptionTimeout);
     reconnectTimer = null;
     subscriptionTimeout = null;
+  }
+
+  function clearReceiptReconnectTimer() {
+    if (receiptReconnectTimer !== null) window.clearTimeout(receiptReconnectTimer);
+    if (receiptSubscriptionTimeout !== null) window.clearTimeout(receiptSubscriptionTimeout);
+    receiptReconnectTimer = null;
+    receiptSubscriptionTimeout = null;
   }
 
   function removeOnlineListener() {
@@ -58,6 +74,10 @@
     removeOnlineListener();
     onlineHandler = () => {
       if (version !== operationVersion || channelConversationId !== conversationId) return;
+      if (receiptConversationId === conversationId && !receiptChannel && receiptReconnectTimer === null) {
+        receiptReconnectAttempts = 0;
+        void startReceiptChannel(conversationId, receiptCallback);
+      }
       if (subscribed || channel || reconnectTimer !== null
         || (channelStartInProgress && channelStartVersion === version)) return;
 
@@ -133,7 +153,7 @@
     if (version !== operationVersion) return;
     try {
       await channelCleanup;
-      await removeAllKnownChannels();
+      await removeAllKnownChannels(receiptChannel ? new Set([receiptChannel]) : new Set());
     } catch (error) {
       scheduleReconnect(conversationId, callback, version, `Previous channel cleanup failed: ${error?.message || error}`);
       return;
@@ -231,6 +251,10 @@
     initialSubscriptionSettled = false;
     reconnectAttempts = 0;
 
+    if (receiptConversationId && receiptConversationId !== conversationId) {
+      await unsubscribeFromMessageReceipts();
+    }
+
     if (previousChannel) {
       try {
         await removeChannel(previousChannel);
@@ -262,6 +286,11 @@
     subscribed = false;
     subscriptionPromise = null;
     reconnectAttempts = 0;
+    clearReceiptReconnectTimer();
+    receiptChannel = null;
+    receiptConversationId = null;
+    receiptCallback = null;
+    receiptReconnectAttempts = 0;
     settleInitialSubscription(new Error('Realtime subscription cancelled.'));
     resolveInitialSubscription = null;
     rejectInitialSubscription = null;
@@ -281,11 +310,116 @@
     }
   }
 
+  function receiptReconnectDelay(attempt) {
+    return Math.min(INITIAL_RECONNECT_DELAY_MS * (2 ** Math.max(0, attempt - 1)), MAX_RECONNECT_DELAY_MS);
+  }
+
+  function scheduleReceiptReconnect(conversationId, callback, reason) {
+    if (receiptReconnectTimer !== null || receiptConversationId !== conversationId || !callback) return;
+    if (receiptReconnectAttempts >= MAX_RECEIPT_RECONNECT_ATTEMPTS) {
+      console.error(`❌ Message receipt Realtime reconnect stopped for conversation ${conversationId}.`, reason || '');
+      return;
+    }
+    receiptReconnectAttempts += 1;
+    const delay = receiptReconnectDelay(receiptReconnectAttempts);
+    console.warn(`⚠️ Message receipt Realtime interrupted for conversation ${conversationId}; reconnect ${receiptReconnectAttempts}/${MAX_RECEIPT_RECONNECT_ATTEMPTS} in ${delay} ms.`, reason || '');
+    receiptReconnectTimer = window.setTimeout(() => {
+      receiptReconnectTimer = null;
+      void startReceiptChannel(conversationId, callback);
+    }, delay);
+  }
+
+  async function startReceiptChannel(conversationId, callback) {
+    if (!window.supabaseClient || !conversationId || typeof callback !== 'function'
+      || receiptConversationId !== conversationId || receiptChannel) return;
+
+    let candidate;
+    try {
+      candidate = window.supabaseClient
+        .channel(`message-receipts:${conversationId}`)
+        .on('postgres_changes', {
+          event: '*',
+          schema: 'public',
+          table: 'message_receipts',
+          filter: `conversation_id=eq.${conversationId}`
+        }, payload => {
+          if (receiptChannel === candidate && receiptConversationId === conversationId) callback(payload);
+        });
+    } catch (error) {
+      scheduleReceiptReconnect(conversationId, callback, `Channel creation failed: ${error?.message || error}`);
+      return;
+    }
+
+    receiptChannel = candidate;
+    knownChannels.add(candidate);
+    receiptSubscriptionTimeout = window.setTimeout(() => {
+      if (receiptChannel !== candidate || receiptConversationId !== conversationId) return;
+      receiptSubscriptionTimeout = null;
+      receiptChannel = null;
+      void removeChannel(candidate).finally(() => {
+        scheduleReceiptReconnect(conversationId, callback, 'Subscription handshake timed out.');
+      });
+    }, SUBSCRIPTION_TIMEOUT_MS);
+    try {
+      candidate.subscribe(status => {
+        if (receiptChannel !== candidate || receiptConversationId !== conversationId) return;
+        if (status === 'SUBSCRIBED') {
+          if (receiptSubscriptionTimeout !== null) window.clearTimeout(receiptSubscriptionTimeout);
+          receiptSubscriptionTimeout = null;
+          receiptReconnectAttempts = 0;
+          console.log(`✅ Message receipt Realtime subscribed to conversation ${conversationId}.`);
+          return;
+        }
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          if (receiptSubscriptionTimeout !== null) window.clearTimeout(receiptSubscriptionTimeout);
+          receiptSubscriptionTimeout = null;
+          receiptChannel = null;
+          void removeChannel(candidate).finally(() => {
+            scheduleReceiptReconnect(conversationId, callback, status);
+          });
+        }
+      });
+    } catch (error) {
+      if (receiptSubscriptionTimeout !== null) window.clearTimeout(receiptSubscriptionTimeout);
+      receiptSubscriptionTimeout = null;
+      receiptChannel = null;
+      void removeChannel(candidate).finally(() => {
+        scheduleReceiptReconnect(conversationId, callback, `Subscribe threw: ${error?.message || error}`);
+      });
+    }
+  }
+
+  async function subscribeToMessageReceipts(conversationId, callback) {
+    if (!window.supabaseClient || !conversationId || typeof callback !== 'function') {
+      throw new Error('subscribeToMessageReceipts requires a client, conversation id, and callback.');
+    }
+    if (receiptConversationId === conversationId && receiptChannel) {
+      receiptCallback = callback;
+      return true;
+    }
+    await unsubscribeFromMessageReceipts();
+    receiptConversationId = conversationId;
+    receiptCallback = callback;
+    receiptReconnectAttempts = 0;
+    void startReceiptChannel(conversationId, callback);
+    return true;
+  }
+
+  async function unsubscribeFromMessageReceipts() {
+    clearReceiptReconnectTimer();
+    receiptReconnectAttempts = 0;
+    const previous = receiptChannel;
+    receiptChannel = null;
+    receiptConversationId = null;
+    receiptCallback = null;
+    if (previous) await removeChannel(previous);
+  }
+
   if (typeof window !== 'undefined') {
     window.addEventListener('beforeunload', () => {
       unsubscribe().catch(error => console.warn('Cleanup unsubscribe warning:', error));
     });
   }
 
-  window.RealtimeModule = { subscribeToConversation, unsubscribe };
+  window.RealtimeModule = { subscribeToConversation, subscribeToMessageReceipts, unsubscribe };
 })(window);
