@@ -2,12 +2,20 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'css/style.css'), 'utf8');
 const script = fs.readFileSync(path.join(root, 'js/script.js'), 'utf8');
+const stickers = fs.readFileSync(path.join(root, 'js/stickers.js'), 'utf8');
 const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
+
+function getFunctionSource(name) {
+  const match = script.match(new RegExp(`(?:async\\s+)?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`));
+  assert.ok(match, `la fonction ${name} doit exister`);
+  return match[0];
+}
 
 test('la zone de jumelage reste visible et le code affiché vient du serveur', () => {
   assert.match(html, /id="messagesPairingBlock"/);
@@ -30,6 +38,115 @@ test('le compositeur contient un contrôle vocal et une préécoute annulable', 
   assert.match(html, /id="voiceRecordingPreview" controls/);
   assert.match(html, /id="voiceRecordingCancel"/);
   assert.match(css, /#messages \.message-voice-attachment audio/);
+});
+
+test('les gestes du compositeur ouvrent les stickers ou la caméra sans envoyer avant confirmation', () => {
+  assert.match(html, /id="messageCameraDialog"[^>]*aria-labelledby="messageCameraTitle"/);
+  assert.doesNotMatch(html, /id="messageCameraInput"/);
+  assert.match(script, /composer\.addEventListener\('pointerdown'/);
+  assert.match(script, /document\.addEventListener\('pointermove'/);
+  assert.match(script, /document\.addEventListener\('pointercancel'/);
+  assert.match(script, /document\.getElementById\('chooseMessageStickers'\);[\s\S]*?stickerTrigger\.click\(\)/);
+  assert.match(script, /composer\.addEventListener\('click', event =>[\s\S]*?event\.detail >= 3/);
+  assert.match(script, /registerComposerTripleTap\(composerTapState, event, Date\.now\(\)\)/);
+  assert.match(script, /navigator\.mediaDevices\?\.getUserMedia/);
+  assert.match(script, /const openComposerCamera = \(\) => \{[\s\S]*?void openMessageCamera\(\)/);
+  assert.match(script, /window\.MessageModule\?\.sendMediaFiles\?\.\(/);
+  assert.doesNotMatch(script, /cameraInput|messageCameraInput/);
+
+  const context = {};
+  vm.runInNewContext(`
+    ${getFunctionSource('canOpenComposerStickerPicker')}
+    ${getFunctionSource('registerComposerTripleTap')}
+    const empty = { value: '', selectionStart: 0, selectionEnd: 0 };
+    const typed = { value: 'bonjour', selectionStart: 7, selectionEnd: 7 };
+    const selected = { value: '', selectionStart: 0, selectionEnd: 1 };
+    const taps = { count: 0, lastAt: 0, lastX: 0, lastY: 0, pointerType: '' };
+    const tap = (time, x = 20) => registerComposerTripleTap(taps, { pointerType: 'touch', clientX: x, clientY: 20 }, time);
+    globalThis.gestureTestResult = {
+      blankAllowed: canOpenComposerStickerPicker(empty, 0, 2000, false),
+      typedBlocked: canOpenComposerStickerPicker(typed, 0, 2000, false),
+      selectedBlocked: canOpenComposerStickerPicker(selected, 0, 2000, false),
+      keyboardBlocked: canOpenComposerStickerPicker(empty, 1500, 2000, false),
+      composingBlocked: canOpenComposerStickerPicker(empty, 0, 2000, true),
+      firstTap: tap(100),
+      secondTap: tap(300),
+      thirdTap: tap(500),
+      delayedTap: tap(1400),
+      distantTap: tap(1500, 100)
+    };
+  `, context);
+  assert.equal(context.gestureTestResult.blankAllowed, true);
+  assert.equal(context.gestureTestResult.typedBlocked, false);
+  assert.equal(context.gestureTestResult.selectedBlocked, false);
+  assert.equal(context.gestureTestResult.keyboardBlocked, false);
+  assert.equal(context.gestureTestResult.composingBlocked, false);
+  assert.equal(context.gestureTestResult.firstTap, false);
+  assert.equal(context.gestureTestResult.secondTap, false);
+  assert.equal(context.gestureTestResult.thirdTap, true);
+  assert.equal(context.gestureTestResult.delayedTap, false);
+  assert.equal(context.gestureTestResult.distantTap, false);
+});
+
+test('la caméra gère les permissions, les appareils absents et les contextes non sécurisés', () => {
+  const context = {};
+  vm.runInNewContext(`
+    ${getFunctionSource('getMessageCameraErrorMessage')}
+    globalThis.cameraErrors = {
+      insecure: getMessageCameraErrorMessage('', false),
+      unsupported: getMessageCameraErrorMessage('NotSupportedError', true),
+      denied: getMessageCameraErrorMessage('NotAllowedError', true),
+      missing: getMessageCameraErrorMessage('NotFoundError', true),
+      busy: getMessageCameraErrorMessage('NotReadableError', true)
+    };
+  `, context);
+  assert.match(context.cameraErrors.insecure, /HTTPS ou sur localhost/);
+  assert.match(context.cameraErrors.unsupported, /navigateur ne prend pas en charge/);
+  assert.match(context.cameraErrors.denied, /paramètres du site/);
+  assert.match(context.cameraErrors.missing, /Aucune caméra/);
+  assert.match(context.cameraErrors.busy, /déjà utilisée/);
+  assert.match(script, /facingMode: \{ ideal: 'environment' \}/);
+  assert.match(script, /deviceId: \{ exact: deviceId \}/);
+  assert.match(script, /cameraStream\?\.getTracks\?\.\(\)\.forEach\(track => track\.stop\(\)\)/);
+  assert.match(script, /cameraVideo\.srcObject = null/);
+});
+
+test('la capture caméra permet la reprise, l’annulation et l’envoi via le brouillon existant', () => {
+  for (const id of ['messageCameraVideo', 'captureMessagePhoto', 'switchMessageCamera', 'retakeMessagePhoto', 'cancelMessagePhoto', 'sendMessageCameraPhoto', 'closeMessageCamera']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(script, /canvas\.toBlob\(resolve, 'image\/jpeg', 0\.92\)/);
+  assert.match(script, /capturedCameraFile = new File\(\[blob\]/);
+  assert.match(script, /cameraRetakeButton\?\.addEventListener\('click', \(\) => \{ void resumeCameraPreview\(\); \}\)/);
+  assert.match(script, /cameraCancelButton\?\.addEventListener\('click', closeCameraDialog\)/);
+  assert.match(script, /cameraSendButton\?\.addEventListener\('click', \(\) => \{ void sendCameraCapture\(\); \}\)/);
+  assert.match(script, /const sendCameraCapture = async \(\) => \{[\s\S]*?addMediaDrafts\(\[capturedCameraFile\], 'image'\)[\s\S]*?sendMediaDrafts\(\[draft\]\)/);
+});
+
+test('le menu média présente chaque action et garde ses gestionnaires existants', () => {
+  for (const [id, label] of [
+    ['chooseMessagePhotos', 'Photos'],
+    ['chooseMessageVideos', 'Vidéos'],
+    ['chooseMessageMusic', 'Musique'],
+    ['chooseMessageStickers', 'Stickers'],
+    ['chooseMessageCamera', 'Caméra']
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"[\\s\\S]*?message-attachment-option-label[^>]*>${label}<`));
+  }
+  assert.match(script, /getElementById\('chooseMessagePhotos'\)\?\.addEventListener\('click', \(\) => \{\s*attachmentDialog\?\.close\(\);\s*photoInput\?\.click\(\);/);
+  assert.match(script, /getElementById\('chooseMessageVideos'\)\?\.addEventListener\('click', \(\) => \{\s*attachmentDialog\?\.close\(\);\s*videoInput\?\.click\(\);/);
+  assert.match(script, /getElementById\('chooseMessageMusic'\)\?\.addEventListener\('click', \(\) => \{\s*attachmentDialog\?\.close\(\);\s*musicInput\?\.click\(\);/);
+  assert.match(stickers, /getElement\('chooseMessageStickers'\)\?\.addEventListener\('click', \(\) => \{ getElement\('messageAttachmentMenu'\)\?\.close\(\); openLibrary\(\); \}\)/);
+  assert.match(script, /getElementById\('chooseMessageCamera'\)\?\.addEventListener\('click', \(\) => \{\s*attachmentDialog\?\.close\(\);\s*void openMessageCamera\(\);/);
+  assert.match(script, /cameraSendButton\?\.addEventListener\('click', \(\) => \{ void sendCameraCapture\(\); \}\)/);
+});
+
+test('le menu médias a une grille animée, réduit le mouvement et reste dans la zone visible', () => {
+  assert.match(css, /#messageAttachmentMenu \.message-attachment-options\s*\{[^}]*grid-template-columns:\s*repeat\(3/);
+  assert.match(css, /@media \(max-width: 430px\)\s*\{[^}]*grid-template-columns:\s*repeat\(2/);
+  assert.match(css, /var\(--messages-visual-height/);
+  assert.match(css, /@starting-style/);
+  assert.match(css, /prefers-reduced-motion:\s*reduce[\s\S]*?messageAttachmentMenu \.message-attachment-options button\s*\{\s*transition:\s*none;\s*animation:\s*none;/);
 });
 
 test('les bulles personnalisées utilisent quatre palettes et un lecteur vocal synchronisé', () => {
@@ -73,6 +190,72 @@ test('les capsules vocales utilisent des accents bleu et rose avec une onde issu
   assert.match(css, /message-voice-waveform span\s*\{[^}]*animation:\s*none/s);
 });
 
+test('les photos distinctes des profils priment sur un ancien en-tête et les anciennes photos restent récupérables', () => {
+  const defaults = {
+    photo1: 'assets/images/couple.svg',
+    photo2: 'assets/images/couple.svg',
+    couplePhoto: 'assets/images/couple.svg',
+    firstName1: 'Marie',
+    firstName2: 'Thomas',
+    nickname1: '',
+    nickname2: '',
+    showNicknames: false
+  };
+  const readState = (settingsData, header) => {
+    const context = {
+      DEFAULT_SETTINGS: defaults,
+      MESSAGE_HEADER_STORAGE_KEY: 'carnet_message_header',
+      STORAGE_KEYS: { settings: 'carnet_settings' },
+      getSettings: () => ({ ...defaults, ...settingsData }),
+      load: key => key === 'carnet_message_header' ? header : settingsData
+    };
+    vm.runInNewContext(`${getFunctionSource('getMessageHeaderState')}\nresult = getMessageHeaderState();`, context);
+    return JSON.parse(JSON.stringify(context.result));
+  };
+
+  const distinct = readState(
+    { photo1: 'data:image/png;base64,first', photo2: 'data:image/png;base64,second' },
+    { photo1: 'data:image/png;base64,stale-first', photo2: 'data:image/png;base64,stale-second' }
+  );
+  assert.equal(distinct.photo1, 'data:image/png;base64,first');
+  assert.equal(distinct.photo2, 'data:image/png;base64,second');
+
+  const legacy = readState(
+    { photo1: defaults.photo1, photo2: defaults.photo2 },
+    { photo1: 'data:image/png;base64,legacy-first', photo2: 'data:image/png;base64,legacy-second' }
+  );
+  assert.equal(legacy.photo1, 'data:image/png;base64,legacy-first');
+  assert.equal(legacy.photo2, 'data:image/png;base64,legacy-second');
+});
+
+test('la photo définie dans la messagerie est aussi persistée dans le profil du second partenaire', () => {
+  const defaults = { photo2: 'assets/images/couple.svg' };
+  const settings = { photo2: defaults.photo2 };
+  let header = {};
+  let target;
+  let renders = 0;
+  const context = {
+    DEFAULT_SETTINGS: defaults,
+    registerProfilePhotoTarget: value => { target = value; },
+    getMessageHeaderState: () => ({ photo2: settings.photo2 }),
+    saveSettings: partial => { Object.assign(settings, partial); return true; },
+    saveMessageHeaderState: partial => { header = { ...header, ...partial }; },
+    renderCoupleInfo: () => { renders += 1; },
+    getSettings: () => settings
+  };
+  vm.runInNewContext(`${getFunctionSource('initMessageProfilePhotos')}\ninitMessageProfilePhotos();`, context);
+
+  target.write('data:image/png;base64,partner-two');
+  assert.equal(settings.photo2, 'data:image/png;base64,partner-two');
+  assert.equal(header.photo2, 'data:image/png;base64,partner-two');
+  assert.equal(target.read(), 'data:image/png;base64,partner-two');
+
+  target.reset();
+  assert.equal(settings.photo2, defaults.photo2);
+  assert.equal(header.photo2, defaults.photo2);
+  assert.equal(renders, 2);
+});
+
 test('la navigation conserve un état de démarrage unique et respecte le mouvement réduit', () => {
   assert.match(html, /data-app-startup="pending"/);
   assert.match(script, /if \(startupFinished \|\| !appStartupModulesReady \|\| !startupAuthResolved\) return/);
@@ -101,11 +284,11 @@ test('le démarrage attend une identité sûre et les chargements locaux avant d
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261207h', 'js/script.js?v=20261207e', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206a', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261209c', 'js/script.js?v=20261209e', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206a', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v126'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v134'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 
@@ -216,11 +399,12 @@ test('la messagerie permet de répondre par balayage et de retrouver le message 
 });
 
 test('la sélection multiple copie les messages sans action distante', () => {
-  const copyHandler = script.split("document.getElementById('copySelectedMessages')?.addEventListener('click', async () => {")[1]?.split('\n  });')[0] || '';
+  const copyHandler = getFunctionSource('copySelectedMessagesToClipboard');
   assert.match(html, /id="startMessageSelection"/);
   assert.match(html, /id="copySelectedMessages"/);
   assert.match(script, /const selectedMessageIds = new Set\(\)/);
   assert.match(script, /data-select-message=/);
+  assert.match(html, /data-selection-action="copy-selected"/);
   assert.match(copyHandler, /navigator\.clipboard\.writeText\(text\)/);
   assert.doesNotMatch(copyHandler, /supabaseClient|MessageModule/);
 });
@@ -240,113 +424,214 @@ test('les boutons de connexion suivent l’état confirmé de session et gardent
   assert.match(authState, /event === 'SIGNED_OUT'[\s\S]*?setAuthUiState\('anonymous'\)/);
 });
 
-test('les menus de message s’ouvrent par appui long, se ferment et restent accessibles sans points', () => {
-  assert.doesNotMatch(script, /•••/);
+test('un appui long sélectionne le message dans la barre supérieure pour tous les types', () => {
+  const headerStart = html.indexOf('<header class="messages-chat-header">');
+  const selectionToolbarPosition = html.indexOf('id="messageSelectionToolbar"');
+  const headerEnd = html.indexOf('</header>', selectionToolbarPosition);
   assert.match(script, /}, 520\)/);
   assert.match(script, /Math\.abs\(event\.clientX - swipeStart\.x\) > 10/);
-  assert.match(script, /closeMessageActionMenus\(\)/);
-  assert.match(script, /document\.addEventListener\('click', event => \{[\s\S]*?closeMessageActionMenus\(\)/);
-  assert.match(script, /event\.key === 'Escape'[\s\S]*?closeMessageActionMenus\(\)/);
-  assert.match(script, /window\.addEventListener\('popstate'/);
-  assert.match(script, /<summary aria-label="Actions du message"[^>]*><span class="message-actions-label">Actions<\/span>/);
-  assert.match(script, /data-action="copy"/);
-  assert.match(script, /message\.sender === 'me' && message\.type === 'text'/);
+  assert.match(script, /setMessageSelectionMode\(true, bubble\.dataset\.messageId\)/);
+  assert.match(script, /is-selected-for-actions/);
+  assert.ok(selectionToolbarPosition > headerStart && selectionToolbarPosition < headerEnd);
+  assert.doesNotMatch(script, /message-more-actions|openMessageActionMenu/);
+  for (const action of ['copy', 'pin', 'reply', 'favorite', 'delete-for-me', 'copy-selected', 'cancel']) {
+    assert.match(html, new RegExp(`data-selection-action="${action}"`));
+  }
+  assert.match(html, /data-selection-action="open-reactions"[^>]*aria-haspopup="dialog"[\s\S]*?<svg/);
+  assert.equal((html.match(/data-selection-action="react"/g) || []).length, 0);
 });
 
-test('un appui extérieur ferme le menu sans laisser le clic ou Retour naviguer vers l’accueil', () => {
-  const outsidePress = script.split('const interceptOutsideMessageMenuPress = event => {')[1]?.split('\n  };')[0] || '';
-  const menuPopstate = script.split("window.addEventListener('popstate', () => {")[1]?.split('}, true);')[0] || '';
-  const navigationPopstate = script.split("window.addEventListener('popstate', event => {")[1]?.split('\n  });')[0] || '';
-  assert.match(script, /document\.addEventListener\('pointerdown', interceptOutsideMessageMenuPress, \{ capture: true, passive: false \}\)/);
-  assert.match(script, /document\.addEventListener\('touchstart', interceptOutsideMessageMenuPress, \{ capture: true, passive: false \}\)/);
-  assert.match(outsidePress, /event\.preventDefault\(\)/);
-  assert.match(outsidePress, /event\.stopImmediatePropagation\(\)/);
-  assert.match(outsidePress, /closeMessageActionMenus\(\)/);
-  assert.match(script, /if \(sameOutsideMenuPress\(event\)\)[\s\S]*?event\.stopImmediatePropagation\(\)/);
-  assert.match(menuPopstate, /if \(messageMenuHistoryEntry\) closeMessageActionMenus\(true\)/);
-  assert.match(navigationPopstate, /if \(messageMenuBackConsumed\)\s*\{\s*messageMenuBackConsumed = false;\s*return;/);
+test('un clic hors de la barre ferme la sélection sans bloquer ses actions ni le clic synthétique du maintien', () => {
+  assert.match(script, /getElementById\('messages'\)\?\.addEventListener\('click'[\s\S]*?shouldDismissMessageSelectionClick\(event\.target, selectionToolbar, longPressClickMessageId\)[\s\S]*?\}, true\)/);
+  const context = {};
+  vm.runInNewContext(`
+    ${getFunctionSource('shouldDismissMessageSelectionClick')}
+    const toolbar = { contains: target => target.insideToolbar };
+    const target = (messageId = '', insideToolbar = false) => ({
+      insideToolbar,
+      closest: selector => selector === '.message-bubble' && messageId ? { dataset: { messageId } } : null
+    });
+    globalThis.dismissClickResults = [
+      shouldDismissMessageSelectionClick(target('', true), toolbar, null),
+      shouldDismissMessageSelectionClick(target(), toolbar, null),
+      shouldDismissMessageSelectionClick(target('message-1'), toolbar, 'message-1'),
+      shouldDismissMessageSelectionClick(target('message-2'), toolbar, 'message-1')
+    ];
+  `, context);
+  assert.deepEqual(Array.from(context.dismissClickResults), [false, true, false, true]);
 });
 
-test('un clic sur un lien de navigation ferme le menu et active la section demandée', () => {
-  const pointerStart = script.indexOf('  const interceptOutsideMessageMenuPress = event => {');
-  const pointerEnd = script.indexOf('\n  };', pointerStart) + '\n  };'.length;
-  const pointerSource = script.slice(pointerStart, pointerEnd);
-  const createPointerHandler = new Function('document', 'closeMessageActionMenus', 'window', `
-    let outsideMessageMenuPressTarget = null;
-    ${pointerSource}
-    return interceptOutsideMessageMenuPress;
-  `);
-  const sameOutsideMenuPressIndex = script.indexOf('const sameOutsideMenuPress = event => {');
-  const clickListenerIndex = script.indexOf("  document.addEventListener('click', event => {", sameOutsideMenuPressIndex);
-  const clickListenerEnd = script.indexOf('\n  }, true);', clickListenerIndex);
-  const clickCallbackStart = script.indexOf('event => {', clickListenerIndex) + 'event => {'.length;
-  const clickCallbackBody = script.slice(clickCallbackStart, clickListenerEnd);
-  const createClickHandler = new Function('document', 'sameOutsideMenuPress', 'closeMessageActionMenus', `
-    let outsideMessageMenuPressTarget = null;
-    let longPressClickBubble = null;
-    return event => {${clickCallbackBody}
+test('la palette de réactions est catégorisée, filtrable et reliée au système de réaction existant', () => {
+  assert.match(html, /id="messageReactionPalette"[^>]*role="dialog"/);
+  assert.match(html, /id="messageReactionSearch" type="search"/);
+  assert.match(script, /void handleMessageAction\('react', messageId, reaction\)/);
+  assert.match(script, /await window\.MessageModule\.addReaction\(messageId, selectedReaction\)/);
+  assert.match(script, /renderMessageReactionPalette\(activeCategory, reactionSearch\.value\)/);
+
+  const categoriesDeclaration = script.match(/const MESSAGE_REACTION_CATEGORIES = \[[\s\S]*?\n\];/)?.[0];
+  assert.ok(categoriesDeclaration);
+  class FakeElement {
+    constructor() {
+      this.dataset = {};
+      this.attributes = {};
+      this.children = [];
+    }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    appendChild(child) { this.children.push(child); return child; }
+    replaceChildren() { this.children = []; }
+  }
+  const elements = {
+    messageReactionCategories: new FakeElement(),
+    messageReactionEmojiGrid: new FakeElement()
+  };
+  const context = {
+    document: {
+      getElementById: id => elements[id],
+      createElement: () => new FakeElement()
+    }
+  };
+  vm.runInNewContext(`
+    ${categoriesDeclaration}
+    ${getFunctionSource('renderMessageReactionPalette')}
+    renderMessageReactionPalette();
+  `, context);
+
+  assert.equal(elements.messageReactionCategories.children.length, 7);
+  assert.equal(elements.messageReactionEmojiGrid.children.length >= 20, true);
+  vm.runInNewContext(`renderMessageReactionPalette('love', '❤️');`, context);
+  assert.equal(elements.messageReactionEmojiGrid.children.length, 1);
+  assert.equal(elements.messageReactionEmojiGrid.children[0].dataset.reactionEmoji, '❤️');
+  assert.equal(elements.messageReactionCategories.children[1].attributes['aria-selected'], 'true');
+});
+
+test('la palette s’ouvre près du bouton, reste dans l’écran et peut se fermer en restituant le focus', () => {
+  const categoriesDeclaration = script.match(/const MESSAGE_REACTION_CATEGORIES = \[[\s\S]*?\n\];/)?.[0];
+  assert.ok(categoriesDeclaration);
+  class FakeElement {
+    constructor(rect = { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }) {
+      this.rect = rect;
+      this.dataset = {};
+      this.attributes = {};
+      this.children = [];
+      this.style = {};
+      this.hidden = false;
+      this.focused = false;
+      const classes = new Set();
+      this.classList = {
+        add: value => classes.add(value),
+        remove: value => classes.delete(value),
+        contains: value => classes.has(value)
+      };
+    }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    appendChild(child) { this.children.push(child); return child; }
+    replaceChildren() { this.children = []; }
+    getBoundingClientRect() { return this.rect; }
+    focus() { this.focused = true; }
+    querySelector(selector) {
+      return selector === '.message-reaction-category'
+        ? elements.messageReactionCategories.children[0] || null
+        : null;
+    }
+  }
+  const elements = {
+    messageReactionCategories: new FakeElement(),
+    messageReactionEmojiGrid: new FakeElement(),
+    messageReactionSearch: new FakeElement(),
+    messageReactionPalette: new FakeElement({ left: 0, right: 300, top: 0, bottom: 250, width: 300, height: 250 })
+  };
+  elements.messageReactionPalette.hidden = true;
+  const anchor = new FakeElement({ left: 270, right: 310, top: 380, bottom: 420, width: 40, height: 40 });
+  const context = {
+    document: {
+      getElementById: id => elements[id],
+      createElement: () => new FakeElement(),
+      querySelector: () => anchor.attributes['aria-expanded'] === 'true' ? anchor : null
+    },
+    window: {
+      innerWidth: 320,
+      innerHeight: 500,
+      requestAnimationFrame: callback => callback(),
+      clearTimeout() {},
+      setTimeout(callback) { callback(); return 1; }
+    },
+    anchor,
+    elements
+  };
+  vm.runInNewContext(`
+    ${categoriesDeclaration}
+    let messageReactionPaletteCloseTimer = null;
+    ${getFunctionSource('renderMessageReactionPalette')}
+    ${getFunctionSource('positionMessageReactionPalette')}
+    ${getFunctionSource('openMessageReactionPalette')}
+    ${getFunctionSource('closeMessageReactionPalette')}
+    openMessageReactionPalette(anchor, 'message-1');
+    const paletteOpened = {
+      hidden: elements.messageReactionPalette.hidden,
+      messageId: elements.messageReactionPalette.dataset.messageId,
+      expanded: anchor.attributes['aria-expanded'],
+      left: elements.messageReactionPalette.style.left,
+      top: elements.messageReactionPalette.style.top
     };
-  `);
+    closeMessageReactionPalette(true, true);
+    globalThis.paletteInteractionResult = {
+      opened: paletteOpened,
+      hiddenAfterClose: elements.messageReactionPalette.hidden,
+      expandedAfterClose: anchor.attributes['aria-expanded'],
+      focusRestored: anchor.focused
+    };
+  `, context);
+
+  const result = context.paletteInteractionResult;
+  assert.equal(result.opened.hidden, false);
+  assert.equal(result.opened.messageId, 'message-1');
+  assert.equal(result.opened.expanded, 'true');
+  assert.equal(result.opened.left, '12px');
+  assert.equal(result.opened.top, '122px');
+  assert.equal(result.hiddenAfterClose, true);
+  assert.equal(result.expandedAfterClose, 'false');
+  assert.equal(result.focusRestored, true);
+});
+
+test('les actions de sélection sont des icônes avec infobulles au maintien et restent dans le conteneur', () => {
+  assert.match(script, /selectionToolbar\.addEventListener\('pointerdown'/);
+  assert.match(script, /}, 480\)/);
+  assert.match(script, /actionTooltipShownForPress/);
+  assert.match(script, /suppressedActionClick === button/);
+  assert.match(script, /void handleMessageAction\(action, messageId, button\.dataset\.reaction \|\| null\)/);
+  assert.match(css, /messages-chat-header\.is-selecting-messages > :not\(\.messages-selection-toolbar\)\s*\{[^}]*display:\s*none/s);
+  assert.match(css, /messages-chat-header \.messages-selection-toolbar\s*\{[^}]*overflow-x:\s*auto/s);
+  assert.match(css, /\.message-selection-action-tooltip\s*\{[^}]*position:\s*fixed/s);
+  assert.match(css, /@media \(max-width: 620px\)[\s\S]*?\.message-selection-action\s*\{/);
+});
+
+test('le mode de sélection met à jour plusieurs éléments puis restaure l’interface', () => {
+  const context = {
+    messageSelectionMode: false,
+    selectedMessageIds: new Set(),
+    syncRenderedMessageSelection() {},
+    updateMessageSelectionControls() {},
+    hideMessageSelectionActionTooltip() {}
+  };
+  vm.runInNewContext(`
+    ${getFunctionSource('setMessageSelectionMode')}
+    ${getFunctionSource('toggleMessageSelection')}
+    setMessageSelectionMode(true, 'message-1');
+    toggleMessageSelection('message-2');
+    toggleMessageSelection('message-1');
+    setMessageSelectionMode(false);
+  `, context);
+  assert.equal(context.messageSelectionMode, false);
+  assert.equal(context.selectedMessageIds.size, 0);
+});
+
+test('la navigation garde son gestionnaire normal sans intercepteur du menu contextuel', () => {
   const navigationStart = script.indexOf('function initNavigation() {');
   const navigationLinksStart = script.indexOf('  links.forEach(link => {', navigationStart);
   const navigationLinksEnd = script.indexOf("  navToggle?.addEventListener('click'", navigationLinksStart);
-  const bindNavigationLinks = new Function(
-    'links',
-    'setAppActiveSection',
-    'syncAppBackSentinel',
-    script.slice(navigationLinksStart, navigationLinksEnd)
-  );
-
-  const verifyNavigationClick = (withPointerDown) => {
-    let menuOpen = true;
-    let closeCount = 0;
-    let activeSection = 'accueil';
-    let preventedCount = 0;
-    let stoppedCount = 0;
-    let navigationClick;
-    const navigationLink = {
-      dataset: { section: 'messages' },
-      closest(selector) {
-        return selector === '.nav-link[data-section]' ? this : null;
-      },
-      addEventListener(type, handler) {
-        if (type === 'click') navigationClick = handler;
-      }
-    };
-    const document = {
-      querySelector(selector) {
-        return selector === '.message-more-actions[open]' && menuOpen ? {} : null;
-      }
-    };
-    const closeMessageActionMenus = () => {
-      menuOpen = false;
-      closeCount += 1;
-    };
-    const event = {
-      target: navigationLink,
-      preventDefault() { preventedCount += 1; },
-      stopPropagation() { stoppedCount += 1; },
-      stopImmediatePropagation() { stoppedCount += 1; }
-    };
-
-    bindNavigationLinks([navigationLink], target => { activeSection = target; }, () => {});
-    if (withPointerDown) {
-      createPointerHandler(document, closeMessageActionMenus, { setTimeout() {} })(event);
-    }
-    createClickHandler(document, () => false, closeMessageActionMenus)(event);
-
-    assert.equal(menuOpen, false);
-    assert.equal(closeCount, 1);
-    assert.equal(preventedCount, 0);
-    assert.equal(stoppedCount, 0);
-
-    navigationClick(event);
-    assert.equal(activeSection, 'messages');
-    assert.equal(preventedCount, 1);
-  };
-
-  verifyNavigationClick(true);
-  verifyNavigationClick(false);
+  const navigationLinks = script.slice(navigationLinksStart, navigationLinksEnd);
+  assert.match(navigationLinks, /link\.addEventListener\('click'/);
+  assert.doesNotMatch(script, /interceptOutsideMessageMenuPress|messageMenuBackConsumed|message-more-actions/);
 });
 
 test('le dernier message est affiché au rendu et un contrôle permet d’y revenir', () => {
@@ -359,10 +644,109 @@ test('le dernier message est affiché au rendu et un contrôle permet d’y reve
 
 test('les images des messages ont un aperçu agrandi accessible au clic et au clavier', () => {
   assert.match(script, /data-preview-message-image=/);
-  assert.match(script, /data-action="preview-image"/);
+  assert.match(html, /data-selection-action="preview-image"/);
+  assert.match(script, /action === 'preview-image'/);
   assert.match(script, /imagePreviewDialog\.showModal\(\)/);
   assert.match(script, /\['Enter', ' '\]\.includes\(event\.key\)/);
   assert.match(html, /id="messageImagePreview"/);
+  assert.match(html, /data-image-preview-action="download"/);
+  assert.match(html, /data-image-preview-action="share"/);
+  assert.match(css, /\.message-image-preview:not\(\[open\]\)\s*\{\s*display:\s*none;/);
+  assert.match(script, /handleMessageImagePreviewAction/);
+});
+
+test('les actions de l’aperçu utilisent un lien média signé avec ou sans téléchargement', async () => {
+  const makeContext = () => {
+    let clicked = false;
+    let signedOptions;
+    let sharedUrl = '';
+    const link = { href: '', download: '', rel: '', click() { clicked = true; }, remove() {} };
+    const context = {
+      document: {
+        getElementById: () => ({ dataset: { messageId: 'image-1' } }),
+        createElement: () => link,
+        body: { appendChild() {} }
+      },
+      window: {
+        MessageModule: {
+          getMessage: () => ({ id: 'image-1', type: 'image', metadata: { name: 'vacances.jpg', bucket: 'couple-photos', path: 'couple/user/vacances.jpg' } }),
+          createSignedMediaUrl: async (bucket, path, options) => {
+            signedOptions = options;
+            return `https://media.example/${bucket}/${path}`;
+          }
+        },
+        navigator: { share: async ({ url }) => { sharedUrl = url; } },
+        setTimeout
+      },
+      messageAttachmentObjectUrls: new Map(),
+      URL: { createObjectURL() { return 'blob:temp'; }, revokeObjectURL() {} },
+      showToast() {},
+      console
+    };
+    return {
+      context,
+      get clicked() { return clicked; },
+      get link() { return link; },
+      get signedOptions() { return signedOptions; },
+      get sharedUrl() { return sharedUrl; }
+    };
+  };
+
+  const download = makeContext();
+  await vm.runInNewContext(`${getFunctionSource('handleMessageImagePreviewAction')}\nhandleMessageImagePreviewAction('download')`, download.context);
+  assert.equal(download.clicked, true);
+  assert.equal(download.link.download, 'vacances.jpg');
+  assert.deepEqual(JSON.parse(JSON.stringify(download.signedOptions)), { download: 'vacances.jpg' });
+
+  const share = makeContext();
+  await vm.runInNewContext(`${getFunctionSource('handleMessageImagePreviewAction')}\nhandleMessageImagePreviewAction('share')`, share.context);
+  assert.equal(share.sharedUrl, 'https://media.example/couple-photos/couple/user/vacances.jpg');
+  assert.equal(share.signedOptions, undefined);
+});
+
+test('les quatre médias ont un rendu dédié et conservent leurs sources locales ou signées', () => {
+  const context = {
+    messageAttachmentObjectUrls: new Map(),
+    activeMessageAttachmentUrls: new Set(),
+    URL: { createObjectURL: () => 'blob:message-media', revokeObjectURL() {} },
+    escapeHtml: value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]),
+    formatMediaTime: seconds => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`,
+    window: { I18n: { t: key => key } }
+  };
+  const media = [
+    { type: 'image', id: 'image', metadata: { name: 'photo.jpg', bucket: 'couple-photos', path: 'couple/user/photo.jpg' } },
+    { type: 'video', id: 'video', metadata: { name: 'clip.mp4', duration: 12, size: 1024, bucket: 'couple-videos', path: 'couple/user/clip.mp4' } },
+    { type: 'music', id: 'music', metadata: { name: 'track.mp3', title: 'Titre', artist: 'Artiste', album: 'Album', artwork: 'https://example.test/cover.jpg', bucket: 'couple-music', path: 'couple/user/track.mp3' } },
+    { type: 'sticker', id: 'sticker', metadata: { name: 'coeur.png', title: 'Cœur', bucket: 'couple-photos', path: 'couple/user/coeur.png' } }
+  ];
+  const rendered = vm.runInNewContext(
+    `${getFunctionSource('getMessageContentMarkup')}\nmedia.map(message => getMessageContentMarkup(message, media));`,
+    { ...context, media }
+  );
+  const [image, video, music, sticker] = JSON.parse(JSON.stringify(rendered));
+
+  assert.match(image, /message-image-attachment/);
+  assert.match(image, /data-message-media="image"/);
+  assert.match(video, /message-video-stage/);
+  assert.match(video, /controls playsinline/);
+  assert.match(video, /data-video-duration/);
+  assert.match(video, /data-video-download/);
+  assert.match(music, /message-music-card/);
+  assert.match(music, /Titre/);
+  assert.match(music, /Artiste/);
+  assert.match(music, /Album/);
+  assert.match(music, /data-message-media="music"/);
+  assert.match(sticker, /message-sticker-attachment/);
+  assert.match(sticker, /data-save-sticker-id/);
+  assert.match(css, /message-bubble--media/);
+  assert.match(css, /max-width:\s*min\(100%, 460px\)/);
+  assert.match(css, /message-bubble--media\.message-bubble--text\s*\{[^}]*padding:\s*0;[^}]*border:\s*0;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s);
+  assert.match(css, /message-image-attachment\s*\{[^}]*padding:\s*0;/s);
+  assert.match(css, /message-image-attachment img\s*\{[^}]*object-fit:\s*contain/s);
+  assert.match(css, /message-sticker-attachment img\s*\{[^}]*object-fit:\s*contain/s);
+  assert.match(css, /@media \(max-width: 560px\)[\s\S]*?message-music-attachment/);
+  assert.match(script, /video\.addEventListener\('durationchange', updateDuration\)/);
+  assert.match(script, /audio\.addEventListener\('durationchange', updateDuration\)/);
 });
 
 test('les bulles et lecteurs vocaux ont des styles adaptés aux thèmes, aux petits écrans et au mouvement réduit', () => {

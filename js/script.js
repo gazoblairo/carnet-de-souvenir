@@ -2209,10 +2209,7 @@ let activeMessageView = 'all';
 let activeMessageMediaType = null;
 let messageSelectionMode = false;
 const selectedMessageIds = new Set();
-let messageMenuHistoryEntry = false;
-let longPressClickBubble = null;
-let messageMenuBackConsumed = false;
-let outsideMessageMenuPressTarget = null;
+let messageReactionPaletteCloseTimer = null;
 let messagesInitialLatestPositioned = false;
 let isSendingMessage = false;
 let voiceRecorder = null;
@@ -2223,32 +2220,6 @@ let voiceRecorderTimer = null;
 let voiceRecordingCancelled = false;
 let voiceDraft = null;
 
-function openMessageActionMenu(details) {
-  if (!details) return;
-  document.querySelectorAll('.message-more-actions[open]').forEach(item => {
-    if (item !== details) item.open = false;
-  });
-  if (!messageMenuHistoryEntry && window.history?.pushState) {
-    window.history.pushState({ ...(window.history.state || {}), __messageActionMenu: true }, '');
-    messageMenuHistoryEntry = true;
-  }
-  details.open = true;
-}
-
-function closeMessageActionMenus(fromBackNavigation = false) {
-  document.querySelectorAll('.message-more-actions[open]').forEach(item => { item.open = false; });
-  if (messageMenuHistoryEntry) {
-    messageMenuHistoryEntry = false;
-    if (fromBackNavigation) {
-      messageMenuBackConsumed = true;
-      window.setTimeout(() => { messageMenuBackConsumed = false; }, 1000);
-    } else if (window.history?.state?.__messageActionMenu) {
-      messageMenuBackConsumed = true;
-      window.history.back();
-      window.setTimeout(() => { messageMenuBackConsumed = false; }, 1000);
-    }
-  }
-}
 const MESSAGE_SETTINGS_DEFAULTS = {
   background: 'sunset',
   backgroundMode: 'preset',
@@ -2267,6 +2238,15 @@ const MESSAGE_REACTION_SETS = {
   romantic: ['❤️', '🥰', '😘', '💕'],
   playful: ['😂', '🤭', '😜', '✨']
 };
+const MESSAGE_REACTION_CATEGORIES = [
+  { id: 'faces', label: 'Visages', emojis: ['😀', '😃', '😄', '😁', '😆', '😅', '😂', '🥲', '😊', '😍', '🥰', '😘', '😎', '🤩', '🥳', '🤗', '😭', '😢', '😡', '😴', '🤔', '🙃'] },
+  { id: 'love', label: 'Amour', emojis: ['❤️', '🩷', '🧡', '💛', '💚', '💙', '💜', '🤍', '🖤', '💕', '💞', '💓', '💗', '💖', '💘', '💝', '💟', '🥰', '😘', '😍'] },
+  { id: 'gestures', label: 'Gestes', emojis: ['👍', '👎', '👏', '🙌', '🙏', '🤝', '👋', '✋', '🤞', '🤟', '🤘', '💪', '🫶', '👌', '✌️', '🤗'] },
+  { id: 'animals', label: 'Animaux', emojis: ['🐶', '🐱', '🐻', '🐼', '🐰', '🦊', '🐸', '🐵', '🦁', '🐧', '🦋', '🐝', '🐢', '🐬', '🦄', '🐹'] },
+  { id: 'nature', label: 'Nature', emojis: ['🌹', '🌷', '🌻', '🌼', '🌸', '🌈', '☀️', '🌙', '⭐', '✨', '🔥', '🌊', '🍀', '🌱', '💐'] },
+  { id: 'objects', label: 'Objets', emojis: ['🎁', '💍', '🕯️', '📸', '🎵', '💌', '☕', '🍰', '🍓', '🍕', '🎧', '📚', '💡', '🏡', '🧸'] },
+  { id: 'celebrations', label: 'Célébrations', emojis: ['🎉', '🎊', '🥂', '🍾', '🎂', '🎈', '💃', '🕺', '🌟', '🏆', '🎀', '🥳', '🎆', '🎇', '🪩'] }
+];
 
 function getMessageSettings() {
   const storageKey = getMessageSettingsStorageKey();
@@ -2400,9 +2380,15 @@ function saveMessageBubbleColor(key, value) {
 function getMessageHeaderState() {
   const stored = load(MESSAGE_HEADER_STORAGE_KEY, {});
   const settings = getSettings();
+  const photo1 = settings.photo1 !== DEFAULT_SETTINGS.photo1
+    ? settings.photo1
+    : stored.photo1 || settings.photo1 || settings.couplePhoto || DEFAULT_SETTINGS.photo1;
+  const photo2 = settings.photo2 !== DEFAULT_SETTINGS.photo2
+    ? settings.photo2
+    : stored.photo2 || settings.photo2 || settings.couplePhoto || DEFAULT_SETTINGS.photo2;
   return {
-    photo1: stored.photo1 || settings.photo1 || settings.couplePhoto || DEFAULT_SETTINGS.photo1,
-    photo2: stored.photo2 || settings.photo2 || settings.couplePhoto || DEFAULT_SETTINGS.photo2,
+    photo1,
+    photo2,
     firstName1: settings.firstName1 || stored.firstName1 || DEFAULT_SETTINGS.firstName1,
     firstName2: settings.firstName2 || stored.firstName2 || DEFAULT_SETTINGS.firstName2,
     nickname1: settings.nickname1 || stored.nickname1 || '',
@@ -3181,7 +3167,19 @@ function getMessageContentMarkup(message, allMessages) {
       src = cached.url;
     }
     const remote = !src && message.metadata?.bucket && message.metadata?.path;
-    return `<div class="message-attachment message-music-attachment"><strong>🎵 ${escapeHtml(message.metadata.name)}</strong><audio controls preload="none" aria-label="Écouter ${escapeHtml(message.metadata.name)}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="music" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(message.metadata.bucket)}" data-media-path="${escapeHtml(message.metadata.path)}"` : ''}></audio></div>`;
+    const metadata = message.metadata;
+    const title = metadata.title || String(metadata.name).replace(/\.[^.]+$/, '');
+    const artwork = [metadata.artworkUrl, metadata.artwork, metadata.cover]
+      .find(value => typeof value === 'string' && /^(https?:\/\/|data:image\/)/i.test(value));
+    const details = [metadata.artist, metadata.album]
+      .filter(value => typeof value === 'string' && value.trim())
+      .join(' · ');
+    const size = Number(metadata.size);
+    const sizeLabel = Number.isFinite(size) && size > 0 ? `${(size / (1024 * 1024)).toFixed(1)} Mio` : '';
+    const duration = Number(metadata.duration);
+    const durationLabel = Number.isFinite(duration) && duration > 0 ? formatMediaTime(duration) : 'Durée en chargement';
+    const fileDetails = [details, sizeLabel].filter(Boolean).join(' · ');
+    return `<div class="message-attachment message-music-attachment"><div class="message-music-card"><div class="message-music-cover">${artwork ? `<img src="${escapeHtml(artwork)}" alt="" loading="lazy">` : '<span aria-hidden="true">♫</span>'}</div><div class="message-music-info"><strong title="${escapeHtml(title)}">${escapeHtml(title)}</strong><span>${escapeHtml(fileDetails || metadata.mimeType || 'Fichier audio')}</span><span class="message-music-duration" data-music-duration>${escapeHtml(durationLabel)}</span></div></div><audio class="message-music-player" controls preload="none" aria-label="Écouter ${escapeHtml(title)}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="music" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(metadata.bucket)}" data-media-path="${escapeHtml(metadata.path)}"` : ''}></audio></div>`;
   }
 
   if (message.type === 'video' && (message.metadata?.localBlob || message.metadata?.path)) {
@@ -3205,7 +3203,7 @@ function getMessageContentMarkup(message, allMessages) {
       ? `${(Number(message.metadata.size) / (1024 * 1024)).toFixed(1)} Mio`
       : '';
     const pending = ['queued', 'preparing', 'sending'].includes(message.deliveryState);
-    return `<div class="message-attachment message-video-attachment"><video controls playsinline preload="metadata" aria-label="${escapeHtml(message.metadata?.name || window.I18n?.t('chat.video') || 'Vidéo du message')}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="video" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(message.metadata.bucket)}" data-media-path="${escapeHtml(message.metadata.path)}"` : ''}></video><span class="message-video-error" role="status" hidden></span><div class="message-video-details"><span>${escapeHtml(message.metadata?.name || window.I18n?.t('chat.video') || 'Vidéo')}</span><span>${escapeHtml([durationLabel, sizeLabel].filter(Boolean).join(' · '))}</span><button type="button" data-video-download data-message-id="${escapeHtml(message.id)}" data-file-name="${escapeHtml(message.metadata?.name || 'video.mp4')}" data-media-bucket="${escapeHtml(message.metadata?.bucket || '')}" data-media-path="${escapeHtml(message.metadata?.path || '')}"${pending ? ' disabled' : ''}>${escapeHtml(window.I18n?.t('chat.downloadVideo') || 'Télécharger')}</button></div></div>`;
+    return `<div class="message-attachment message-video-attachment"><div class="message-video-stage"><video class="message-video-player" controls playsinline preload="metadata" aria-label="${escapeHtml(message.metadata?.name || window.I18n?.t('chat.video') || 'Vidéo du message')}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="video" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(message.metadata.bucket)}" data-media-path="${escapeHtml(message.metadata.path)}"` : ''}></video><span class="message-video-duration" data-video-duration>${escapeHtml(durationLabel || 'Durée en chargement')}</span></div><span class="message-video-error" role="status" hidden></span><div class="message-video-details"><span>${escapeHtml(message.metadata?.name || window.I18n?.t('chat.video') || 'Vidéo')}</span><span>${escapeHtml([durationLabel, sizeLabel].filter(Boolean).join(' · '))}</span><button type="button" data-video-download data-message-id="${escapeHtml(message.id)}" data-file-name="${escapeHtml(message.metadata?.name || 'video.mp4')}" data-media-bucket="${escapeHtml(message.metadata?.bucket || '')}" data-media-path="${escapeHtml(message.metadata?.path || '')}"${pending ? ' disabled' : ''}>${escapeHtml(window.I18n?.t('chat.downloadVideo') || 'Télécharger')}</button></div></div>`;
   }
 
   if (message.type === 'document' && message.metadata?.name) {
@@ -3365,7 +3363,9 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
     const multilineTextClass = message.type === 'text' && /[\r\n]/.test(text)
       ? ' message-bubble--multiline-text'
       : '';
-    bubble.className = `message-bubble ${message.sender === 'me' ? 'message-bubble--mine' : 'message-bubble--their'} message-bubble--${message.type === 'voice' ? 'voice' : 'text'}${longTextClass}${multilineTextClass}${message.pinned ? ' is-pinned' : ''}${message.favorite ? ' is-favorite' : ''}`;
+    const mediaBubbleClass = ['image', 'video', 'music', 'sticker'].includes(message.type) ? ' message-bubble--media' : '';
+    const isSelected = selectedMessageIds.has(String(message.id));
+    bubble.className = `message-bubble ${message.sender === 'me' ? 'message-bubble--mine' : 'message-bubble--their'} message-bubble--${message.type === 'voice' ? 'voice' : 'text'}${mediaBubbleClass}${longTextClass}${multilineTextClass}${isSelected ? ' is-selected-for-actions' : ''}${message.pinned ? ' is-pinned' : ''}${message.favorite ? ' is-favorite' : ''}`;
     bubble.dataset.messageId = message.id;
     const selectionMarkup = messageSelectionMode
       ? `<label class="message-select-control"><input type="checkbox" data-select-message="${escapeHtml(message.id)}" aria-label="Sélectionner ce message"${selectedMessageIds.has(String(message.id)) ? ' checked' : ''}></label>`
@@ -3374,7 +3374,6 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
       .map(([emoji, count]) => `<button class="message-reaction-chip" type="button" data-action="react" data-reaction="${emoji}" data-message-id="${message.id}">${emoji} ${count}</button>`)
       .join('');
     const attachmentMarkup = getMessageContentMarkup(message, messages);
-    const canCopyMessage = Boolean(message.text || message.metadata?.name || message.type === 'voice');
     const videoFailureText = message.deliveryErrorCategory === 'auth_required'
       ? window.I18n?.t('chat.videoSessionExpired') || 'La session a expiré. Reconnectez-vous.'
       : message.deliveryErrorCategory === 'file_too_large'
@@ -3397,25 +3396,7 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
           : '<span aria-label="Envoyé">✓ Envoyé</span>';
     bubble.innerHTML = `
       ${selectionMarkup}
-      <div class="message-bubble-header">
-        <span>${message.edited ? 'Modifié' : ''}</span>
-        <details class="message-more-actions">
-          <summary aria-label="Actions du message" title="Actions"><span class="message-actions-label">Actions</span></summary>
-          <div class="message-bubble-actions">
-            <button class="message-action-btn" type="button" data-action="reply" data-message-id="${message.id}">↩ Répondre</button>
-            ${message.sender === 'me' && message.type === 'text' ? `<button class="message-action-btn" type="button" data-action="edit" data-message-id="${message.id}">✏️ Modifier</button>` : ''}
-            ${canCopyMessage ? `<button class="message-action-btn" type="button" data-action="copy" data-message-id="${message.id}">Copier</button>` : ''}
-            ${message.type === 'image' && message.metadata?.src ? `<button class="message-action-btn" type="button" data-action="preview-image" data-message-id="${message.id}">Agrandir l’image</button>` : ''}
-            ${message.deliveryState === 'failed' ? `<button class="message-action-btn" type="button" data-action="retry-send" data-message-id="${message.id}">↻ ${window.I18n?.t('chat.videoRetry') || 'Réessayer l’envoi'}</button>` : ''}
-            <button class="message-action-btn" type="button" data-action="pin" data-message-id="${message.id}">${message.pinned ? '📌 Désépingler' : '📍 Épingler'}</button>
-            <button class="message-action-btn" type="button" data-action="favorite" data-message-id="${message.id}">${message.favorite ? '⭐ Retirer des favoris' : '☆ Ajouter aux favoris'}</button>
-            <button class="message-action-btn" type="button" data-action="delete-for-me" data-message-id="${message.id}">🗑️ Supprimer</button>
-            <div class="message-action-reactions" aria-label="Réagir au message">
-              ${['❤️', '😂', '😍', '👍'].map(emoji => `<button class="message-reaction-chip" type="button" data-action="react" data-reaction="${emoji}" data-message-id="${message.id}" aria-label="Réagir ${emoji}">${emoji}</button>`).join('')}
-            </div>
-          </div>
-        </details>
-      </div>
+      ${message.edited ? '<div class="message-bubble-header"><span>Modifié</span></div>' : ''}
       <div class="message-bubble-content">${attachmentMarkup}</div>
       <div class="message-reactions">${reactions}</div>
       <div class="message-bubble-footer">
@@ -3523,6 +3504,27 @@ function renderMessages(filter = '', sortValue = 'date_desc', preserveScroll = f
 }
 
 function bindMessageMediaElements(bubble) {
+  bubble.querySelectorAll('.message-video-player').forEach(video => {
+    const duration = video.closest('.message-video-stage')?.querySelector('[data-video-duration]');
+    const updateDuration = () => {
+      if (duration && Number.isFinite(video.duration) && video.duration > 0) duration.textContent = formatMediaTime(video.duration);
+    };
+    video.addEventListener('loadedmetadata', updateDuration);
+    video.addEventListener('durationchange', updateDuration);
+    updateDuration();
+  });
+  bubble.querySelectorAll('.message-music-player').forEach(audio => {
+    const duration = audio.closest('.message-music-attachment')?.querySelector('[data-music-duration]');
+    const updateDuration = () => {
+      if (duration && Number.isFinite(audio.duration) && audio.duration > 0) duration.textContent = formatMediaTime(audio.duration);
+    };
+    audio.addEventListener('loadedmetadata', updateDuration);
+    audio.addEventListener('durationchange', updateDuration);
+    updateDuration();
+  });
+  bubble.querySelectorAll('.message-music-cover img').forEach(image => {
+    image.addEventListener('error', () => image.remove(), { once: true });
+  });
   bubble.querySelectorAll('[data-message-media]').forEach(async element => {
     const messageId = element.dataset.messageId;
     const message = window.MessageModule?.getMessage?.(messageId);
@@ -3584,20 +3586,310 @@ function bindMessageMediaElements(bubble) {
   }));
 }
 
-function updateMessageSelectionControls() {
-  const toolbar = document.getElementById('messageSelectionToolbar');
-  const count = document.getElementById('messageSelectionCount');
-  const copyButton = document.getElementById('copySelectedMessages');
-  if (toolbar) toolbar.hidden = !messageSelectionMode;
-  if (count) count.textContent = `${selectedMessageIds.size} sélectionné${selectedMessageIds.size > 1 ? 's' : ''}`;
-  if (copyButton) copyButton.disabled = selectedMessageIds.size === 0;
+async function handleMessageImagePreviewAction(action) {
+  const dialog = document.getElementById('messageImagePreview');
+  const message = window.MessageModule?.getMessage?.(dialog?.dataset.messageId);
+  if (!message || message.type !== 'image') {
+    showToast('Cette image n’est plus disponible.');
+    return;
+  }
+
+  const metadata = message.metadata || {};
+  const fileName = String(metadata.name || `image-${message.id}.jpg`).split(/[\\/]/).pop();
+  const localBlob = metadata.localBlob;
+  const cachedUrl = messageAttachmentObjectUrls.get(String(message.id))?.url;
+  let url = '';
+  let temporaryObjectUrl = false;
+
+  try {
+    if (metadata.bucket && metadata.path) {
+      url = await window.MessageModule?.createSignedMediaUrl?.(
+        metadata.bucket,
+        metadata.path,
+        action === 'download' ? { download: fileName } : undefined
+      ) || '';
+    } else {
+      url = metadata.src || cachedUrl || '';
+      if (!url && localBlob) {
+        url = URL.createObjectURL(localBlob);
+        temporaryObjectUrl = true;
+      }
+    }
+  } catch (error) {
+    console.warn('Impossible de préparer l’action sur l’image du message.', error);
+    showToast(action === 'download' ? 'Impossible de préparer le téléchargement de cette image.' : 'Impossible de partager cette image.');
+    return;
+  }
+
+  if (!url) {
+    showToast(action === 'download' ? 'Impossible de préparer le téléchargement de cette image.' : 'Impossible de partager cette image.');
+    return;
+  }
+
+  if (action === 'download') {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    link.rel = 'noopener';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    if (temporaryObjectUrl) window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return;
+  }
+
+  if (action !== 'share') return;
+  try {
+    if (localBlob && typeof File === 'function') {
+      const file = new File([localBlob], fileName, { type: metadata.mimeType || localBlob.type || 'image/*' });
+      if (window.navigator.canShare?.({ files: [file] }) && window.navigator.share) {
+        await window.navigator.share({ files: [file], title: metadata.name || 'Image' });
+        return;
+      }
+    }
+    if (window.navigator.share && /^https?:\/\//i.test(url)) {
+      await window.navigator.share({ title: metadata.name || 'Image', url });
+      return;
+    }
+    if (!localBlob && window.navigator.clipboard?.writeText && /^https?:\/\//i.test(url)) {
+      await window.navigator.clipboard.writeText(url);
+      showToast('Lien temporaire de l’image copié.');
+      return;
+    }
+    showToast('Le partage direct de fichier n’est pas pris en charge par ce navigateur.');
+  } catch (error) {
+    if (error?.name === 'AbortError') return;
+    console.warn('Impossible de partager l’image du message.', error);
+    showToast('Impossible de partager cette image.');
+  } finally {
+    if (temporaryObjectUrl) window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
 }
 
-function setMessageSelectionMode(enabled) {
+function renderMessageReactionPalette(categoryId = 'faces', query = '') {
+  const categories = document.getElementById('messageReactionCategories');
+  const grid = document.getElementById('messageReactionEmojiGrid');
+  if (!categories || !grid) return;
+
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  categories.replaceChildren();
+  MESSAGE_REACTION_CATEGORIES.forEach(category => {
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.className = 'message-reaction-category';
+    tab.dataset.reactionCategory = category.id;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-selected', String(category.id === categoryId));
+    tab.textContent = category.label;
+    categories.appendChild(tab);
+  });
+
+  const visibleCategories = normalizedQuery
+    ? MESSAGE_REACTION_CATEGORIES.filter(category =>
+      category.label.toLocaleLowerCase().includes(normalizedQuery)
+      || category.emojis.some(emoji => emoji.includes(normalizedQuery)))
+    : MESSAGE_REACTION_CATEGORIES.filter(category => category.id === categoryId);
+  grid.replaceChildren();
+  visibleCategories.forEach(category => {
+    const emojis = normalizedQuery && !category.label.toLocaleLowerCase().includes(normalizedQuery)
+      ? category.emojis.filter(emoji => emoji.includes(normalizedQuery))
+      : category.emojis;
+    emojis.forEach(emoji => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'message-reaction-emoji';
+      button.dataset.reactionEmoji = emoji;
+      button.setAttribute('aria-label', `Réagir avec ${emoji}`);
+      button.textContent = emoji;
+      grid.appendChild(button);
+    });
+  });
+}
+
+function positionMessageReactionPalette(anchor, palette) {
+  if (!anchor || !palette || palette.hidden) return;
+  const anchorRect = anchor.getBoundingClientRect();
+  const paletteRect = palette.getBoundingClientRect();
+  const margin = 12;
+  const left = Math.min(
+    Math.max(margin, anchorRect.left),
+    Math.max(margin, window.innerWidth - paletteRect.width - margin)
+  );
+  const belowTop = anchorRect.bottom + 8;
+  const top = belowTop + paletteRect.height <= window.innerHeight - margin
+    ? belowTop
+    : Math.max(margin, anchorRect.top - paletteRect.height - 8);
+  palette.style.left = `${left}px`;
+  palette.style.top = `${top}px`;
+}
+
+function openMessageReactionPalette(anchor, messageId) {
+  const palette = document.getElementById('messageReactionPalette');
+  const search = document.getElementById('messageReactionSearch');
+  if (!palette || !anchor || !messageId) return;
+  if (messageReactionPaletteCloseTimer) window.clearTimeout(messageReactionPaletteCloseTimer);
+  messageReactionPaletteCloseTimer = null;
+  palette.dataset.messageId = String(messageId);
+  palette.hidden = false;
+  palette.classList.remove('is-open');
+  if (search) search.value = '';
+  renderMessageReactionPalette();
+  positionMessageReactionPalette(anchor, palette);
+  anchor.setAttribute('aria-expanded', 'true');
+  window.requestAnimationFrame(() => {
+    if (palette.hidden) return;
+    palette.classList.add('is-open');
+    palette.querySelector('.message-reaction-category')?.focus({ preventScroll: true });
+  });
+}
+
+function closeMessageReactionPalette(restoreFocus = false, immediate = false) {
+  const palette = document.getElementById('messageReactionPalette');
+  const anchor = document.querySelector('[data-selection-action="open-reactions"][aria-expanded="true"]');
+  if (messageReactionPaletteCloseTimer) window.clearTimeout(messageReactionPaletteCloseTimer);
+  messageReactionPaletteCloseTimer = null;
+  anchor?.setAttribute('aria-expanded', 'false');
+  palette?.classList.remove('is-open');
+  if (palette) {
+    delete palette.dataset.messageId;
+    if (immediate) palette.hidden = true;
+    else {
+      messageReactionPaletteCloseTimer = window.setTimeout(() => {
+        palette.hidden = true;
+        messageReactionPaletteCloseTimer = null;
+      }, 160);
+    }
+  }
+  if (restoreFocus) anchor?.focus({ preventScroll: true });
+}
+
+function updateMessageSelectionControls() {
+  const toolbar = document.getElementById('messageSelectionToolbar');
+  const header = toolbar?.closest('.messages-chat-header');
+  const count = document.getElementById('messageSelectionCount');
+  const selectedCount = selectedMessageIds.size;
+  const selectedMessage = selectedCount === 1
+    ? getMessages().find(message => selectedMessageIds.has(String(message.id)))
+    : null;
+
+  if (toolbar) toolbar.hidden = !messageSelectionMode;
+  header?.classList.toggle('is-selecting-messages', messageSelectionMode);
+  if (count) count.textContent = `${selectedCount} sélectionné${selectedCount > 1 ? 's' : ''}`;
+
+  toolbar?.querySelectorAll('[data-selection-action]').forEach(button => {
+    const action = button.dataset.selectionAction;
+    let visible = false;
+    if (action === 'cancel') visible = true;
+    else if (action === 'copy-selected') visible = selectedCount > 1;
+    else if (selectedMessage && selectedCount === 1) {
+      visible = action === 'reply'
+        || action === 'pin'
+        || action === 'favorite'
+        || action === 'delete-for-me'
+        || action === 'open-reactions'
+        || (action === 'copy' && Boolean(selectedMessage.text || selectedMessage.metadata?.name || selectedMessage.type === 'voice'))
+        || (action === 'edit' && selectedMessage.sender === 'me' && selectedMessage.type === 'text')
+        || (action === 'retry-send' && selectedMessage.deliveryState === 'failed')
+        || (action === 'preview-image' && selectedMessage.type === 'image' && Boolean(selectedMessage.metadata?.src));
+    }
+
+    button.hidden = !visible;
+    if (selectedMessage && selectedCount === 1) {
+      button.dataset.messageId = String(selectedMessage.id);
+      if (action === 'pin') {
+        const label = selectedMessage.pinned ? 'Désépingler' : 'Épingler';
+        button.setAttribute('aria-label', label);
+        button.title = label;
+        button.dataset.tooltip = label;
+      } else if (action === 'favorite') {
+        const label = selectedMessage.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris';
+        button.setAttribute('aria-label', label);
+        button.title = label;
+        button.dataset.tooltip = label;
+      }
+    } else {
+      delete button.dataset.messageId;
+    }
+
+    if (action === 'copy-selected') button.disabled = selectedCount < 2;
+  });
+}
+
+function hideMessageSelectionActionTooltip() {
+  document.getElementById('messageSelectionActionTooltip')?.remove();
+  document.querySelectorAll('[aria-describedby="messageSelectionActionTooltip"]')
+    .forEach(button => button.removeAttribute('aria-describedby'));
+}
+
+function syncRenderedMessageSelection() {
+  const thread = document.getElementById('modernMessagesList');
+  if (!thread) return;
+
+  thread.querySelectorAll('.message-bubble').forEach(bubble => {
+    const messageId = String(bubble.dataset.messageId || '');
+    const selected = selectedMessageIds.has(messageId);
+    bubble.classList.toggle('is-selected-for-actions', selected);
+    let control = bubble.querySelector('.message-select-control');
+
+    if (messageSelectionMode && !control) {
+      control = document.createElement('label');
+      control.className = 'message-select-control';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.dataset.selectMessage = messageId;
+      checkbox.setAttribute('aria-label', 'Sélectionner ce message');
+      control.appendChild(checkbox);
+      bubble.prepend(control);
+    } else if (!messageSelectionMode && control) {
+      control.remove();
+      control = null;
+    }
+
+    const checkbox = control?.querySelector('[data-select-message]');
+    if (checkbox) checkbox.checked = selected;
+  });
+}
+
+function setMessageSelectionMode(enabled, initialMessageId = null) {
   messageSelectionMode = !!enabled;
   if (!messageSelectionMode) selectedMessageIds.clear();
-  renderMessages('', 'date_desc', true);
+  else if (initialMessageId) selectedMessageIds.add(String(initialMessageId));
+  if (!messageSelectionMode) {
+    hideMessageSelectionActionTooltip();
+    if (typeof closeMessageReactionPalette === 'function') closeMessageReactionPalette(false, true);
+  }
+  syncRenderedMessageSelection();
   updateMessageSelectionControls();
+}
+
+function shouldDismissMessageSelectionClick(target, toolbar, suppressedMessageId) {
+  if (toolbar?.contains(target)) return false;
+  const bubble = target?.closest?.('.message-bubble');
+  return !(suppressedMessageId && bubble?.dataset.messageId === suppressedMessageId);
+}
+
+function toggleMessageSelection(messageId) {
+  const id = String(messageId || '');
+  if (!messageSelectionMode || !id) return;
+  if (selectedMessageIds.has(id)) selectedMessageIds.delete(id);
+  else selectedMessageIds.add(id);
+  syncRenderedMessageSelection();
+  updateMessageSelectionControls();
+}
+
+async function copySelectedMessagesToClipboard() {
+  const selected = getMessages().filter(message => selectedMessageIds.has(String(message.id))
+    && !message.deletedForMe && !message.deletedForEveryone);
+  const text = selected.map(message => message.text || message.metadata?.name || 'Note vocale').join('\n');
+  if (!text) return;
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('Clipboard access is unavailable.');
+    await navigator.clipboard.writeText(text);
+    showToast(window.I18n?.t('chat.messagesCopied') || 'Messages copiés');
+    setMessageSelectionMode(false);
+  } catch {
+    showToast('Impossible de copier ces messages dans ce navigateur.');
+  }
 }
 
 function updateComposerState() {
@@ -3678,6 +3970,7 @@ async function handleMessageAction(action, messageId, reaction = null) {
     const dialog = document.getElementById('messageImagePreview');
     const image = document.getElementById('messageImagePreviewContent');
     if (dialog && image) {
+      dialog.dataset.messageId = target.id;
       image.src = target.metadata.src;
       if (!dialog.open) dialog.showModal();
     }
@@ -4566,11 +4859,9 @@ function registerProfilePhotoTarget(target) {
       event.preventDefault();
       openProfilePhotoViewer(target);
     });
-    if (target.id.startsWith('home-')) {
-      image.addEventListener('error', () => {
-        image.src = createPlaceholderSVG('💕');
-      });
-    }
+    image.addEventListener('error', () => {
+      image.src = createPlaceholderSVG('💕');
+    });
   }
 
   document.querySelectorAll(`[data-profile-photo-picker="${target.id}"]`).forEach(button => {
@@ -4597,14 +4888,62 @@ function initMessageProfilePhotos() {
     imageId: 'messagePartnerAvatar',
     read: () => getMessageHeaderState().photo2,
     write: dataUrl => {
+      if (!saveSettings({ photo2: dataUrl })) throw new Error('Impossible d’enregistrer la photo du second partenaire.');
       saveMessageHeaderState({ photo2: dataUrl });
-      updateMessageHeader();
+      renderCoupleInfo(getSettings());
     },
     reset: () => {
       saveMessageHeaderState({ photo2: DEFAULT_SETTINGS.photo2 });
-      updateMessageHeader();
+      if (!saveSettings({ photo2: DEFAULT_SETTINGS.photo2 })) throw new Error('Impossible de réinitialiser la photo du second partenaire.');
+      renderCoupleInfo(getSettings());
     }
   });
+}
+
+function canOpenComposerStickerPicker(composer, lastKeyboardActivity, now, isComposing) {
+  return Boolean(composer)
+    && !isComposing
+    && composer.value.length === 0
+    && composer.selectionStart === composer.selectionEnd
+    && (!lastKeyboardActivity || now - lastKeyboardActivity > 900);
+}
+
+function registerComposerTripleTap(tapState, event, now) {
+  const sameTapSequence = tapState.count > 0
+    && now - tapState.lastAt <= 700
+    && tapState.pointerType === event.pointerType
+    && Math.hypot(event.clientX - tapState.lastX, event.clientY - tapState.lastY) <= 36;
+  tapState.count = sameTapSequence ? tapState.count + 1 : 1;
+  tapState.lastAt = now;
+  tapState.lastX = event.clientX;
+  tapState.lastY = event.clientY;
+  tapState.pointerType = event.pointerType;
+  if (tapState.count < 3) return false;
+  tapState.count = 0;
+  tapState.lastAt = 0;
+  return true;
+}
+
+function getMessageCameraErrorMessage(errorName, secureContext) {
+  if (secureContext === false) {
+    return 'La caméra nécessite une connexion sécurisée. Ouvrez cette page en HTTPS ou sur localhost.';
+  }
+  if (errorName === 'NotAllowedError' || errorName === 'PermissionDeniedError' || errorName === 'SecurityError') {
+    return 'Accès à la caméra refusé. Autorisez la caméra dans les paramètres du site (icône à gauche de l’adresse), puis réessayez.';
+  }
+  if (errorName === 'NotFoundError' || errorName === 'DevicesNotFoundError') {
+    return 'Aucune caméra n’est disponible sur cet appareil.';
+  }
+  if (errorName === 'NotReadableError' || errorName === 'TrackStartError') {
+    return 'La caméra est déjà utilisée ou ne peut pas démarrer. Fermez les autres applications qui l’utilisent, puis réessayez.';
+  }
+  if (errorName === 'OverconstrainedError' || errorName === 'ConstraintNotSatisfiedError') {
+    return 'Cette caméra ne prend pas en charge les réglages demandés. Essayez de changer de caméra.';
+  }
+  if (errorName === 'NotSupportedError') {
+    return 'Ce navigateur ne prend pas en charge l’accès direct à la caméra. Utilisez un navigateur récent sur HTTPS ou localhost.';
+  }
+  return 'Impossible d’ouvrir la caméra. Vérifiez les autorisations du navigateur et réessayez.';
 }
 
 async function initMessages() {
@@ -4614,6 +4953,9 @@ async function initMessages() {
   const composer = document.getElementById('messageComposer');
   const emojiButtons = document.querySelectorAll('.message-quick-reaction');
   const thread = document.getElementById('modernMessagesList');
+  const selectionToolbar = document.getElementById('messageSelectionToolbar');
+  const reactionPalette = document.getElementById('messageReactionPalette');
+  const reactionSearch = document.getElementById('messageReactionSearch');
   const filterButtons = document.querySelectorAll('.message-filter-chip');
   const inviteButton = document.getElementById('invitePartnerBtn');
   const joinTriggerButton = document.getElementById('joinPartnerTriggerBtn');
@@ -4628,6 +4970,20 @@ async function initMessages() {
   const imagePreviewDialog = document.getElementById('messageImagePreview');
   const imagePreview = document.getElementById('messageImagePreviewContent');
   const attachmentDialog = document.getElementById('messageAttachmentMenu');
+  const cameraDialog = document.getElementById('messageCameraDialog');
+  const cameraVideo = document.getElementById('messageCameraVideo');
+  const cameraCapturePreview = document.getElementById('messageCameraCapturePreview');
+  const cameraPlaceholder = document.getElementById('messageCameraPlaceholder');
+  const cameraStatus = document.getElementById('messageCameraStatus');
+  const cameraError = document.getElementById('messageCameraError');
+  const cameraLiveControls = document.getElementById('messageCameraLiveControls');
+  const cameraReviewControls = document.getElementById('messageCameraReviewControls');
+  const cameraSwitchButton = document.getElementById('switchMessageCamera');
+  const cameraCaptureButton = document.getElementById('captureMessagePhoto');
+  const cameraRetakeButton = document.getElementById('retakeMessagePhoto');
+  const cameraCancelButton = document.getElementById('cancelMessagePhoto');
+  const cameraSendButton = document.getElementById('sendMessageCameraPhoto');
+  const closeCameraButton = document.getElementById('closeMessageCamera');
   const photoInput = document.getElementById('messagePhotosInput');
   const musicInput = document.getElementById('messageMusicInput');
   const videoInput = document.getElementById('messageVideosInput');
@@ -4635,7 +4991,179 @@ async function initMessages() {
   const mediaDraftList = document.getElementById('messageMediaDraftList');
   const mediaDraftSendButton = document.getElementById('sendMessageMediaDrafts');
   let mediaDrafts = [];
+  let cameraStream = null;
+  let cameraRequestId = 0;
+  let cameraDevices = [];
+  let cameraDeviceId = null;
+  let capturedCameraFile = null;
+  let cameraCapturePreviewUrl = null;
   const videoText = (key, fallback, values) => window.I18n?.t(`chat.${key}`, values) || fallback;
+
+  const setCameraError = message => {
+    if (!cameraError) return;
+    cameraError.textContent = message;
+    cameraError.hidden = !message;
+  };
+  const setCameraStatus = message => {
+    if (!cameraStatus) return;
+    cameraStatus.textContent = message;
+    cameraStatus.hidden = !message;
+  };
+  const stopCameraPreview = () => {
+    cameraStream?.getTracks?.().forEach(track => track.stop());
+    cameraStream = null;
+    cameraVideo?.pause?.();
+    if (cameraVideo) {
+      cameraVideo.srcObject = null;
+      cameraVideo.hidden = true;
+    }
+  };
+  const clearCameraCapture = () => {
+    capturedCameraFile = null;
+    if (cameraCapturePreviewUrl) URL.revokeObjectURL(cameraCapturePreviewUrl);
+    cameraCapturePreviewUrl = null;
+    if (cameraCapturePreview) {
+      cameraCapturePreview.removeAttribute('src');
+      cameraCapturePreview.hidden = true;
+    }
+  };
+  const resetCameraSession = () => {
+    cameraRequestId += 1;
+    stopCameraPreview();
+    clearCameraCapture();
+    cameraDevices = [];
+    cameraDeviceId = null;
+    setCameraError('');
+    setCameraStatus('');
+    if (cameraPlaceholder) cameraPlaceholder.hidden = false;
+    if (cameraLiveControls) cameraLiveControls.hidden = false;
+    if (cameraReviewControls) cameraReviewControls.hidden = true;
+    if (cameraSwitchButton) cameraSwitchButton.hidden = true;
+    if (cameraCaptureButton) cameraCaptureButton.disabled = true;
+  };
+  const closeCameraDialog = () => {
+    resetCameraSession();
+    if (cameraDialog?.open) cameraDialog.close();
+  };
+  const startCameraPreview = async (deviceId = null) => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError(getMessageCameraErrorMessage('NotSupportedError', window.isSecureContext));
+      return;
+    }
+    const requestId = ++cameraRequestId;
+    stopCameraPreview();
+    setCameraError('');
+    setCameraStatus('Connexion à la caméra…');
+    if (cameraPlaceholder) cameraPlaceholder.hidden = false;
+    if (cameraCaptureButton) cameraCaptureButton.disabled = true;
+    if (cameraSwitchButton) cameraSwitchButton.hidden = true;
+    const video = deviceId
+      ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      : { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } };
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video });
+      if (requestId !== cameraRequestId || !cameraDialog?.open) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      cameraStream = stream;
+      cameraVideo.srcObject = stream;
+      cameraVideo.hidden = false;
+      await cameraVideo.play();
+      if (requestId !== cameraRequestId || !cameraDialog.open) return;
+      if (cameraPlaceholder) cameraPlaceholder.hidden = true;
+      if (cameraCaptureButton) cameraCaptureButton.disabled = false;
+      const activeDeviceId = stream.getVideoTracks()[0]?.getSettings?.().deviceId;
+      cameraDeviceId = activeDeviceId || deviceId || null;
+      try {
+        cameraDevices = (await navigator.mediaDevices.enumerateDevices())
+          .filter(device => device.kind === 'videoinput');
+        if (requestId !== cameraRequestId || !cameraDialog.open) return;
+        if (cameraSwitchButton) cameraSwitchButton.hidden = cameraDevices.length < 2;
+      } catch {
+        cameraDevices = [];
+        if (cameraSwitchButton) cameraSwitchButton.hidden = true;
+        setCameraError('L’aperçu fonctionne, mais la liste des caméras n’a pas pu être chargée.');
+      }
+    } catch (error) {
+      if (requestId === cameraRequestId) {
+        stopCameraPreview();
+        setCameraError(getMessageCameraErrorMessage(error?.name, window.isSecureContext));
+      }
+    } finally {
+      if (requestId === cameraRequestId) setCameraStatus('');
+    }
+  };
+  const openMessageCamera = async () => {
+    if (!cameraDialog || !cameraVideo) {
+      showToast('L’interface caméra n’est pas disponible.');
+      return;
+    }
+    if (attachmentDialog?.open) attachmentDialog.close();
+    if (!cameraDialog.open) cameraDialog.showModal();
+    if (cameraStream) return;
+    clearCameraCapture();
+    if (cameraPlaceholder) cameraPlaceholder.hidden = false;
+    if (cameraLiveControls) cameraLiveControls.hidden = false;
+    if (cameraReviewControls) cameraReviewControls.hidden = true;
+    setCameraError('');
+    if (window.isSecureContext === false) {
+      setCameraError(getMessageCameraErrorMessage('', false));
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError(getMessageCameraErrorMessage('NotSupportedError', window.isSecureContext));
+      return;
+    }
+    await startCameraPreview(cameraDeviceId);
+  };
+  const captureCameraPhoto = async () => {
+    if (!cameraStream || !cameraVideo?.videoWidth || !cameraVideo.videoHeight || !cameraCaptureButton) return;
+    cameraCaptureButton.disabled = true;
+    const requestId = cameraRequestId;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = cameraVideo.videoWidth;
+      canvas.height = cameraVideo.videoHeight;
+      const context = canvas.getContext('2d', { alpha: false });
+      if (!context) throw new Error('La capture photo n’est pas prise en charge par ce navigateur.');
+      context.drawImage(cameraVideo, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+      if (!blob) throw new Error('La photo n’a pas pu être créée. Réessayez.');
+      if (requestId !== cameraRequestId || !cameraDialog?.open) return;
+      const timestamp = Date.now();
+      capturedCameraFile = new File([blob], `photo-${timestamp}.jpg`, { type: 'image/jpeg', lastModified: timestamp });
+      cameraCapturePreviewUrl = URL.createObjectURL(capturedCameraFile);
+      cameraCapturePreview.src = cameraCapturePreviewUrl;
+      cameraCapturePreview.hidden = false;
+      stopCameraPreview();
+      if (cameraPlaceholder) cameraPlaceholder.hidden = true;
+      if (cameraLiveControls) cameraLiveControls.hidden = true;
+      if (cameraReviewControls) cameraReviewControls.hidden = false;
+      setCameraError('');
+    } catch (error) {
+      setCameraError(error?.message || 'La photo n’a pas pu être capturée. Réessayez.');
+      if (cameraStream) cameraCaptureButton.disabled = false;
+    }
+  };
+  const resumeCameraPreview = async () => {
+    clearCameraCapture();
+    if (cameraPlaceholder) cameraPlaceholder.hidden = false;
+    if (cameraLiveControls) cameraLiveControls.hidden = false;
+    if (cameraReviewControls) cameraReviewControls.hidden = true;
+    await startCameraPreview(cameraDeviceId);
+  };
+  const switchCamera = async () => {
+    if (cameraDevices.length < 2) return;
+    const activeId = cameraStream?.getVideoTracks?.()[0]?.getSettings?.().deviceId || cameraDeviceId;
+    const activeIndex = cameraDevices.findIndex(device => device.deviceId === activeId);
+    const nextDevice = cameraDevices[(activeIndex + 1 + cameraDevices.length) % cameraDevices.length];
+    cameraDeviceId = nextDevice?.deviceId || null;
+    await startCameraPreview(cameraDeviceId);
+  };
+  cameraDialog?.addEventListener('close', () => {
+    if (!cameraDialog.open) resetCameraSession();
+  });
 
   const clearMediaDrafts = () => {
     mediaDrafts.forEach(draft => URL.revokeObjectURL(draft.previewUrl));
@@ -4698,6 +5226,7 @@ async function initMessages() {
     const acceptedTypes = type === 'image'
       ? ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif']
       : null;
+    const addedDrafts = [];
     Array.from(files || []).forEach(file => {
       const extension = file.name.split('.').pop().toLowerCase();
       const valid = type === 'image'
@@ -4707,14 +5236,17 @@ async function initMessages() {
         showToast(!valid ? `Format non pris en charge : ${file.name}` : `${file.name} dépasse la limite de ${type === 'image' ? '50' : '100'} Mio.`);
         return;
       }
-      mediaDrafts.push({
+      const draft = {
         id: `draft-${Date.now()}-${++messageMediaDraftSequence}`,
         file,
         type,
         previewUrl: URL.createObjectURL(file)
-      });
+      };
+      mediaDrafts.push(draft);
+      addedDrafts.push(draft);
     });
     renderMediaDrafts();
+    return addedDrafts;
   };
 
   const addVideoDrafts = async files => {
@@ -4802,6 +5334,18 @@ async function initMessages() {
     attachmentDialog?.close();
     videoInput?.click();
   });
+  document.getElementById('chooseMessageCamera')?.addEventListener('click', () => {
+    attachmentDialog?.close();
+    void openMessageCamera();
+  });
+  closeCameraButton?.addEventListener('click', closeCameraDialog);
+  cameraDialog?.addEventListener('click', event => {
+    if (event.target === cameraDialog) closeCameraDialog();
+  });
+  cameraSwitchButton?.addEventListener('click', () => { void switchCamera(); });
+  cameraCaptureButton?.addEventListener('click', () => { void captureCameraPhoto(); });
+  cameraRetakeButton?.addEventListener('click', () => { void resumeCameraPreview(); });
+  cameraCancelButton?.addEventListener('click', closeCameraDialog);
   attachmentDialog?.addEventListener('click', event => {
     if (event.target === attachmentDialog) attachmentDialog.close();
   });
@@ -4818,12 +5362,13 @@ async function initMessages() {
     videoInput.value = '';
   });
   document.getElementById('cancelMessageMediaDrafts')?.addEventListener('click', clearMediaDrafts);
-  mediaDraftSendButton?.addEventListener('click', async () => {
-    if (!mediaDrafts.length || mediaDraftSendButton.disabled) return;
+  const sendMediaDrafts = async (draftsToSend = [...mediaDrafts]) => {
+    if (!draftsToSend.length || !mediaDraftSendButton || mediaDraftSendButton.disabled) return;
     mediaDraftSendButton.disabled = true;
     const failed = [];
     try {
-      for (const draft of [...mediaDrafts]) {
+      for (const draft of [...draftsToSend]) {
+        if (!mediaDrafts.some(item => item.id === draft.id)) continue;
         const result = await window.MessageModule?.sendMediaFiles?.(
           [draft.file],
           draft.type,
@@ -4841,7 +5386,7 @@ async function initMessages() {
         }
       }
     } catch (error) {
-      const failedVideo = mediaDrafts.find(draft => draft.type === 'video');
+      const failedVideo = draftsToSend.find(draft => draft.type === 'video');
       failed.push(failedVideo
         ? window.I18n?.t('chat.videoSendFailed', { name: failedVideo.file.name }) || `Impossible d’envoyer ${failedVideo.file.name}.`
         : String(error?.message || error));
@@ -4857,7 +5402,21 @@ async function initMessages() {
       activeReplyMessageId = null;
       showToast(navigator.onLine === false ? 'Fichier(s) enregistré(s), en attente de connexion.' : 'Fichier(s) ajouté(s) à la conversation.');
     }
-  });
+  };
+  mediaDraftSendButton?.addEventListener('click', () => { void sendMediaDrafts(); });
+  const sendCameraCapture = async () => {
+    if (!capturedCameraFile) return;
+    if (mediaDraftSendButton?.disabled) {
+      setCameraError('Un envoi est déjà en cours. Attendez qu’il se termine, puis réessayez.');
+      return;
+    }
+    const [draft] = addMediaDrafts([capturedCameraFile], 'image');
+    if (!draft) return;
+    closeCameraDialog();
+    mediaDraftPanel?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    await sendMediaDrafts([draft]);
+  };
+  cameraSendButton?.addEventListener('click', () => { void sendCameraCapture(); });
 
   const updateVoiceButton = () => updateMessageSendButtonMode(composer);
   const formatVoiceDuration = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -5063,8 +5622,135 @@ async function initMessages() {
     });
   }
 
+  let lastComposerKeyboardActivity = 0;
+  let composerIsComposing = false;
+  let composerPress = null;
+  let composerLongPressTimer = null;
+  let composerClickSuppressionUntil = 0;
+  let lastCameraGestureAt = 0;
+  const composerTapState = { count: 0, lastAt: 0, lastX: 0, lastY: 0, pointerType: '' };
+  const clearComposerLongPress = () => {
+    if (composerLongPressTimer) window.clearTimeout(composerLongPressTimer);
+    composerLongPressTimer = null;
+  };
+  const resetComposerTaps = () => {
+    composerTapState.count = 0;
+    composerTapState.lastAt = 0;
+  };
+  const openComposerCamera = () => {
+    const now = Date.now();
+    if (now - lastCameraGestureAt < 500) return;
+    lastCameraGestureAt = now;
+    clearComposerLongPress();
+    composerPress = null;
+    resetComposerTaps();
+    composer?.blur();
+    void openMessageCamera();
+  };
+  const isComposerPointInside = press => {
+    const rect = composer.getBoundingClientRect();
+    return press.currentX >= rect.left && press.currentX <= rect.right
+      && press.currentY >= rect.top && press.currentY <= rect.bottom;
+  };
+  const openComposerStickerPicker = () => {
+    if (!composerPress || composerPress.moved || composerPress.longPressTriggered
+      || !isComposerPointInside(composerPress)
+      || !canOpenComposerStickerPicker(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)) return;
+    composerPress.longPressTriggered = true;
+    composerClickSuppressionUntil = Date.now() + 700;
+    resetComposerTaps();
+    composer.blur();
+    const stickerTrigger = document.getElementById('chooseMessageStickers');
+    if (stickerTrigger) stickerTrigger.click();
+    else showToast('Le sélecteur de stickers n’est pas disponible.');
+  };
+
   if (composer) {
+    document.addEventListener('pointerdown', event => {
+      if (event.target === composer) return;
+      resetComposerTaps();
+      if (composerPress && composerPress.pointerId !== event.pointerId) {
+        composerPress.moved = true;
+        clearComposerLongPress();
+      }
+    }, true);
+    composer.addEventListener('pointerdown', event => {
+      if (event.target !== composer || event.isPrimary === false || event.button > 0) return;
+      clearComposerLongPress();
+      const press = {
+        pointerId: event.pointerId,
+        pointerType: event.pointerType || 'mouse',
+        startedAt: Date.now(),
+        startX: event.clientX,
+        startY: event.clientY,
+        currentX: event.clientX,
+        currentY: event.clientY,
+        moved: false,
+        longPressTriggered: false
+      };
+      composerPress = press;
+      if (!canOpenComposerStickerPicker(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)) return;
+      composerLongPressTimer = window.setTimeout(() => {
+        if (composerPress === press) openComposerStickerPicker();
+      }, 540);
+    });
+    document.addEventListener('pointermove', event => {
+      if (!composerPress || composerPress.pointerId !== event.pointerId) return;
+      composerPress.currentX = event.clientX;
+      composerPress.currentY = event.clientY;
+      if (Math.hypot(event.clientX - composerPress.startX, event.clientY - composerPress.startY) > 12) {
+        composerPress.moved = true;
+        clearComposerLongPress();
+        resetComposerTaps();
+      }
+    }, true);
+    document.addEventListener('pointerup', event => {
+      if (!composerPress || composerPress.pointerId !== event.pointerId) return;
+      const press = composerPress;
+      composerPress = null;
+      clearComposerLongPress();
+      if (press.longPressTriggered) {
+        event.preventDefault();
+        return;
+      }
+      if (!isComposerPointInside(press) || press.moved || Date.now() - press.startedAt > 400 || press.pointerType === 'mouse') {
+        resetComposerTaps();
+        return;
+      }
+      if (registerComposerTripleTap(composerTapState, event, Date.now())) openComposerCamera();
+    }, true);
+    document.addEventListener('pointercancel', event => {
+      if (!composerPress || composerPress.pointerId !== event.pointerId) return;
+      clearComposerLongPress();
+      composerPress = null;
+      resetComposerTaps();
+    }, true);
+    composer.addEventListener('contextmenu', event => {
+      if (!composerPress || composerPress.pointerType === 'mouse') return;
+      if (!canOpenComposerStickerPicker(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)) return;
+      event.preventDefault();
+      openComposerStickerPicker();
+    });
+    composer.addEventListener('click', event => {
+      if (Date.now() < composerClickSuppressionUntil) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (event.detail >= 3) {
+        event.preventDefault();
+        event.stopPropagation();
+        openComposerCamera();
+      }
+    });
+    composer.addEventListener('compositionstart', () => {
+      composerIsComposing = true;
+      clearComposerLongPress();
+    });
+    composer.addEventListener('compositionend', () => { composerIsComposing = false; });
     composer.addEventListener('keydown', async (event) => {
+      lastComposerKeyboardActivity = Date.now();
+      resetComposerTaps();
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
         try {
@@ -5116,18 +5802,214 @@ async function initMessages() {
     });
   });
 
+  let actionTooltipTimer = null;
+  let actionTooltipHideTimer = null;
+  let pressedActionButton = null;
+  let pressedActionPointerId = null;
+  let pressStartPoint = null;
+  let actionTooltipShownForPress = false;
+  let suppressedActionClick = null;
+  const clearActionTooltipTimer = () => {
+    if (actionTooltipTimer) window.clearTimeout(actionTooltipTimer);
+    actionTooltipTimer = null;
+  };
+  const showActionTooltip = button => {
+    hideMessageSelectionActionTooltip();
+    const tooltip = document.createElement('span');
+    tooltip.id = 'messageSelectionActionTooltip';
+    tooltip.className = 'message-selection-action-tooltip';
+    tooltip.setAttribute('role', 'tooltip');
+    tooltip.textContent = button.dataset.tooltip || button.getAttribute('aria-label') || '';
+    document.body.appendChild(tooltip);
+    button.setAttribute('aria-describedby', tooltip.id);
+    const rect = button.getBoundingClientRect();
+    const left = Math.max(8, Math.min(window.innerWidth - tooltip.offsetWidth - 8, rect.left + rect.width / 2 - tooltip.offsetWidth / 2));
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${Math.max(8, rect.top - tooltip.offsetHeight - 8)}px`;
+    if (actionTooltipHideTimer) window.clearTimeout(actionTooltipHideTimer);
+    actionTooltipHideTimer = window.setTimeout(() => {
+      if (tooltip.isConnected) tooltip.remove();
+      button.removeAttribute('aria-describedby');
+      actionTooltipHideTimer = null;
+    }, 1500);
+  };
+
+  if (selectionToolbar) {
+    selectionToolbar.addEventListener('pointerdown', event => {
+      const button = event.target.closest('.message-selection-action');
+      if (!button || button.disabled) return;
+      suppressedActionClick = null;
+      clearActionTooltipTimer();
+      hideMessageSelectionActionTooltip();
+      pressedActionButton = button;
+      pressedActionPointerId = event.pointerId;
+      pressStartPoint = { x: event.clientX, y: event.clientY };
+      actionTooltipShownForPress = false;
+      actionTooltipTimer = window.setTimeout(() => {
+        if (pressedActionButton !== button) return;
+        actionTooltipShownForPress = true;
+        showActionTooltip(button);
+      }, 480);
+    });
+    selectionToolbar.addEventListener('pointermove', event => {
+      if (!pressedActionButton || event.pointerId !== pressedActionPointerId || !pressStartPoint) return;
+      if (Math.abs(event.clientX - pressStartPoint.x) > 10 || Math.abs(event.clientY - pressStartPoint.y) > 10) {
+        clearActionTooltipTimer();
+        pressedActionButton = null;
+        pressedActionPointerId = null;
+      }
+    });
+    selectionToolbar.addEventListener('pointerup', event => {
+      if (!pressedActionButton || event.pointerId !== pressedActionPointerId) return;
+      clearActionTooltipTimer();
+      if (actionTooltipShownForPress) {
+        suppressedActionClick = pressedActionButton;
+        const suppressedButton = pressedActionButton;
+        event.preventDefault();
+        window.setTimeout(() => {
+          if (suppressedActionClick === suppressedButton) suppressedActionClick = null;
+        }, 700);
+      }
+      pressedActionButton = null;
+      pressedActionPointerId = null;
+      pressStartPoint = null;
+      actionTooltipShownForPress = false;
+    });
+    selectionToolbar.addEventListener('pointercancel', () => {
+      clearActionTooltipTimer();
+      pressedActionButton = null;
+      pressedActionPointerId = null;
+      pressStartPoint = null;
+      actionTooltipShownForPress = false;
+      hideMessageSelectionActionTooltip();
+    });
+    selectionToolbar.addEventListener('click', event => {
+      const button = event.target.closest('.message-selection-action');
+      if (!button) return;
+      if (suppressedActionClick === button) {
+        suppressedActionClick = null;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      const action = button.dataset.selectionAction;
+      if (action === 'cancel') {
+        setMessageSelectionMode(false);
+        return;
+      }
+      if (action === 'copy-selected') {
+        void copySelectedMessagesToClipboard();
+        return;
+      }
+      const messageId = button.dataset.messageId;
+      if (!messageId) return;
+      if (action === 'open-reactions') {
+        if (!reactionPalette?.hidden && reactionPalette?.dataset.messageId === messageId) {
+          closeMessageReactionPalette(true);
+        } else {
+          openMessageReactionPalette(button, messageId);
+        }
+        return;
+      }
+      hideMessageSelectionActionTooltip();
+      void handleMessageAction(action, messageId, button.dataset.reaction || null)
+        .catch(error => console.warn('Message action failed:', error))
+        .finally(() => setMessageSelectionMode(false));
+    });
+  }
+
+  if (reactionPalette) {
+    reactionPalette.addEventListener('click', event => {
+      const target = event.target;
+      const categoryButton = target.closest('[data-reaction-category]');
+      if (categoryButton) {
+        if (reactionSearch) reactionSearch.value = '';
+        renderMessageReactionPalette(categoryButton.dataset.reactionCategory || 'faces');
+        return;
+      }
+
+      if (target.closest('.message-reaction-palette-close')) {
+        closeMessageReactionPalette(true);
+        return;
+      }
+
+      const emojiButton = target.closest('[data-reaction-emoji]');
+      const messageId = reactionPalette.dataset.messageId;
+      if (!emojiButton || !messageId) return;
+      const reaction = emojiButton.dataset.reactionEmoji;
+      closeMessageReactionPalette(false, true);
+      hideMessageSelectionActionTooltip();
+      void handleMessageAction('react', messageId, reaction)
+        .catch(error => console.warn('Message reaction failed:', error))
+        .finally(() => setMessageSelectionMode(false));
+    });
+
+    reactionSearch?.addEventListener('input', () => {
+      const activeCategory = reactionPalette.querySelector('[aria-selected="true"]')?.dataset.reactionCategory || 'faces';
+      renderMessageReactionPalette(activeCategory, reactionSearch.value);
+    });
+
+    document.addEventListener('pointerdown', event => {
+      if (reactionPalette.hidden || reactionPalette.contains(event.target)) return;
+      if (event.target.closest?.('[data-selection-action="open-reactions"]')) return;
+      closeMessageReactionPalette();
+    }, true);
+
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !reactionPalette.hidden) {
+        event.preventDefault();
+        closeMessageReactionPalette(true);
+      }
+    });
+
+    const repositionReactionPalette = () => {
+      if (reactionPalette.hidden) return;
+      const anchor = document.querySelector('[data-selection-action="open-reactions"][aria-expanded="true"]');
+      positionMessageReactionPalette(anchor, reactionPalette);
+    };
+    window.addEventListener('resize', repositionReactionPalette, { passive: true });
+    document.addEventListener('scroll', repositionReactionPalette, { passive: true, capture: true });
+  }
+
   if (thread) {
+    let swipeStart = null;
+    let longPressTimer = null;
+    let longPressTriggered = false;
+    let longPressBubble = null;
+    let longPressClickMessageId = null;
+    let clearLongPressClickTimer = null;
+    document.getElementById('messages')?.addEventListener('click', event => {
+      if (!messageSelectionMode
+        || !shouldDismissMessageSelectionClick(event.target, selectionToolbar, longPressClickMessageId)) return;
+      setMessageSelectionMode(false);
+    }, true);
     thread.addEventListener('change', event => {
       const checkbox = event.target.closest('[data-select-message]');
       if (!checkbox) return;
       if (checkbox.checked) selectedMessageIds.add(String(checkbox.dataset.selectMessage));
       else selectedMessageIds.delete(String(checkbox.dataset.selectMessage));
+      syncRenderedMessageSelection();
       updateMessageSelectionControls();
     });
-    thread.addEventListener('click', (event) => {
+    thread.addEventListener('click', event => {
+      const bubble = event.target.closest('.message-bubble');
+      if (longPressClickMessageId && bubble?.dataset.messageId === longPressClickMessageId) {
+        longPressClickMessageId = null;
+        if (clearLongPressClickTimer) window.clearTimeout(clearLongPressClickTimer);
+        clearLongPressClickTimer = null;
+        event.preventDefault();
+        return;
+      }
+      if (event.target.closest('.message-select-control')) return;
+      if (messageSelectionMode && bubble && !event.target.closest('button, input, summary, audio, video')) {
+        if (event.target.closest('a')) event.preventDefault();
+        toggleMessageSelection(bubble.dataset.messageId);
+        return;
+      }
       const imageTrigger = event.target.closest('[data-preview-message-image]');
       if (imageTrigger && imagePreviewDialog && imagePreview) {
-        imagePreview.src = imageTrigger.src;
+        imagePreviewDialog.dataset.messageId = imageTrigger.dataset.messageId;
+        imagePreview.src = imageTrigger.currentSrc || imageTrigger.getAttribute('src') || '';
         if (!imagePreviewDialog.open) imagePreviewDialog.showModal();
         return;
       }
@@ -5154,30 +6036,40 @@ async function initMessages() {
       if (!button) return;
       const { action, messageId, reaction } = button.dataset;
       void handleMessageAction(action, messageId, reaction)
-        .catch(error => console.warn('Message action failed:', error))
-        .finally(() => closeMessageActionMenus());
+        .catch(error => console.warn('Message action failed:', error));
     });
     thread.addEventListener('keydown', event => {
       if (!['Enter', ' '].includes(event.key)) return;
       const imageTrigger = event.target.closest('[data-preview-message-image]');
       if (!imageTrigger || !imagePreviewDialog || !imagePreview) return;
       event.preventDefault();
-      imagePreview.src = imageTrigger.src;
+      imagePreviewDialog.dataset.messageId = imageTrigger.dataset.messageId;
+      imagePreview.src = imageTrigger.currentSrc || imageTrigger.getAttribute('src') || '';
       if (!imagePreviewDialog.open) imagePreviewDialog.showModal();
     });
     thread.addEventListener('contextmenu', event => {
       const bubble = event.target.closest('.message-bubble');
-      if (!bubble || event.target.closest('audio, button, a, input, summary')) return;
+      if (!bubble || event.target.closest('button, input, summary')) return;
       event.preventDefault();
-      openMessageActionMenu(bubble.querySelector('.message-more-actions'));
+      if (!messageSelectionMode) setMessageSelectionMode(true, bubble.dataset.messageId);
+      longPressTriggered = true;
+      longPressClickMessageId = bubble.dataset.messageId;
+      if (longPressTimer) window.clearTimeout(longPressTimer);
+      longPressTimer = null;
+      if (clearLongPressClickTimer) window.clearTimeout(clearLongPressClickTimer);
+      clearLongPressClickTimer = window.setTimeout(() => {
+        longPressClickMessageId = null;
+        clearLongPressClickTimer = null;
+      }, 700);
     });
-    let swipeStart = null;
-    let longPressTimer = null;
-    let longPressTriggered = false;
-    let longPressBubble = null;
     thread.addEventListener('pointerdown', event => {
       const bubble = event.target.closest('.message-bubble');
-      if (!bubble || event.target.closest('audio, button, a, input, summary')) {
+      if (longPressClickMessageId) {
+        longPressClickMessageId = null;
+        if (clearLongPressClickTimer) window.clearTimeout(clearLongPressClickTimer);
+        clearLongPressClickTimer = null;
+      }
+      if (messageSelectionMode || !bubble || event.target.closest('button, input, summary')) {
         swipeStart = null;
         return;
       }
@@ -5187,7 +6079,7 @@ async function initMessages() {
       longPressTimer = window.setTimeout(() => {
         if (!swipeStart || swipeStart.pointerId !== event.pointerId) return;
         longPressTriggered = true;
-        openMessageActionMenu(bubble.querySelector('.message-more-actions'));
+        setMessageSelectionMode(true, bubble.dataset.messageId);
       }, 520);
     });
     thread.addEventListener('pointermove', event => {
@@ -5202,15 +6094,20 @@ async function initMessages() {
       if (longPressTimer) window.clearTimeout(longPressTimer);
       longPressTimer = null;
       if (longPressTriggered) {
-        const pressedBubble = longPressBubble;
-        longPressClickBubble = pressedBubble;
-        window.setTimeout(() => { if (longPressClickBubble === pressedBubble) longPressClickBubble = null; }, 1500);
+        longPressClickMessageId = longPressBubble?.dataset.messageId || swipeStart.id;
+        if (clearLongPressClickTimer) window.clearTimeout(clearLongPressClickTimer);
+        clearLongPressClickTimer = window.setTimeout(() => {
+          longPressClickMessageId = null;
+          clearLongPressClickTimer = null;
+        }, 700);
+        event.preventDefault();
         swipeStart = null;
+        longPressBubble = null;
         return;
       }
       const deltaX = event.clientX - swipeStart.x;
       const deltaY = event.clientY - swipeStart.y;
-      if (Math.abs(deltaX) >= 64 && Math.abs(deltaY) <= 40) handleMessageAction('reply', swipeStart.id);
+      if (Math.abs(deltaX) >= 64 && Math.abs(deltaY) <= 40) void handleMessageAction('reply', swipeStart.id);
       swipeStart = null;
       longPressBubble = null;
     });
@@ -5223,119 +6120,19 @@ async function initMessages() {
     thread.addEventListener('scroll', updateMessagesJumpButton, { passive: true });
   }
 
-  const sameOutsideMenuPress = event => {
-    if (!outsideMessageMenuPressTarget) return false;
-    return (event.composedPath?.() || []).includes(outsideMessageMenuPressTarget)
-      || outsideMessageMenuPressTarget.contains?.(event.target)
-      || event.target.contains?.(outsideMessageMenuPressTarget);
-  };
-  const interceptOutsideMessageMenuPress = event => {
-    const openMenu = document.querySelector('.message-more-actions[open]');
-    if (!openMenu) {
-      outsideMessageMenuPressTarget = null;
-      return;
-    }
-    if (event.target.closest?.('.message-more-actions')) return;
-    if (event.target.closest?.('.nav-link[data-section]')) {
-      outsideMessageMenuPressTarget = null;
-      closeMessageActionMenus();
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    event.stopImmediatePropagation();
-    outsideMessageMenuPressTarget = event.target;
-    window.setTimeout(() => {
-      if (outsideMessageMenuPressTarget === event.target) outsideMessageMenuPressTarget = null;
-    }, 10000);
-    closeMessageActionMenus();
-  };
-  document.addEventListener('pointerdown', interceptOutsideMessageMenuPress, { capture: true, passive: false });
-  if (!window.PointerEvent) {
-    document.addEventListener('touchstart', interceptOutsideMessageMenuPress, { capture: true, passive: false });
-  }
-  const stopOutsideMessageMenuRelease = event => {
-    if (!sameOutsideMenuPress(event)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.stopImmediatePropagation();
-    const pressTarget = outsideMessageMenuPressTarget;
-    if (event.type === 'pointercancel' || event.type === 'touchcancel') {
-      outsideMessageMenuPressTarget = null;
-    } else {
-      window.setTimeout(() => {
-        if (outsideMessageMenuPressTarget === pressTarget) outsideMessageMenuPressTarget = null;
-      }, 150);
-    }
-  };
-  document.addEventListener('pointerup', stopOutsideMessageMenuRelease, { capture: true, passive: false });
-  document.addEventListener('pointercancel', stopOutsideMessageMenuRelease, { capture: true, passive: false });
-  if (!window.PointerEvent) {
-    document.addEventListener('touchend', stopOutsideMessageMenuRelease, { capture: true, passive: false });
-    document.addEventListener('touchcancel', stopOutsideMessageMenuRelease, { capture: true, passive: false });
-  }
-  document.addEventListener('click', event => {
-    if (event.target.closest?.('.nav-link[data-section]')) {
-      outsideMessageMenuPressTarget = null;
-      if (document.querySelector('.message-more-actions[open]')) closeMessageActionMenus();
-      return;
-    }
-    if (sameOutsideMenuPress(event)) {
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      outsideMessageMenuPressTarget = null;
-      return;
-    }
-    const openMenu = document.querySelector('.message-more-actions[open]');
-    if (!openMenu || event.target.closest?.('.message-more-actions')) return;
-    if (longPressClickBubble && event.target.closest?.('.message-bubble') === longPressClickBubble) {
-      longPressClickBubble = null;
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    event.stopImmediatePropagation();
-    closeMessageActionMenus();
-  }, true);
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && document.querySelector('.message-more-actions[open]')) closeMessageActionMenus();
-  });
-  window.addEventListener('popstate', () => {
-    if (messageMenuHistoryEntry) closeMessageActionMenus(true);
-  }, true);
-  document.addEventListener('toggle', event => {
-    if (!event.target.matches?.('.message-more-actions')) return;
-    if (event.target.open && !messageMenuHistoryEntry && window.history?.pushState) {
-      window.history.pushState({ ...(window.history.state || {}), __messageActionMenu: true }, '');
-      messageMenuHistoryEntry = true;
-    } else if (!event.target.open && !document.querySelector('.message-more-actions[open]')) {
-      closeMessageActionMenus();
-    }
-  }, true);
   imagePreviewDialog?.querySelector('.message-image-preview-close')?.addEventListener('click', () => imagePreviewDialog.close());
+  imagePreviewDialog?.querySelectorAll('[data-image-preview-action]').forEach(button => {
+    button.addEventListener('click', () => void handleMessageImagePreviewAction(button.dataset.imagePreviewAction));
+  });
   imagePreviewDialog?.addEventListener('click', event => {
     if (event.target === imagePreviewDialog) imagePreviewDialog.close();
   });
-  imagePreviewDialog?.addEventListener('close', () => { if (imagePreview) imagePreview.removeAttribute('src'); });
+  imagePreviewDialog?.addEventListener('close', () => {
+    if (imagePreview) imagePreview.removeAttribute('src');
+    if (imagePreviewDialog) delete imagePreviewDialog.dataset.messageId;
+  });
   jumpToLatest?.addEventListener('click', () => {
     if (thread) thread.scrollTo({ top: thread.scrollHeight, behavior: getMessageSettings().animations === false ? 'auto' : 'smooth' });
-  });
-
-  document.getElementById('cancelMessageSelection')?.addEventListener('click', () => setMessageSelectionMode(false));
-  document.getElementById('copySelectedMessages')?.addEventListener('click', async () => {
-    const selected = getMessages().filter(message => selectedMessageIds.has(String(message.id))
-      && !message.deletedForMe && !message.deletedForEveryone);
-    const text = selected.map(message => message.text || message.metadata?.name || 'Note vocale').join('\n');
-    if (!text) return;
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('Clipboard access is unavailable.');
-      await navigator.clipboard.writeText(text);
-      showToast(window.I18n?.t('chat.messagesCopied') || 'Messages copiés');
-      setMessageSelectionMode(false);
-    } catch {
-      showToast('Impossible de copier ces messages dans ce navigateur.');
-    }
   });
 
   if (inviteButton) {
@@ -6058,11 +6855,13 @@ function initCouplePhoto() {
       return settings.photo1 || settings.couplePhoto || DEFAULT_SETTINGS.photo1;
     },
     write: dataUrl => {
-      saveSettings({ photo1: dataUrl });
+      if (!saveSettings({ photo1: dataUrl })) throw new Error('Impossible d’enregistrer la photo du premier partenaire.');
+      saveMessageHeaderState({ photo1: dataUrl });
       renderCoupleInfo(getSettings());
     },
     reset: () => {
-      saveSettings({ photo1: DEFAULT_SETTINGS.photo1 });
+      saveMessageHeaderState({ photo1: DEFAULT_SETTINGS.photo1 });
+      if (!saveSettings({ photo1: DEFAULT_SETTINGS.photo1 })) throw new Error('Impossible de réinitialiser la photo du premier partenaire.');
       renderCoupleInfo(getSettings());
     }
   });
@@ -6074,11 +6873,13 @@ function initCouplePhoto() {
       return settings.photo2 || settings.couplePhoto || DEFAULT_SETTINGS.photo2;
     },
     write: dataUrl => {
-      saveSettings({ photo2: dataUrl });
+      if (!saveSettings({ photo2: dataUrl })) throw new Error('Impossible d’enregistrer la photo du second partenaire.');
+      saveMessageHeaderState({ photo2: dataUrl });
       renderCoupleInfo(getSettings());
     },
     reset: () => {
-      saveSettings({ photo2: DEFAULT_SETTINGS.photo2 });
+      saveMessageHeaderState({ photo2: DEFAULT_SETTINGS.photo2 });
+      if (!saveSettings({ photo2: DEFAULT_SETTINGS.photo2 })) throw new Error('Impossible de réinitialiser la photo du second partenaire.');
       renderCoupleInfo(getSettings());
     }
   });
@@ -6567,10 +7368,6 @@ function initNavigation() {
   window.addEventListener('carnet:languagechange', () => updateSmartNavigation());
 
   window.addEventListener('popstate', event => {
-    if (messageMenuBackConsumed) {
-      messageMenuBackConsumed = false;
-      return;
-    }
     const player = document.getElementById('playlistPlayer');
     if (player?.classList.contains('is-vinyl-fullscreen')) {
       appBackSentinelActive = !!event.state?.[APP_BACK_SENTINEL_KEY];

@@ -58,7 +58,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261207h">
+  <link rel="stylesheet" href="css/style.css?v=20261209c">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -464,6 +464,42 @@
                 </div>
               </div>
             </details>
+            <div class="messages-selection-toolbar" id="messageSelectionToolbar" role="toolbar" aria-label="Actions du message sélectionné" hidden>
+              <span class="messages-selection-count" id="messageSelectionCount" aria-live="polite">0 sélectionné</span>
+              <button type="button" class="message-selection-action" data-selection-action="copy" aria-label="Copier" title="Copier" data-tooltip="Copier" hidden>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.8"/></svg>
+              </button>
+              <button type="button" class="message-selection-action" data-selection-action="pin" aria-label="Épingler" title="Épingler" data-tooltip="Épingler" hidden>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m8 4 8 0 1 5 2 2v2H5v-2l2-2 1-5Zm4 9v8m-2-2 2 2 2-2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <button type="button" class="message-selection-action" data-selection-action="reply" aria-label="Répondre" title="Répondre" data-tooltip="Répondre" hidden>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M9 10 4 14l5 4v-3h5a5 5 0 0 1 5 5v-2a8 8 0 0 0-8-8H9v-3Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <button type="button" class="message-selection-action" data-selection-action="favorite" aria-label="Ajouter aux favoris" title="Ajouter aux favoris" data-tooltip="Ajouter aux favoris" hidden>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20.4 8.6c0 5.2-8.4 10.1-8.4 10.1S3.6 13.8 3.6 8.6A4.1 4.1 0 0 1 12 7.3a4.1 4.1 0 0 1 8.4 1.3Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <button type="button" class="message-selection-action" data-selection-action="edit" aria-label="Modifier" title="Modifier" data-tooltip="Modifier" hidden>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m4 16.5-.8 4.3 4.3-.8L19.8 7.7a2.1 2.1 0 0 0-3-3L4 16.5Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="m14.8 6.7 2.5 2.5" stroke="currentColor" stroke-width="1.8"/></svg>
+              </button>
+              <button type="button" class="message-selection-action" data-selection-action="retry-send" aria-label="Réessayer l’envoi" title="Réessayer l’envoi" data-tooltip="Réessayer l’envoi" hidden>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20 7v5h-5M4.8 9A7 7 0 0 1 17 6.4L20 12m-16 5v-5h5m10 3A7 7 0 0 1 7 17.6L4 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <button type="button" class="message-selection-action" data-selection-action="preview-image" aria-label="Agrandir l’image" title="Agrandir l’image" data-tooltip="Agrandir l’image" hidden>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4.5 4.5M8.5 10.8h4.6m-2.3-2.3v4.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </button>
+              <button type="button" class="message-selection-action message-selection-reaction" data-selection-action="open-reactions" aria-label="Réactions" title="Réactions" data-tooltip="Réactions" aria-haspopup="dialog" aria-controls="messageReactionPalette" aria-expanded="false" hidden>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8"/><path d="M8 14.2a4.7 4.7 0 0 0 8 0M8.5 9.5h.01m7-.01h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </button>
+              <button type="button" class="message-selection-action" data-selection-action="delete-for-me" aria-label="Supprimer pour vous" title="Supprimer pour vous" data-tooltip="Supprimer pour vous" hidden>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h16m-10 4v6m4-6v6M6 7l1 14h10l1-14M9 7V4h6v3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <button type="button" class="message-selection-action" id="copySelectedMessages" data-selection-action="copy-selected" aria-label="Copier les messages sélectionnés" title="Copier les messages sélectionnés" data-tooltip="Copier les messages sélectionnés" disabled hidden>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.8"/></svg>
+              </button>
+              <button type="button" class="message-selection-action message-selection-close" id="cancelMessageSelection" data-selection-action="cancel" aria-label="Annuler la sélection" title="Annuler la sélection" data-tooltip="Annuler la sélection">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              </button>
+            </div>
           </header>
 
           <details class="messages-v2-tools">
@@ -499,11 +535,6 @@
             <p data-i18n="chat.pairingGate">Vous devez d'abord inviter ou rejoindre votre partenaire pour utiliser les messages.</p>
           </div>
 
-          <div class="messages-selection-toolbar" id="messageSelectionToolbar" hidden>
-            <span id="messageSelectionCount" aria-live="polite">0 sélectionnés</span>
-            <button type="button" id="copySelectedMessages" disabled data-i18n="chat.copySelected">Copier</button>
-            <button type="button" id="cancelMessageSelection" data-i18n="chat.finishSelection">Terminer</button>
-          </div>
           <div class="messages-v2-thread" id="modernMessagesList"></div>
           <button type="button" id="messagesJumpToLatest" class="messages-jump-latest" aria-label="Revenir au dernier message" hidden>↓ Dernier message</button>
           <div class="typing-indicator" id="typingIndicator" hidden>
@@ -1838,15 +1869,64 @@
   <dialog id="messageImagePreview" class="message-image-preview" aria-label="Aperçu de l’image">
     <button type="button" class="message-image-preview-close" aria-label="Fermer l’aperçu">✕</button>
     <img id="messageImagePreviewContent" alt="Aperçu agrandi du message">
+    <div class="message-image-preview-actions">
+      <button type="button" data-image-preview-action="download">↓ Télécharger</button>
+      <button type="button" data-image-preview-action="share">↗ Partager</button>
+    </div>
   </dialog>
-  <dialog id="messageAttachmentMenu" class="message-attachment-menu" aria-label="Ajouter un média">
+  <div id="messageReactionPalette" class="message-reaction-palette" role="dialog" aria-label="Choisir une réaction" hidden>
+    <header class="message-reaction-palette-header">
+      <strong>Choisir une réaction</strong>
+      <button type="button" class="message-reaction-palette-close" aria-label="Fermer les réactions">×</button>
+    </header>
+    <label class="message-reaction-search">
+      <span>Rechercher un emoji</span>
+      <input id="messageReactionSearch" type="search" autocomplete="off" placeholder="Emoji ou catégorie">
+    </label>
+    <nav id="messageReactionCategories" class="message-reaction-categories" role="tablist" aria-label="Catégories d’émojis"></nav>
+    <div id="messageReactionEmojiGrid" class="message-reaction-emoji-grid" aria-label="Émojis disponibles"></div>
+  </div>
+  <dialog id="messageAttachmentMenu" class="message-attachment-menu" aria-labelledby="messageAttachmentMenuTitle">
     <div class="message-attachment-handle" aria-hidden="true"></div>
-    <h3>Ajouter à la conversation</h3>
+    <h3 id="messageAttachmentMenuTitle">Ajouter à la conversation</h3>
     <div class="message-attachment-options">
-      <button type="button" id="chooseMessagePhotos"><span aria-hidden="true">▧</span><span>Photos</span></button>
-      <button type="button" id="chooseMessageVideos"><span aria-hidden="true">▶</span><span data-i18n="chat.videos">Vidéos</span></button>
-      <button type="button" id="chooseMessageMusic"><span aria-hidden="true">♫</span><span>Musique</span></button>
-      <button type="button" id="chooseMessageStickers"><span aria-hidden="true">♡</span><span>Stickers</span></button>
+      <button type="button" id="chooseMessagePhotos"><span class="message-attachment-option-icon" aria-hidden="true">📷</span><span class="message-attachment-option-label">Photos</span></button>
+      <button type="button" id="chooseMessageVideos"><span class="message-attachment-option-icon" aria-hidden="true">🎬</span><span class="message-attachment-option-label">Vidéos</span></button>
+      <button type="button" id="chooseMessageMusic"><span class="message-attachment-option-icon" aria-hidden="true">🎵</span><span class="message-attachment-option-label">Musique</span></button>
+      <button type="button" id="chooseMessageStickers"><span class="message-attachment-option-icon" aria-hidden="true">✨</span><span class="message-attachment-option-label">Stickers</span></button>
+      <button type="button" id="chooseMessageCamera"><span class="message-attachment-option-icon" aria-hidden="true">📸</span><span class="message-attachment-option-label">Caméra</span></button>
+    </div>
+  </dialog>
+
+  <dialog id="messageCameraDialog" class="message-camera-dialog" aria-labelledby="messageCameraTitle">
+    <header class="message-camera-header">
+      <h2 id="messageCameraTitle">Prendre une photo</h2>
+      <button type="button" id="closeMessageCamera" aria-label="Fermer la caméra">×</button>
+    </header>
+    <p id="messageCameraStatus" class="message-camera-status" role="status" aria-live="polite" hidden></p>
+    <div class="message-camera-preview">
+      <div id="messageCameraPlaceholder" class="message-camera-placeholder">
+        <span aria-hidden="true">📷</span>
+        <span>L’aperçu caméra apparaîtra ici</span>
+      </div>
+      <video id="messageCameraVideo" autoplay muted playsinline hidden aria-label="Aperçu en direct de la caméra"></video>
+      <img id="messageCameraCapturePreview" alt="Aperçu de la photo capturée" hidden>
+    </div>
+    <p id="messageCameraError" class="message-camera-error" role="alert" hidden></p>
+    <div id="messageCameraLiveControls" class="message-camera-controls">
+      <button type="button" id="switchMessageCamera" class="message-camera-switch" aria-label="Changer de caméra" title="Changer de caméra" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10l2 2h2v10H3V9h2l2-2Zm5 3.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z"/></svg>
+        <span>Changer</span>
+      </button>
+      <button type="button" id="captureMessagePhoto" class="message-camera-capture" aria-label="Prendre la photo" title="Prendre la photo" disabled>
+        <span aria-hidden="true"></span>
+      </button>
+      <span class="message-camera-control-spacer" aria-hidden="true"></span>
+    </div>
+    <div id="messageCameraReviewControls" class="message-camera-review-controls" hidden>
+      <button type="button" id="retakeMessagePhoto">Reprendre</button>
+      <button type="button" id="cancelMessagePhoto">Annuler</button>
+      <button type="button" id="sendMessageCameraPhoto" class="message-camera-send">Envoyer</button>
     </div>
   </dialog>
 
@@ -1926,6 +2006,6 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261207e"></script>
+  <script src="js/script.js?v=20261209e"></script>
 </body>
 </html>

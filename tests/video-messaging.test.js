@@ -174,7 +174,7 @@ test('video messages serialize storage metadata and survive Realtime row mapping
 });
 
 test('received videos use a native player and signed URLs are renewed after playback errors', () => {
-  assert.match(script, /<video controls playsinline preload="metadata"/);
+  assert.match(script, /<video class="message-video-player" controls playsinline preload="metadata"/);
   assert.match(script, /createSignedMediaUrl\?\.\(element\.dataset\.mediaBucket/);
   assert.match(script, /element\.addEventListener\('error', retrySignedUrl/);
   assert.match(script, /data-video-download/);
@@ -211,7 +211,9 @@ test('existing photo, music, sticker, voice, and text handling remains present',
 });
 
 test('the Service Worker precaches the versioned TUS library and updated message assets', () => {
-  assert.match(worker, /carnet-v126/);
+  assert.match(worker, /carnet-v134/);
+  assert.match(worker, /\/css\/style\.css\?v=20261209c/);
+  assert.match(worker, /\/js\/script\.js\?v=20261209e/);
   assert.match(worker, /\/js\/local-data-scope\.js\?v=20261207b/);
   assert.match(worker, /\/vendor\/tus-js-client-4\.3\.1\.min\.js\?v=20261206a/);
   assert.match(worker, /\/js\/messages\.js\?v=20261206a/);

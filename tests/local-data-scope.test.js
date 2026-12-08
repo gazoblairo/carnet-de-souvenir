@@ -171,11 +171,20 @@ test('guest data stays separate until a verified account deliberately copies it'
 test('profile data is account scoped while theme preferences stay device scoped', () => {
   const { api } = createScope();
   api.activateUser('account-a');
-  api.write('settings', { firstName1: 'A' });
+  api.write('settings', {
+    firstName1: 'A',
+    photo1: 'data:image/png;base64,account-a-first',
+    photo2: 'data:image/png;base64,account-a-second'
+  });
   api.writeDevicePreferences({ theme: 'light' });
   api.activateUser('account-b');
   assert.deepEqual(api.read('settings', {}), {});
   assert.equal(api.readDevicePreferences().theme, 'light');
+  api.activateUser('account-a');
+  assert.deepEqual(
+    { photo1: api.read('settings', {}).photo1, photo2: api.read('settings', {}).photo2 },
+    { photo1: 'data:image/png;base64,account-a-first', photo2: 'data:image/png;base64,account-a-second' }
+  );
 });
 
 test('a conflicting legacy record ID is copied under a distinct stable ID', async () => {
