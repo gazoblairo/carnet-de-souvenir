@@ -58,7 +58,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261209g">
+  <link rel="stylesheet" href="css/style.css?v=20261209i">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -1924,6 +1924,28 @@
   <dialog id="messageAttachmentMenu" class="message-attachment-menu" aria-labelledby="messageAttachmentMenuTitle">
     <div class="message-attachment-handle" aria-hidden="true"></div>
     <h3 id="messageAttachmentMenuTitle">Ajouter à la conversation</h3>
+    <details id="messageCameraDiagnostics" class="message-camera-diagnostics">
+      <summary>🔎 Diagnostic caméra — afficher et copier</summary>
+      <dl>
+        <dt>Plateforme</dt><dd data-camera-diagnostic="platform">—</dd>
+        <dt>Navigateur</dt><dd data-camera-diagnostic="browser">—</dd>
+        <dt>HTTPS / contexte sécurisé</dt><dd data-camera-diagnostic="secure">—</dd>
+        <dt>mediaDevices</dt><dd data-camera-diagnostic="mediaDevices">—</dd>
+        <dt>getUserMedia()</dt><dd data-camera-diagnostic="getUserMedia">—</dd>
+        <dt>Clic Caméra reçu</dt><dd data-camera-diagnostic="click">—</dd>
+        <dt>Cible du dernier test caméra</dt><dd data-camera-diagnostic="target">—</dd>
+        <dt>Fonction exécutée</dt><dd data-camera-diagnostic="function">—</dd>
+        <dt>Demande getUserMedia lancée</dt><dd data-camera-diagnostic="gumRequest">—</dd>
+        <dt>Permission caméra</dt><dd data-camera-diagnostic="permission">—</dd>
+        <dt>Résultat getUserMedia</dt><dd data-camera-diagnostic="result">—</dd>
+        <dt>Erreur</dt><dd data-camera-diagnostic="errorName">—</dd>
+        <dt>Message exact</dt><dd data-camera-diagnostic="errorMessage">—</dd>
+      </dl>
+      <div class="message-camera-diagnostic-actions">
+        <button type="button" id="refreshMessageCameraDiagnostics">Actualiser</button>
+        <button type="button" id="copyMessageCameraDiagnostics">Copier le diagnostic</button>
+      </div>
+    </details>
     <div class="message-attachment-options">
       <button type="button" id="chooseMessagePhotos"><span class="message-attachment-option-icon" aria-hidden="true">📷</span><span class="message-attachment-option-label">Photos</span></button>
       <button type="button" id="chooseMessageVideos"><span class="message-attachment-option-icon" aria-hidden="true">🎬</span><span class="message-attachment-option-label">Vidéos</span></button>
@@ -1957,6 +1979,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10l2 2h2v10H3V9h2l2-2Zm5 3.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z"/></svg>
         <span>Changer</span>
       </button>
+      <select id="messageCameraDeviceSelect" class="message-camera-device-select" aria-label="Choisir la webcam" hidden></select>
       <div class="message-camera-primary-controls">
         <button type="button" id="captureMessagePhoto" class="message-camera-capture" aria-label="Prendre la photo" title="Prendre la photo" disabled>
           <span aria-hidden="true"></span>
@@ -2054,6 +2077,6 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261209l"></script>
+  <script src="js/script.js?v=20261209o"></script>
 </body>
 </html>

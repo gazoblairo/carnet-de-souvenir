@@ -1,10 +1,10 @@
-const CACHE_NAME = 'carnet-v142';
+const CACHE_NAME = 'carnet-v143';
 const ASSETS = [
   '/',
   '/index.html',
-  '/css/style.css?v=20261209g',
+  '/css/style.css?v=20261209i',
   '/js/i18n.js?v=20261206a',
-  '/js/script.js?v=20261209l',
+  '/js/script.js?v=20261209o',
   '/js/phone-auth.js?v=20261205b',
   '/js/app-lock.js?v=20261128b',
   '/js/notifications.js?v=20261205a',
@@ -64,22 +64,76 @@ self.addEventListener('fetch', (event) => {
   // requests out of the app-shell cache entirely.
   if (new URL(event.request.url).origin !== self.location.origin) return;
 
-  event.respondWith(
-    caches.match(event.request)
-      .then((cached) => {
-        const fetchPromise = fetch(event.request)
-          .then((response) => {
-            if (response && response.status === 200) {
-              const clone = response.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-            }
-            return response;
-          })
-          .catch(() => cached);
+  event.respondWith((async () => {
+    let cached = null;
 
-        return cached || fetchPromise;
-      })
-  );
+    try {
+      const cache = await caches.open(CACHE_NAME);
+      cached = await cache.match(event.request);
+    } catch (error) {
+      console.warn('Could not read the application cache:', error);
+    }
+
+    if (cached instanceof Response) {
+      const refresh = fetch(event.request)
+        .then(async (response) => {
+          if (!(response instanceof Response) || response.status !== 200) return;
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put(event.request, response.clone());
+        })
+        .catch((error) => {
+          console.warn('Could not refresh the cached application resource:', error);
+        });
+
+      event.waitUntil?.(refresh);
+      return cached;
+    }
+
+    try {
+      const response = await fetch(event.request);
+      if (!(response instanceof Response)) {
+        throw new TypeError('The network returned a value that was not a Response.');
+      }
+
+      if (response.status === 200) {
+        try {
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put(event.request, response.clone());
+        } catch (error) {
+          console.warn('Could not cache the application resource:', error);
+        }
+      }
+
+      return response;
+    } catch (error) {
+      console.warn('Could not load the application resource:', event.request.url, error);
+
+      if (event.request.mode === 'navigate') {
+        try {
+          const cache = await caches.open(CACHE_NAME);
+          const offlinePage = await cache.match('/index.html');
+          if (offlinePage instanceof Response) return offlinePage;
+        } catch (fallbackError) {
+          console.warn('Could not load the offline application page:', fallbackError);
+        }
+
+        return new Response(
+          '<!doctype html><title>Notre Carnet hors ligne</title><p>Application momentanément indisponible hors ligne.</p>',
+          {
+            status: 503,
+            statusText: 'Service Unavailable',
+            headers: { 'Content-Type': 'text/html; charset=utf-8' }
+          }
+        );
+      }
+
+      return new Response('Application resource unavailable.', {
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+      });
+    }
+  })());
 });
 
 self.addEventListener('notificationclick', (event) => {

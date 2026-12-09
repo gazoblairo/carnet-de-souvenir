@@ -3113,6 +3113,15 @@ html[dir="rtl"] select {
   line-height: 1;
 }
 #messageAttachmentMenu .message-attachment-option-label { font-size: 0.9rem; line-height: 1.2; text-align: center; }
+#messageAttachmentMenu .message-camera-diagnostics { margin: 0 0 0.85rem; border: 1px solid color-mix(in srgb, var(--primary) 36%, var(--border)); border-radius: 14px; background: color-mix(in srgb, var(--primary) 8%, var(--bg-card)); }
+#messageAttachmentMenu .message-camera-diagnostics[open] { padding-bottom: 0.7rem; }
+#messageAttachmentMenu .message-camera-diagnostics summary { display: flex; min-height: 46px; align-items: center; padding: 0.55rem 0.75rem; border-radius: 14px; color: var(--text); font-size: 0.88rem; font-weight: 700; cursor: pointer; }
+#messageAttachmentMenu .message-camera-diagnostics dl { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 0.35rem 0.65rem; margin: 0.65rem 0; font-size: 0.76rem; }
+#messageAttachmentMenu .message-camera-diagnostics dt { color: var(--text-muted, var(--text)); }
+#messageAttachmentMenu .message-camera-diagnostics dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+#messageAttachmentMenu .message-camera-diagnostic-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0 0.7rem; }
+#messageAttachmentMenu .message-camera-diagnostics button { min-height: 40px; flex: 1 1 130px; padding: 0.45rem 0.7rem; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--text); font: inherit; font-size: 0.8rem; font-weight: 650; cursor: pointer; }
+#messageAttachmentMenu #copyMessageCameraDiagnostics { border-color: transparent; background: linear-gradient(135deg, var(--primary), var(--secondary)); color: #fff; }
 
 @keyframes messageAttachmentOptionIn {
   from { opacity: 0; transform: translateY(5px) scale(0.97); }
@@ -3274,6 +3283,18 @@ html[dir="rtl"] select {
   cursor: pointer;
 }
 .message-camera-switch svg { width: 20px; height: 20px; fill: currentColor; }
+.message-camera-device-select {
+  max-width: 100%;
+  min-height: 42px;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8rem;
+}
+.message-camera-device-select[hidden] { display: none !important; }
 .message-camera-primary-controls {
   display: grid;
   justify-items: center;

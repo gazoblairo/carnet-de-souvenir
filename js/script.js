@@ -2209,6 +2209,7 @@ let activeMessageView = 'all';
 let activeMessageMediaType = null;
 let messageVisibilityObserver = null;
 let messageReceiptVisibilityListenerBound = false;
+const messageAttachmentActionListeners = new WeakMap();
 let messageSelectionMode = false;
 const selectedMessageIds = new Set();
 let messageReactionPaletteCloseTimer = null;
@@ -4983,14 +4984,18 @@ function canUseComposerGesture(composer, lastKeyboardActivity, now, isComposing)
     && (!lastKeyboardActivity || now - lastKeyboardActivity > 900);
 }
 
-function bindMessageAttachmentActions(cameraButton, photosButton, openCamera, openPhotos) {
-  const bindAction = (button, action) => button?.addEventListener('click', event => {
+function bindMessageAttachmentAction(button, action) {
+  if (!button) return false;
+  const previousListener = messageAttachmentActionListeners.get(button);
+  if (previousListener) button.removeEventListener('click', previousListener, true);
+  const listener = event => {
     event.preventDefault();
     event.stopImmediatePropagation();
-    action();
-  }, { capture: true });
-  bindAction(cameraButton, openCamera);
-  bindAction(photosButton, openPhotos);
+    action(event);
+  };
+  button.addEventListener('click', listener, true);
+  messageAttachmentActionListeners.set(button, listener);
+  return true;
 }
 
 function registerComposerTripleTap(tapState, event, now) {
@@ -5109,11 +5114,23 @@ async function initMessages() {
   const cameraStartRecordingButton = document.getElementById('startMessageVideoRecording');
   const cameraStopRecordingButton = document.getElementById('stopMessageVideoRecording');
   const cameraRecordingTime = document.getElementById('messageCameraRecordingTime');
+  const cameraDeviceSelect = document.getElementById('messageCameraDeviceSelect');
   const cameraRetakeButton = document.getElementById('retakeMessagePhoto');
   const cameraCancelButton = document.getElementById('cancelMessagePhoto');
   const cameraSendButton = document.getElementById('sendMessageCameraPhoto');
   const closeCameraButton = document.getElementById('closeMessageCamera');
   const photoInput = document.getElementById('messagePhotosInput');
+  const cameraDiagnostics = document.getElementById('messageCameraDiagnostics');
+  const cameraDiagnosticState = {
+    click: 'Pas encore reçu',
+    target: 'Aucun clic dans le menu',
+    function: 'Pas encore exécutée',
+    gumRequest: 'Pas encore lancée',
+    permission: 'Non vérifiée',
+    result: 'Aucune demande',
+    errorName: 'Aucune',
+    errorMessage: 'Aucune'
+  };
   const musicInput = document.getElementById('messageMusicInput');
   const videoInput = document.getElementById('messageVideosInput');
   const mediaDraftPanel = document.getElementById('messageMediaDraftPanel');
@@ -5139,7 +5156,113 @@ async function initMessages() {
   let cameraMode = 'photo';
   let cameraRecordingSession = null;
   let cameraRecordingTimer = null;
-  let messagePhotoPickerIntent = false;
+  const cameraUserAgent = navigator.userAgent || '';
+  const cameraIsMobile = Boolean(navigator.userAgentData?.mobile)
+    || /Android|iPhone|iPad|iPod/i.test(cameraUserAgent);
+  const cameraPlatform = /Android/i.test(cameraUserAgent)
+    ? 'Android'
+    : /Windows/i.test(cameraUserAgent)
+      ? 'Windows'
+      : /iPhone|iPad|iPod/i.test(cameraUserAgent)
+        ? 'iOS'
+        : navigator.userAgentData?.platform || navigator.platform || 'Inconnue';
+  const cameraBrowser = /Edg(?:A|iOS)?\//i.test(cameraUserAgent)
+    ? 'Microsoft Edge'
+    : /SamsungBrowser\//i.test(cameraUserAgent)
+      ? 'Samsung Internet'
+      : /(?:Chrome|CriOS)\//i.test(cameraUserAgent)
+        ? 'Google Chrome'
+        : /Firefox|FxiOS/i.test(cameraUserAgent)
+          ? 'Firefox'
+          : /Safari\//i.test(cameraUserAgent)
+            ? 'Safari'
+            : 'Navigateur inconnu';
+  const getCameraDiagnosticValues = () => ({
+      platform: cameraPlatform,
+      browser: cameraBrowser,
+      secure: `${window.location.protocol === 'https:' ? 'HTTPS' : window.isSecureContext ? 'Sécurisé (localhost/autre)' : 'Non sécurisé'} — ${window.isSecureContext ? 'oui' : 'non'}`,
+      mediaDevices: navigator.mediaDevices ? 'Disponible' : 'Indisponible',
+      getUserMedia: typeof navigator.mediaDevices?.getUserMedia === 'function' ? 'Disponible' : 'Indisponible',
+      ...cameraDiagnosticState
+  });
+  const renderCameraDiagnostics = () => {
+    const values = getCameraDiagnosticValues();
+    Object.entries(values).forEach(([key, value]) => {
+      const field = cameraDiagnostics?.querySelector(`[data-camera-diagnostic="${key}"]`);
+      if (field) field.textContent = value;
+    });
+  };
+  const refreshCameraPermission = async () => {
+    if (typeof navigator.permissions?.query !== 'function') {
+      cameraDiagnosticState.permission = 'API Permissions indisponible';
+      renderCameraDiagnostics();
+      return;
+    }
+    try {
+      const permission = await navigator.permissions.query({ name: 'camera' });
+      cameraDiagnosticState.permission = permission.state;
+    } catch (error) {
+      const name = error?.name || 'Erreur';
+      const message = error?.message || String(error);
+      cameraDiagnosticState.permission = `Indisponible (${name}: ${message})`;
+    }
+    renderCameraDiagnostics();
+  };
+  const recordCameraAccessError = (error, result = 'Échec de la demande') => {
+    cameraDiagnosticState.result = result;
+    cameraDiagnosticState.errorName = error?.name || 'Erreur inconnue';
+    cameraDiagnosticState.errorMessage = error?.message || String(error);
+    renderCameraDiagnostics();
+  };
+  const copyCameraDiagnosticReport = async () => {
+    const labels = {
+      platform: 'Plateforme',
+      browser: 'Navigateur',
+      secure: 'Contexte HTTPS/sécurisé',
+      mediaDevices: 'navigator.mediaDevices',
+      getUserMedia: 'getUserMedia()',
+      click: 'Clic Caméra reçu',
+      target: 'Cible du dernier test caméra',
+      function: 'Fonction exécutée',
+      gumRequest: 'Demande getUserMedia lancée',
+      permission: 'Permission caméra',
+      result: 'Résultat de getUserMedia',
+      errorName: 'Nom de l’erreur',
+      errorMessage: 'Message exact de l’erreur'
+    };
+    const report = Object.entries(getCameraDiagnosticValues())
+      .map(([key, value]) => `${labels[key]} : ${value}`)
+      .join('\n');
+    const copyWithLegacyClipboard = () => {
+      const textarea = document.createElement('textarea');
+      textarea.value = report;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        if (!document.execCommand?.('copy')) throw new Error('La copie presse-papiers est refusée par le navigateur.');
+      } finally {
+        textarea.remove();
+      }
+    };
+    try {
+      if (typeof navigator.clipboard?.writeText === 'function') {
+        try {
+          await navigator.clipboard.writeText(report);
+        } catch {
+          copyWithLegacyClipboard();
+        }
+      } else {
+        copyWithLegacyClipboard();
+      }
+      showToast('Diagnostic caméra copié dans le presse-papiers.');
+    } catch (error) {
+      showToast(`Copie du diagnostic impossible : ${error?.message || String(error)}`);
+    }
+  };
+  renderCameraDiagnostics();
   const videoText = (key, fallback, values) => window.I18n?.t(`chat.${key}`, values) || fallback;
   const showMessageDeleteChoices = () => {
     if (messageDeleteChoices) messageDeleteChoices.hidden = false;
@@ -5293,6 +5416,9 @@ async function initMessages() {
     if (cameraSwitchButton) {
       cameraSwitchButton.disabled = cameraRecordingSession !== null || cameraOpeningRequestId !== null;
     }
+    if (cameraDeviceSelect) {
+      cameraDeviceSelect.disabled = cameraRecordingSession !== null || cameraOpeningRequestId !== null;
+    }
     updateCameraModeControls();
   };
   const stopCameraPreview = () => {
@@ -5348,6 +5474,10 @@ async function initMessages() {
     clearCameraCapture();
     cameraDevices = [];
     cameraDeviceId = null;
+    if (cameraDeviceSelect) {
+      cameraDeviceSelect.replaceChildren();
+      cameraDeviceSelect.hidden = true;
+    }
     cameraMode = 'photo';
     setCameraError('');
     setCameraStatus('');
@@ -5365,7 +5495,11 @@ async function initMessages() {
   };
   const startCameraPreview = async (deviceId = null) => {
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError(getMessageCameraErrorMessage('NotSupportedError', window.isSecureContext));
+      const error = new Error('navigator.mediaDevices.getUserMedia n’est pas disponible.');
+      error.name = 'NotSupportedError';
+      cameraDiagnosticState.gumRequest = 'Non lancée — API indisponible';
+      recordCameraAccessError(error, 'Impossible : getUserMedia() indisponible');
+      setCameraError(getMessageCameraErrorMessage(error.name, window.isSecureContext));
       return;
     }
     if (cameraOpeningRequestId !== null) return;
@@ -5384,10 +5518,29 @@ async function initMessages() {
     try {
       let stream;
       try {
+        cameraDiagnosticState.gumRequest = 'Lancée';
+        cameraDiagnosticState.result = 'En attente de réponse';
+        cameraDiagnosticState.errorName = 'Aucune';
+        cameraDiagnosticState.errorMessage = 'Aucune';
+        renderCameraDiagnostics();
         stream = await navigator.mediaDevices.getUserMedia({ audio: cameraMode === 'video', video });
+        cameraDiagnosticState.result = 'Accès accordé par getUserMedia()';
+        cameraDiagnosticState.errorName = 'Aucune';
+        cameraDiagnosticState.errorMessage = 'Aucune';
+        renderCameraDiagnostics();
+        void refreshCameraPermission();
       } catch (error) {
+        recordCameraAccessError(error);
+        void refreshCameraPermission();
         if (cameraMode !== 'video' || error?.name !== 'NotFoundError') throw error;
+        cameraDiagnosticState.gumRequest = 'Lancée — nouvelle demande sans microphone';
+        cameraDiagnosticState.result = 'Nouvelle demande getUserMedia() sans microphone';
+        renderCameraDiagnostics();
         stream = await navigator.mediaDevices.getUserMedia({ audio: false, video });
+        cameraDiagnosticState.result = 'Accès caméra accordé; microphone indisponible';
+        cameraDiagnosticState.errorName = 'Aucune';
+        cameraDiagnosticState.errorMessage = 'Aucune';
+        renderCameraDiagnostics();
         audioUnavailable = true;
       }
       if (requestId !== cameraRequestId || !cameraDialog?.open) {
@@ -5407,15 +5560,33 @@ async function initMessages() {
         cameraDevices = (await navigator.mediaDevices.enumerateDevices())
           .filter(device => device.kind === 'videoinput');
         if (requestId !== cameraRequestId || !cameraDialog.open) return;
-        if (cameraSwitchButton) cameraSwitchButton.hidden = cameraDevices.length < 2;
+        if (cameraSwitchButton) cameraSwitchButton.hidden = cameraDevices.length < 2 || !cameraIsMobile;
+        if (cameraDeviceSelect) {
+          cameraDeviceSelect.replaceChildren();
+          cameraDevices.forEach((device, index) => {
+            const option = document.createElement('option');
+            option.value = device.deviceId;
+            option.textContent = device.label || `Caméra ${index + 1}`;
+            cameraDeviceSelect.appendChild(option);
+          });
+          cameraDeviceSelect.value = cameraDeviceId || '';
+          cameraDeviceSelect.hidden = cameraDevices.length < 2 || cameraIsMobile;
+        }
       } catch {
         cameraDevices = [];
         if (cameraSwitchButton) cameraSwitchButton.hidden = true;
+        if (cameraDeviceSelect) {
+          cameraDeviceSelect.replaceChildren();
+          cameraDeviceSelect.hidden = true;
+        }
         setCameraError('L’aperçu fonctionne, mais la liste des caméras n’a pas pu être chargée.');
       }
       if (audioUnavailable) setCameraStatus('Aucun microphone disponible : la vidéo sera enregistrée sans son.');
     } catch (error) {
       if (requestId === cameraRequestId) {
+        if (cameraDiagnosticState.result !== 'Échec de la demande') {
+          recordCameraAccessError(error, 'Échec de l’ouverture de l’aperçu');
+        }
         stopCameraPreview();
         setCameraError(cameraMode === 'video' && error?.name === 'NotAllowedError'
           ? 'Autorisez l’accès à la caméra et au microphone dans les paramètres du site, puis réessayez.'
@@ -5428,12 +5599,22 @@ async function initMessages() {
     }
   };
   const openMessageCamera = async () => {
+    cameraDiagnosticState.function = 'openMessageCamera()';
+    renderCameraDiagnostics();
     if (!cameraDialog || !cameraVideo) {
       showToast('L’interface caméra n’est pas disponible.');
       return;
     }
-    if (cameraDialog.open) return;
-    if (cameraStream || cameraOpeningRequestId !== null) return;
+    if (cameraDialog.open) {
+      cameraDiagnosticState.result = 'Caméra déjà ouverte';
+      renderCameraDiagnostics();
+      return;
+    }
+    if (cameraStream || cameraOpeningRequestId !== null) {
+      cameraDiagnosticState.result = 'Une ouverture caméra est déjà en cours';
+      renderCameraDiagnostics();
+      return;
+    }
     if (attachmentDialog?.open) attachmentDialog.close();
     if (!cameraDialog.open) cameraDialog.showModal();
     cameraMode = 'photo';
@@ -5444,10 +5625,16 @@ async function initMessages() {
     updateCameraControls();
     setCameraError('');
     if (window.isSecureContext === false) {
+      const error = new Error('Contexte non sécurisé : getUserMedia() n’a pas été appelé.');
+      error.name = 'SecurityError';
+      recordCameraAccessError(error, 'Bloquée avant getUserMedia()');
       setCameraError(getMessageCameraErrorMessage('', false));
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
+      const error = new Error('navigator.mediaDevices.getUserMedia n’est pas disponible.');
+      error.name = 'NotSupportedError';
+      recordCameraAccessError(error, 'getUserMedia() indisponible');
       setCameraError(getMessageCameraErrorMessage('NotSupportedError', window.isSecureContext));
       return;
     }
@@ -5459,12 +5646,7 @@ async function initMessages() {
       return;
     }
     if (attachmentDialog?.open) attachmentDialog.close();
-    messagePhotoPickerIntent = true;
-    try {
-      photoInput.click();
-    } finally {
-      messagePhotoPickerIntent = false;
-    }
+    photoInput.click();
   };
   const setCameraMode = async mode => {
     if (!['photo', 'video'].includes(mode) || mode === cameraMode
@@ -5814,15 +5996,32 @@ async function initMessages() {
     videoInput?.click();
   });
   const chooseMessageCameraButton = document.getElementById('chooseMessageCamera');
-  bindMessageAttachmentActions(
-    chooseMessageCameraButton,
-    chooseMessagePhotosButton,
-    () => {
-      attachmentDialog?.close();
-      void openMessageCamera();
-    },
-    openMessagePhotos
-  );
+  if (!bindMessageAttachmentAction(chooseMessagePhotosButton, openMessagePhotos)) {
+    console.error('The message Photos button is unavailable; its action was not bound.');
+  }
+  if (!bindMessageAttachmentAction(chooseMessageCameraButton, () => {
+    cameraDiagnosticState.target = '#chooseMessageCamera (bouton)';
+    cameraDiagnosticState.click = 'Oui';
+    cameraDiagnosticState.function = 'Pas encore exécutée';
+    cameraDiagnosticState.gumRequest = 'Pas encore lancée';
+    cameraDiagnosticState.result = 'Aucune demande';
+    cameraDiagnosticState.errorName = 'Aucune';
+    cameraDiagnosticState.errorMessage = 'Aucune';
+    renderCameraDiagnostics();
+    void openMessageCamera();
+  })) {
+    console.error('The message Camera button is unavailable; its action was not bound.');
+  }
+  cameraDiagnostics?.addEventListener('toggle', () => {
+    if (cameraDiagnostics.open) void refreshCameraPermission();
+  });
+  document.getElementById('refreshMessageCameraDiagnostics')?.addEventListener('click', () => {
+    renderCameraDiagnostics();
+    void refreshCameraPermission();
+  });
+  document.getElementById('copyMessageCameraDiagnostics')?.addEventListener('click', () => {
+    void copyCameraDiagnosticReport();
+  });
   cameraModeButtons.forEach(button => {
     button.addEventListener('click', () => { void setCameraMode(button.dataset.cameraMode); });
   });
@@ -5830,7 +6029,17 @@ async function initMessages() {
   cameraDialog?.addEventListener('click', event => {
     if (event.target === cameraDialog) closeCameraDialog();
   });
+  cameraDialog?.addEventListener('cancel', event => {
+    event.preventDefault();
+    closeCameraDialog();
+  });
   cameraSwitchButton?.addEventListener('click', () => { void switchCamera(); });
+  cameraDeviceSelect?.addEventListener('change', () => {
+    const selectedDeviceId = cameraDeviceSelect.value;
+    if (!selectedDeviceId || selectedDeviceId === cameraDeviceId) return;
+    cameraDeviceId = selectedDeviceId;
+    void startCameraPreview(selectedDeviceId);
+  });
   cameraCaptureButton?.addEventListener('click', () => { void captureCameraPhoto(); });
   cameraStartRecordingButton?.addEventListener('click', startCameraRecording);
   cameraStopRecordingButton?.addEventListener('click', stopCameraRecording);
@@ -5839,11 +6048,6 @@ async function initMessages() {
   attachmentDialog?.addEventListener('click', event => {
     if (event.target === attachmentDialog) attachmentDialog.close();
   });
-  photoInput?.addEventListener('click', event => {
-    if (messagePhotoPickerIntent) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-  }, { capture: true });
   photoInput?.addEventListener('change', () => {
     addMediaDrafts(photoInput.files, 'image');
     photoInput.value = '';
