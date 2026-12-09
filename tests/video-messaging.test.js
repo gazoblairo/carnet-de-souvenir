@@ -211,9 +211,9 @@ test('existing photo, music, sticker, voice, and text handling remains present',
 });
 
 test('the Service Worker precaches the versioned TUS library and updated message assets', () => {
-  assert.match(worker, /carnet-v140/);
+  assert.match(worker, /carnet-v141/);
   assert.match(worker, /\/css\/style\.css\?v=20261209g/);
-  assert.match(worker, /\/js\/script\.js\?v=20261209j/);
+  assert.match(worker, /\/js\/script\.js\?v=20261209k/);
   assert.match(worker, /\/js\/local-data-scope\.js\?v=20261207b/);
   assert.match(worker, /\/vendor\/tus-js-client-4\.3\.1\.min\.js\?v=20261206a/);
   assert.match(worker, /\/js\/messages\.js\?v=20261206b/);

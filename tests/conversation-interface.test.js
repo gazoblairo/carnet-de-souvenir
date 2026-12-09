@@ -97,7 +97,7 @@ test('les gestes du compositeur ouvrent les stickers ou la caméra sans envoyer 
       distantSecondTap: tap(distantTaps, 'touch', 200, 100),
       slowFirstTap: tap(slowTaps, 'touch', 100),
       slowSecondTap: tap(slowTaps, 'touch', 500),
-      slowThirdTap: tap(slowTaps, 'touch', 1101)
+      slowThirdTap: tap(slowTaps, 'touch', 1501)
     };
   `, context);
   assert.equal(context.gestureTestResult.blankAllowed, true);
@@ -385,11 +385,11 @@ test('les accusés restent compacts, harmonisés avec les couleurs de bulle et r
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261209g', 'js/script.js?v=20261209j', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261209g', 'js/script.js?v=20261209k', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v140'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v141'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 

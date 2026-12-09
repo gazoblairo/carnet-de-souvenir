@@ -4986,9 +4986,9 @@ function canUseComposerGesture(composer, lastKeyboardActivity, now, isComposing)
 function registerComposerTripleTap(tapState, event, now) {
   const sameTapSequence = tapState.count > 0
     && now - tapState.lastAt <= 700
-    && now - tapState.startedAt <= 1000
+    && now - tapState.startedAt <= 1400
     && tapState.pointerType === event.pointerType
-    && Math.hypot(event.clientX - tapState.lastX, event.clientY - tapState.lastY) <= 36;
+    && Math.hypot(event.clientX - tapState.lastX, event.clientY - tapState.lastY) <= 64;
   tapState.count = sameTapSequence ? tapState.count + 1 : 1;
   tapState.startedAt = sameTapSequence ? tapState.startedAt : now;
   tapState.lastAt = now;
