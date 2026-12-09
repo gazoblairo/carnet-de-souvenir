@@ -66,13 +66,18 @@ function makeHarness({ search = '?cameraDiag=1', gum } = {}) {
   const documentListeners = new Map();
   const windowListeners = new Map();
   const body = makeElement('body');
+  const diagnosticScript = {
+    tagName: 'SCRIPT',
+    src: 'http://127.0.0.1:8765/js/camera-diagnostics.js?v=20261209d'
+  };
   const mainScript = {
     tagName: 'SCRIPT',
-    src: 'https://example.test/js/script.js?v=20261209o'
+    src: 'http://127.0.0.1:8765/js/script.js?v=20261209s'
   };
   const document = {
+    documentElement: makeElement('html'),
     body,
-    scripts: [mainScript],
+    scripts: [diagnosticScript, mainScript],
     readyState: 'loading',
     execCommand: () => true,
     addEventListener(type, listener, options) {
@@ -95,7 +100,7 @@ function makeHarness({ search = '?cameraDiag=1', gum } = {}) {
   const originalGetUserMedia = gum || (() => Promise.resolve({
     getTracks: () => [{ kind: 'video' }]
   }));
-  const cacheNames = ['carnet-v143'];
+  const cacheNames = ['carnet-v147'];
   const mediaDevices = { getUserMedia: originalGetUserMedia };
   const navigator = {
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/130.0',
@@ -105,7 +110,7 @@ function makeHarness({ search = '?cameraDiag=1', gum } = {}) {
     mediaDevices,
     serviceWorker: {
       controller: {
-        scriptURL: 'https://example.test/service-worker.js',
+        scriptURL: 'http://127.0.0.1:8765/service-worker.js',
         state: 'activated'
       },
       addEventListener() {}
@@ -129,7 +134,10 @@ function makeHarness({ search = '?cameraDiag=1', gum } = {}) {
       for (const { listener } of documentListeners.get(type) || []) listener(event);
     },
     dispatchWindow(type, event) {
-      for (const listener of windowListeners.get(type) || []) listener(event);
+      for (const { listener } of windowListeners.get(type) || []) listener(event);
+    },
+    getWindowListeners(type) {
+      return windowListeners.get(type) || [];
     },
     findByClass(className, node = body) {
       if (node.className === className) return node;
@@ -146,13 +154,14 @@ function makeHarness({ search = '?cameraDiag=1', gum } = {}) {
     HTMLInputElement: { prototype: inputPrototype },
     location: {
       search,
-      href: `https://example.test/${search}`
+      href: `http://127.0.0.1:8765/${search}`,
+      origin: 'http://127.0.0.1:8765'
     },
     caches: { keys: async () => cacheNames },
     console,
-    addEventListener(type, listener) {
+    addEventListener(type, listener, options) {
       const callbacks = windowListeners.get(type) || [];
-      callbacks.push(listener);
+      callbacks.push({ listener, options });
       windowListeners.set(type, callbacks);
     }
   };
@@ -187,6 +196,7 @@ test('diagnostics are inactive unless the exact query parameter is enabled', () 
   assert.equal(harness.inputPrototype.click.name, 'click');
   assert.equal(harness.navigator.mediaDevices.getUserMedia, harness.originalGetUserMedia);
   assert.deepEqual(harness.document.getListeners('click'), []);
+  assert.deepEqual(harness.getWindowListeners('click'), []);
 });
 
 test('early capture records real click target and main script version', async () => {
@@ -206,7 +216,10 @@ test('early capture records real click target and main script version', async ()
   });
   harness.dispatchDocument('click', { target: button, isTrusted: true });
 
-  harness.dispatchDocument('load', { type: 'load', target: harness.document.scripts[0] });
+  harness.dispatchDocument('load', {
+    type: 'load',
+    target: harness.document.scripts.find(script => script.src.includes('/js/script.js'))
+  });
   await initialize(harness);
 
   const click = getDiagnosticEntries(harness).find(entry => (
@@ -221,20 +234,81 @@ test('early capture records real click target and main script version', async ()
     && entry.details.pointerType === 'mouse'
   )));
   const mainScript = findEntry(harness, 'main-script');
-  assert.equal(mainScript.details.scripts[0].version, '20261209o');
+  assert.equal(mainScript.details.scripts[0].version, '20261209s');
   assert.equal(mainScript.details.scripts[0].loadStatus, 'loaded');
-  assert.deepEqual(findEntry(harness, 'cache-storage').details.cacheNames, ['carnet-v143']);
-  assert.equal(harness.window.CameraDiagnostics.getReport().includes('service-worker.js'), true);
+  assert.deepEqual(findEntry(harness, 'cache-storage').details.cacheNames, ['carnet-v147']);
+  const report = JSON.parse(harness.window.CameraDiagnostics.getReport());
+  assert.equal(report.runtime.moduleActive, true);
+  assert.equal(report.runtime.panelInitialized, true);
+  assert.equal(report.runtime.diagnosticScripts[0].version, '20261209d');
+  assert.equal(report.runtime.diagnosticScripts[0].loadStatus, 'executed');
+  assert.deepEqual(report.runtime.eventListeners, {
+    window: { click: true, pointerdown: true },
+    document: { click: true, pointerdown: true }
+  });
+  assert.equal(report.runtime.pageOrigin, 'http://127.0.0.1:8765');
+  assert.equal(report.runtime.mainScripts[0].url, 'http://127.0.0.1:8765/js/script.js?v=20261209s');
+  assert.equal(report.runtime.serviceWorkerController, 'http://127.0.0.1:8765/service-worker.js');
+  assert.equal(harness.document.documentElement.attributes['data-camera-diagnostics-active'], 'true');
+});
+
+test('capture on window and document counts clicks independently and identifies both attachment buttons', async () => {
+  const harness = makeHarness();
+  await initialize(harness);
+  const parent = makeElement('div');
+  parent.id = 'messageAttachmentMenu';
+  const photosButton = makeElement('button');
+  photosButton.id = 'chooseMessagePhotos';
+  const cameraButton = makeElement('button');
+  cameraButton.id = 'chooseMessageCamera';
+  parent.append(photosButton, cameraButton);
+
+  for (const button of [photosButton, cameraButton]) {
+    for (const type of ['pointerdown', 'click']) {
+      const event = {
+        type,
+        target: button,
+        isTrusted: true,
+        pointerType: 'mouse',
+        button: 0
+      };
+      harness.dispatchWindow(type, event);
+      harness.dispatchDocument(type, event);
+    }
+  }
+
+  for (const target of ['window', 'document']) {
+    const listeners = target === 'window'
+      ? harness.getWindowListeners.bind(harness)
+      : harness.document.getListeners.bind(harness.document);
+    for (const type of ['pointerdown', 'click']) {
+      assert.ok(listeners(type).some(({ options }) => options === true), `${target} ${type} capture listener`);
+    }
+  }
+
+  const entries = getDiagnosticEntries(harness);
+  for (const buttonId of ['chooseMessagePhotos', 'chooseMessageCamera']) {
+    assert.ok(entries.some(entry => (
+      entry.type === 'click'
+      && entry.details.eventType === 'click'
+      && entry.details.target.id === buttonId
+    )), `click logged for ${buttonId}`);
+  }
+  assert.match(harness.findByClass('camera-diagnostics-activity').textContent, /pointerdown : 2 · clics : 2/);
+  const report = JSON.parse(harness.window.CameraDiagnostics.getReport());
+  assert.deepEqual(report.activity, { pointerdownCount: 2, clickCount: 2 });
+  assert.equal(report.runtime.eventListeners.window.click, true);
+  assert.equal(report.runtime.eventListeners.document.click, true);
 });
 
 test('diagnostics load before app scripts and their assets are precached at matching versions', () => {
-  const diagnosticScriptPosition = html.indexOf('js/camera-diagnostics.js?v=20261209a');
+  const diagnosticScriptPosition = html.indexOf('js/camera-diagnostics.js?v=20261209d');
   const firstApplicationScriptPosition = html.indexOf('vendor/supabase-js-2.120.0.js');
   assert.ok(diagnosticScriptPosition >= 0);
   assert.ok(diagnosticScriptPosition < firstApplicationScriptPosition);
-  assert.match(html, /css\/style\.css\?v=20261209j/);
-  assert.match(serviceWorker, /'\/js\/camera-diagnostics\.js\?v=20261209a'/);
-  assert.match(serviceWorker, /'\/css\/style\.css\?v=20261209j'/);
+  assert.match(html, /css\/style\.css\?v=20261209o/);
+  assert.match(serviceWorker, /'\/js\/camera-diagnostics\.js\?v=20261209d'/);
+  assert.match(serviceWorker, /'\/css\/style\.css\?v=20261209o'/);
   for (const className of [
     'camera-diagnostics-panel',
     'camera-diagnostics-actions',

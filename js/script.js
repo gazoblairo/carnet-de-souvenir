@@ -2287,16 +2287,43 @@ function saveMessageSettings(settings) {
 
 const MESSAGE_BUBBLE_COLOR_DEFAULTS = Object.freeze({ sent: '#e97798', received: '#c989a2', sentVoice: '#3478d4', receivedVoice: '#df8eaa' });
 const MESSAGE_BUBBLE_COLOR_FIELDS = Object.freeze(['sent', 'received', 'sentVoice', 'receivedVoice']);
+const MESSAGE_BUBBLE_PALETTES = Object.freeze({
+  sent: Object.freeze([
+    Object.freeze({ name: 'Bleu royal', color: '#4169E1' }),
+    Object.freeze({ name: 'Violet électrique', color: '#8B5CF6' }),
+    Object.freeze({ name: 'Vert émeraude', color: '#10B981' }),
+    Object.freeze({ name: 'Bleu océan', color: '#0284C7' }),
+    Object.freeze({ name: 'Rose fuchsia', color: '#E84393' }),
+    Object.freeze({ name: 'Turquoise', color: '#06B6D4' }),
+    Object.freeze({ name: 'Rouge corail', color: '#F45B69' }),
+    Object.freeze({ name: 'Indigo premium', color: '#4F46E5' }),
+    Object.freeze({ name: 'Orange coucher de soleil', color: '#F97316' }),
+    Object.freeze({ name: 'Vert menthe intense', color: '#059669' })
+  ]),
+  received: Object.freeze([
+    Object.freeze({ name: 'Gris perle', color: '#E5E7EB' }),
+    Object.freeze({ name: 'Lavande pastel', color: '#EDE9FE' }),
+    Object.freeze({ name: 'Bleu ciel', color: '#DBEAFE' }),
+    Object.freeze({ name: 'Vert sauge', color: '#D1FAE5' }),
+    Object.freeze({ name: 'Rose poudré', color: '#FCE7F3' }),
+    Object.freeze({ name: 'Crème ivoire', color: '#FEF3C7' }),
+    Object.freeze({ name: 'Turquoise pâle', color: '#CFFAFE' }),
+    Object.freeze({ name: 'Pêche pastel', color: '#FFEDD5' }),
+    Object.freeze({ name: 'Gris bleuté', color: '#E2E8F0' }),
+    Object.freeze({ name: 'Mauve doux', color: '#F3E8FF' })
+  ])
+});
 
 function getMessageBubbleColors() {
   const scope = window.LocalDataScope;
   const context = scope?.getContext?.();
   if (!context || context.kind !== 'account' || !scope.isCurrent(context)) return { ...MESSAGE_BUBBLE_COLOR_DEFAULTS };
-  const stored = scope.read('bubbleColors', {});
+  const storedValue = scope.read('bubbleColors', {});
+  const stored = storedValue && typeof storedValue === 'object' && !Array.isArray(storedValue) ? storedValue : {};
   return Object.fromEntries(MESSAGE_BUBBLE_COLOR_FIELDS.map(key => [
     key,
     typeof stored[key] === 'string' && /^#[0-9a-f]{6}$/i.test(stored[key])
-      ? stored[key]
+      ? stored[key].toLowerCase()
       : MESSAGE_BUBBLE_COLOR_DEFAULTS[key]
   ]));
 }
@@ -2332,50 +2359,128 @@ function applyMessageBubbleColors() {
   thread.style.setProperty('--message-received-color', colors.received);
   thread.style.setProperty('--message-sent-voice-color', colors.sentVoice);
   thread.style.setProperty('--message-received-voice-color', colors.receivedVoice);
-  const dark = document.documentElement.dataset.theme === 'dark';
   const voiceColorMix = (color, background, share) => messageColorMix(color, background, share).map(channel => Math.round(channel).toString(16).padStart(2, '0')).join('');
+  const sentVoiceShares = [0.45, 0.55];
   const sentVoiceBackgrounds = [
-    messageColorMix(colors.sentVoice, dark ? '#241a29' : '#ffffff', dark ? 0.97 : 0.84),
-    messageColorMix(colors.sentVoice, dark ? '#100e18' : '#5d3450', dark ? 0.88 : 0.72)
+    messageColorMix(colors.sentVoice, '#ffffff', sentVoiceShares[0]),
+    messageColorMix(colors.sentVoice, '#ffffff', sentVoiceShares[1])
   ];
-  const receivedVoiceShares = dark ? [0.9, 0.84] : [0.84, 0.7];
+  const receivedVoiceShares = [0.84, 0.7];
   const receivedVoiceBackgrounds = [
-    messageColorMix(colors.receivedVoice, dark ? '#292633' : '#ffffff', receivedVoiceShares[0]),
-    messageColorMix(colors.receivedVoice, dark ? '#302938' : '#fff4f7', receivedVoiceShares[1])
+    messageColorMix(colors.receivedVoice, '#ffffff', receivedVoiceShares[0]),
+    messageColorMix(colors.receivedVoice, '#fff4f7', receivedVoiceShares[1])
   ];
-  thread.style.setProperty('--message-sent-voice-start', `#${voiceColorMix(colors.sentVoice, dark ? '#241a29' : '#ffffff', dark ? 0.97 : 0.84)}`);
-  thread.style.setProperty('--message-sent-voice-end', `#${voiceColorMix(colors.sentVoice, dark ? '#100e18' : '#5d3450', dark ? 0.88 : 0.72)}`);
-  thread.style.setProperty('--message-received-voice-start', `#${voiceColorMix(colors.receivedVoice, dark ? '#292633' : '#ffffff', receivedVoiceShares[0])}`);
-  thread.style.setProperty('--message-received-voice-end', `#${voiceColorMix(colors.receivedVoice, dark ? '#302938' : '#fff4f7', receivedVoiceShares[1])}`);
-  thread.style.setProperty('--message-sent-voice-foreground', chooseMessageForeground(sentVoiceBackgrounds));
-  thread.style.setProperty('--message-received-voice-foreground', chooseMessageForeground([
-    ...receivedVoiceBackgrounds
-  ]));
-  const receivedBackgrounds = dark
-    ? [messageColorMix(colors.received, '#292633', 0.28), messageColorMix(colors.received, '#302938', 0.36)]
-    : [messageColorMix(colors.received, '#ffffff', 0.18), messageColorMix(colors.received, '#ffffff', 0.29)];
+  thread.style.setProperty('--message-sent-voice-start', `#${voiceColorMix(colors.sentVoice, '#ffffff', sentVoiceShares[0])}`);
+  thread.style.setProperty('--message-sent-voice-end', `#${voiceColorMix(colors.sentVoice, '#ffffff', sentVoiceShares[1])}`);
+  thread.style.setProperty('--message-received-voice-start', `#${voiceColorMix(colors.receivedVoice, '#ffffff', receivedVoiceShares[0])}`);
+  thread.style.setProperty('--message-received-voice-end', `#${voiceColorMix(colors.receivedVoice, '#fff4f7', receivedVoiceShares[1])}`);
+  const sentVoiceForeground = chooseMessageForeground(sentVoiceBackgrounds);
+  const receivedVoiceForeground = chooseMessageForeground(receivedVoiceBackgrounds);
+  thread.style.setProperty('--message-sent-voice-foreground', sentVoiceForeground);
+  thread.style.setProperty('--message-received-voice-foreground', receivedVoiceForeground);
+  thread.style.setProperty('--message-sent-voice-control-foreground', sentVoiceForeground === '#ffffff' ? '#211923' : '#ffffff');
+  thread.style.setProperty('--message-received-voice-control-foreground', receivedVoiceForeground === '#ffffff' ? '#211923' : '#ffffff');
+  const receivedBackgrounds = [
+    messageColorMix(colors.received, '#ffffff', 0.12),
+    messageColorMix(colors.received, '#ffffff', 0.28)
+  ];
   thread.style.setProperty('--message-sent-foreground', chooseMessageForeground([
-    messageColorMix(colors.sent, '#ffffff', 0.2), messageColorMix(colors.sent, '#ffffff', 0.38)
+    messageColorMix(colors.sent, '#ffffff', 0.18), messageColorMix(colors.sent, '#ffffff', 0.36)
   ]));
   thread.style.setProperty('--message-received-foreground', chooseMessageForeground(receivedBackgrounds));
+  const scope = window.LocalDataScope;
+  const context = scope?.getContext?.();
+  const canEdit = context?.kind === 'account' && scope.isCurrent(context);
   MESSAGE_BUBBLE_COLOR_FIELDS.forEach(key => {
     const input = document.querySelector(`[data-message-bubble-color="${key}"]`);
     if (input) input.value = colors[key];
-    if (input) input.disabled = window.LocalDataScope?.getContext?.()?.kind !== 'account';
+    if (input) input.disabled = !canEdit;
+  });
+  document.querySelectorAll('[data-message-bubble-option]').forEach(button => {
+    const key = button.dataset.messageBubblePaletteKey;
+    const selected = colors[key] === button.dataset.messageBubblePaletteColor;
+    button.setAttribute('aria-pressed', String(selected));
+    button.disabled = !canEdit;
+  });
+  document.querySelectorAll('[data-message-bubble-current]').forEach(output => {
+    const key = output.dataset.messageBubbleCurrent;
+    const color = colors[key];
+    if (!color || !MESSAGE_BUBBLE_PALETTES[key]) return;
+    const paletteEntry = MESSAGE_BUBBLE_PALETTES[key].find(entry => entry.color.toLowerCase() === color);
+    const state = paletteEntry?.name
+      || (color === MESSAGE_BUBBLE_COLOR_DEFAULTS[key] ? 'Par défaut' : 'Personnalisée');
+    output.textContent = `Couleur actuelle : ${state} · ${color.toUpperCase()}`;
   });
   const reset = document.getElementById('resetMessageBubbleColors');
-  if (reset) reset.disabled = window.LocalDataScope?.getContext?.()?.kind !== 'account';
+  if (reset) reset.disabled = !canEdit;
 }
 
 window.addEventListener('carnet:themechange', applyMessageBubbleColors);
 
 function saveMessageBubbleColor(key, value) {
-  if (!MESSAGE_BUBBLE_COLOR_FIELDS.includes(key) || !/^#[0-9a-f]{6}$/i.test(value)) return false;
+  if (!MESSAGE_BUBBLE_COLOR_FIELDS.includes(key) || typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value)) return false;
   const scope = window.LocalDataScope;
   const context = scope?.getContext?.();
   if (!context || context.kind !== 'account' || !scope.isCurrent(context)) return false;
-  const colors = { ...getMessageBubbleColors(), [key]: value };
+  const storedValue = scope.read('bubbleColors', {});
+  const stored = storedValue && typeof storedValue === 'object' && !Array.isArray(storedValue) ? storedValue : {};
+  const normalizedValue = value.toLowerCase();
+  const colors = { ...stored, ...getMessageBubbleColors(), [key]: normalizedValue };
+  if (key === 'sent') colors.sentVoice = normalizedValue;
+  if (key === 'received') colors.receivedVoice = normalizedValue;
   if (!scope.write('bubbleColors', colors) || !scope.isCurrent(context)) return false;
+  applyMessageBubbleColors();
+  return true;
+}
+
+function renderMessageBubblePalettes() {
+  Object.entries(MESSAGE_BUBBLE_PALETTES).forEach(([key, palette]) => {
+    const container = document.querySelector(`[data-message-bubble-palette="${key}"]`);
+    if (!container) return;
+    const buttons = palette.map(entry => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'message-bubble-palette-option';
+      button.dataset.messageBubbleOption = 'true';
+      button.dataset.messageBubblePaletteKey = key;
+      button.dataset.messageBubblePaletteColor = entry.color.toLowerCase();
+      button.setAttribute('aria-label', `${entry.name}, ${entry.color}`);
+      button.setAttribute('aria-pressed', 'false');
+      button.addEventListener('click', () => saveMessageBubbleColor(key, entry.color));
+
+      const preview = document.createElement('span');
+      preview.className = `message-bubble-palette-preview message-bubble-palette-preview--${key}`;
+      preview.style.setProperty('--message-bubble-preview-color', entry.color);
+      preview.setAttribute('aria-hidden', 'true');
+      const sample = document.createElement('span');
+      sample.textContent = key === 'sent' ? 'Votre message' : 'Bonjour';
+      preview.appendChild(sample);
+      if (key === 'sent') {
+        const status = document.createElement('small');
+        status.textContent = '✓✓';
+        preview.appendChild(status);
+      }
+
+      const name = document.createElement('span');
+      name.className = 'message-bubble-palette-name';
+      name.textContent = entry.name;
+      const hex = document.createElement('small');
+      hex.className = 'message-bubble-palette-hex';
+      hex.textContent = entry.color;
+      button.append(preview, name, hex);
+      return button;
+    });
+    container.replaceChildren(...buttons);
+  });
+}
+
+function resetMessageBubbleColors() {
+  const scope = window.LocalDataScope;
+  const context = scope?.getContext?.();
+  if (!context || context.kind !== 'account' || !scope.isCurrent(context)) return false;
+  const storedValue = scope.read('bubbleColors', {});
+  const stored = storedValue && typeof storedValue === 'object' && !Array.isArray(storedValue) ? storedValue : {};
+  if (!scope.write('bubbleColors', { ...stored, ...MESSAGE_BUBBLE_COLOR_DEFAULTS }) || !scope.isCurrent(context)) return false;
   applyMessageBubbleColors();
   return true;
 }
@@ -2961,6 +3066,8 @@ function initMessageSettingsPanel() {
   removeBackgroundButton?.addEventListener('click', removeMessageBackgroundFromSettings);
   loadStoredMessageBackgroundState();
 
+  renderMessageBubblePalettes();
+  applyMessageBubbleColors();
   bindSelect('messageBubbleColorSelect', 'bubbleColor');
   bindSelect('messageBubbleStyleSelect', 'bubbleStyle');
   bindSelect('messageReactionSet', 'reactionSet');
@@ -2984,18 +3091,11 @@ function initMessageSettingsPanel() {
   document.getElementById('restoreMessageAppearance')?.addEventListener('click', () => {
     saveSettings({ theme: DEFAULT_SETTINGS.theme });
     saveMessageSettings({ ...MESSAGE_SETTINGS_DEFAULTS, theme: DEFAULT_SETTINGS.theme });
-    const scope = window.LocalDataScope;
-    const context = scope?.getContext?.();
-    if (context?.kind === 'account' && scope.isCurrent(context)) scope.write('bubbleColors', { ...MESSAGE_BUBBLE_COLOR_DEFAULTS });
-    applyMessageBubbleColors();
+    resetMessageBubbleColors();
     showToast(window.I18n?.t('chat.appearanceRestored') || 'Apparence de la conversation restaurée.');
   });
   document.getElementById('resetMessageBubbleColors')?.addEventListener('click', () => {
-    const scope = window.LocalDataScope;
-    const context = scope?.getContext?.();
-    if (!context || context.kind !== 'account' || !scope.isCurrent(context)) return;
-    if (!scope.write('bubbleColors', { ...MESSAGE_BUBBLE_COLOR_DEFAULTS })) return;
-    applyMessageBubbleColors();
+    resetMessageBubbleColors();
   });
   document.querySelectorAll('[data-message-bubble-color]').forEach(input => {
     input.addEventListener('input', event => {
@@ -3230,7 +3330,7 @@ function getMessageContentMarkup(message, allMessages) {
       const preload = getMessageSettings().voicePreload === 'metadata' ? 'metadata' : 'none';
       const waveform = createMessageVoiceWaveform();
       const voiceName = message.metadata?.name || 'Note vocale';
-      return `<div class="message-attachment message-voice-attachment" title="${escapeHtml(voiceName)}"><div class="message-voice-player"><button class="message-voice-play" type="button" aria-label="Lire la note vocale" title="Lire"><svg class="message-voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"></path></svg><svg class="message-voice-pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"></path></svg></button><span class="message-voice-divider" aria-hidden="true"></span><div class="message-voice-track"><div class="message-voice-waveform" aria-hidden="true">${waveform}</div><input class="message-voice-seek" type="range" min="0" max="100" value="0" step="0.1" aria-label="Position de lecture du vocal"><div class="message-voice-times"><span class="message-voice-current">0:00</span><span class="message-voice-duration">${Number.isFinite(duration) && duration > 0 ? formatMessageVoiceTime(duration) : '0:00'}</span></div></div></div><audio class="message-voice-audio" preload="${preload}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="voice" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(message.metadata.bucket)}" data-media-path="${escapeHtml(message.metadata.path)}"` : ''} aria-label="${escapeHtml(voiceName)}"${Number.isFinite(duration) && duration > 0 ? ` data-duration="${duration}"` : ''}></audio></div>`;
+      return `<div class="message-attachment message-voice-attachment" title="${escapeHtml(voiceName)}"><div class="message-voice-player"><button class="message-voice-play" type="button" aria-label="Lire la note vocale" title="Lire"><svg class="message-voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"></path></svg><svg class="message-voice-pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"></path></svg></button><span class="message-voice-divider" aria-hidden="true"></span><div class="message-voice-track"><div class="message-voice-waveform" aria-hidden="true">${waveform}</div><input class="message-voice-seek" type="range" min="0" max="100" value="0" step="0.1" aria-label="Position de lecture du vocal"><div class="message-voice-times"><span class="message-voice-current">0:00</span></div></div><span class="message-voice-duration">${Number.isFinite(duration) && duration > 0 ? formatMessageVoiceTime(duration) : '0:00'}</span></div><audio class="message-voice-audio" preload="${preload}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="voice" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(message.metadata.bucket)}" data-media-path="${escapeHtml(message.metadata.path)}"` : ''} aria-label="${escapeHtml(voiceName)}"${Number.isFinite(duration) && duration > 0 ? ` data-duration="${duration}"` : ''}></audio></div>`;
     }
     return `<div class="message-attachment">🎤 <strong>${escapeHtml(message.metadata?.name || 'Note vocale')}</strong></div>`;
   }
@@ -3244,9 +3344,11 @@ function getMessageContentMarkup(message, allMessages) {
 }
 
 function createMessageVoiceWaveform() {
-  return Array.from({ length: fortyMessageVoiceWaveBars() }, (_, index) => (
-    `<span style="--wave-height:10%;--wave-index:${index}"></span>`
-  )).join('');
+  return Array.from({ length: fortyMessageVoiceWaveBars() }, (_, index) => {
+    const envelope = Math.abs(Math.sin((index + 1) * 1.17) * 0.58 + Math.sin((index + 1) * 0.43) * 0.34);
+    const height = Math.round(22 + envelope * 72);
+    return `<span style="--wave-height:${height}%;--wave-index:${index}"></span>`;
+  }).join('');
 }
 
 function fortyMessageVoiceWaveBars() { return 40; }
@@ -3277,7 +3379,8 @@ async function updateMessageVoiceWaveform(audio) {
     });
     const maxPeak = Math.max(...samples, 0.001);
     attachment.querySelectorAll('.message-voice-waveform span').forEach((bar, index) => {
-      bar.style.setProperty('--wave-height', `${Math.max(8, Math.round(samples[index] / maxPeak * 100))}%`);
+      const normalizedPeak = Math.sqrt(samples[index] / maxPeak);
+      bar.style.setProperty('--wave-height', `${Math.round(15 + normalizedPeak * 78)}%`);
     });
   } catch (error) {
     console.warn('Could not analyze the voice note waveform; playback remains available.', error);

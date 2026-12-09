@@ -18,6 +18,102 @@ function getFunctionSource(name) {
   return match[0];
 }
 
+function createBubblePaletteHarness() {
+  const defaults = script.match(/const MESSAGE_BUBBLE_COLOR_DEFAULTS = Object\.freeze\(\{[^;]*\);/)?.[0];
+  const fields = script.match(/const MESSAGE_BUBBLE_COLOR_FIELDS = Object\.freeze\(\[[^;]*\);/)?.[0];
+  const palettes = script.match(/const MESSAGE_BUBBLE_PALETTES = Object\.freeze\(\{[\s\S]*?\n\}\);/)?.[0];
+  assert.ok(defaults && fields && palettes, 'les définitions des couleurs doivent exister');
+
+  let activeAccount = 'account-a';
+  const stores = new Map();
+  const localDataScope = {
+    getContext: () => activeAccount ? { kind: 'account', accountId: activeAccount } : null,
+    isCurrent: context => !!activeAccount && context?.accountId === activeAccount,
+    read(key, fallback) {
+      return stores.get(activeAccount)?.[key] ?? fallback;
+    },
+    write(key, value) {
+      const state = stores.get(activeAccount) || {};
+      state[key] = JSON.parse(JSON.stringify(value));
+      stores.set(activeAccount, state);
+      return true;
+    }
+  };
+  const buttons = [];
+  const paletteContainers = {
+    sent: { replaceChildren(...children) { this.children = children; buttons.push(...children); } },
+    received: { replaceChildren(...children) { this.children = children; buttons.push(...children); } }
+  };
+  const outputs = ['sent', 'received'].map(key => ({
+    dataset: { messageBubbleCurrent: key },
+    textContent: ''
+  }));
+  const threadProperties = {};
+  const thread = { style: { setProperty: (key, value) => { threadProperties[key] = value; } } };
+  const document = {
+    documentElement: { dataset: { theme: 'light' } },
+    getElementById(id) {
+      if (id === 'modernMessagesList') return thread;
+      if (id === 'resetMessageBubbleColors') return { disabled: false };
+      return null;
+    },
+    querySelector(selector) {
+      const match = selector.match(/data-message-bubble-palette="(sent|received)"/);
+      return match ? paletteContainers[match[1]] : null;
+    },
+    querySelectorAll(selector) {
+      if (selector === '[data-message-bubble-option]') return buttons;
+      if (selector === '[data-message-bubble-current]') return outputs;
+      return [];
+    },
+    createElement(tagName) {
+      return {
+        tagName,
+        dataset: {},
+        style: { setProperty() {} },
+        attributes: {},
+        children: [],
+        listeners: {},
+        setAttribute(name, value) { this.attributes[name] = value; },
+        addEventListener(name, callback) { this.listeners[name] = callback; },
+        append(...children) { this.children.push(...children); },
+        appendChild(child) { this.children.push(child); }
+      };
+    }
+  };
+  const context = {
+    window: { LocalDataScope: localDataScope },
+    document
+  };
+  vm.runInNewContext([
+    defaults,
+    fields,
+    palettes,
+    getFunctionSource('getMessageBubbleColors'),
+    getFunctionSource('messageColorMix'),
+    getFunctionSource('messageColorLuminance'),
+    getFunctionSource('messageColorContrast'),
+    getFunctionSource('chooseMessageForeground'),
+    getFunctionSource('applyMessageBubbleColors'),
+    getFunctionSource('saveMessageBubbleColor'),
+    getFunctionSource('renderMessageBubblePalettes'),
+    getFunctionSource('resetMessageBubbleColors')
+  ].join('\n'), context);
+  return {
+    buttons,
+    context,
+    document,
+    outputs,
+    stores,
+    threadProperties,
+    setActiveAccount(account) { activeAccount = account; },
+    getStoredColors(account) { return stores.get(account)?.bubbleColors; },
+    getPaletteData() {
+      return JSON.parse(vm.runInNewContext('JSON.stringify(MESSAGE_BUBBLE_PALETTES)', context));
+    }
+  };
+}
+
 test('la zone de jumelage reste visible et le code affiché vient du serveur', () => {
   assert.match(html, /id="messagesPairingBlock"/);
   assert.match(html, /id="joinPartnerTriggerBtn"/);
@@ -244,7 +340,7 @@ test('les bulles personnalisées utilisent quatre palettes et un lecteur vocal s
     assert.match(script, new RegExp(`--message-${key.replace(/[A-Z]/g, match => `-${match.toLowerCase()}`)}-color`));
   }
   assert.match(script, /scope\.write\('bubbleColors', colors\)/);
-  assert.match(script, /scope\.write\('bubbleColors', \{ \.\.\.MESSAGE_BUBBLE_COLOR_DEFAULTS \}\)/);
+  assert.match(script, /scope\.write\('bubbleColors', \{ \.\.\.stored, \.\.\.MESSAGE_BUBBLE_COLOR_DEFAULTS \}\)/);
   assert.match(script, /message-voice-waveform[\s\S]*?message-voice-seek/);
   assert.match(script, /currentTime\s*\/\s*duration\s*\*\s*100/);
   assert.match(script, /voiceAudio\.currentTime\s*=.*voiceAudio\.duration/);
@@ -385,12 +481,201 @@ test('les accusés restent compacts, harmonisés avec les couleurs de bulle et r
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*#messages \.message-delivery-status--receipt\s*\{\s*animation:\s*none;\s*transition:\s*none;/);
 });
 
+test('les palettes présentent exactement les vingt couleurs demandées', () => {
+  const harness = createBubblePaletteHarness();
+  const palettes = harness.getPaletteData();
+  assert.deepEqual(palettes.sent.map(({ name, color }) => [name, color]), [
+    ['Bleu royal', '#4169E1'],
+    ['Violet électrique', '#8B5CF6'],
+    ['Vert émeraude', '#10B981'],
+    ['Bleu océan', '#0284C7'],
+    ['Rose fuchsia', '#E84393'],
+    ['Turquoise', '#06B6D4'],
+    ['Rouge corail', '#F45B69'],
+    ['Indigo premium', '#4F46E5'],
+    ['Orange coucher de soleil', '#F97316'],
+    ['Vert menthe intense', '#059669']
+  ]);
+  assert.deepEqual(palettes.received.map(({ name, color }) => [name, color]), [
+    ['Gris perle', '#E5E7EB'],
+    ['Lavande pastel', '#EDE9FE'],
+    ['Bleu ciel', '#DBEAFE'],
+    ['Vert sauge', '#D1FAE5'],
+    ['Rose poudré', '#FCE7F3'],
+    ['Crème ivoire', '#FEF3C7'],
+    ['Turquoise pâle', '#CFFAFE'],
+    ['Pêche pastel', '#FFEDD5'],
+    ['Gris bleuté', '#E2E8F0'],
+    ['Mauve doux', '#F3E8FF']
+  ]);
+  assert.match(html, /data-message-bubble-palette="sent"/);
+  assert.match(html, /data-message-bubble-palette="received"/);
+});
+
+test('les sélections mettent à jour immédiatement les bulles, persistent par compte et restent indépendantes', () => {
+  const harness = createBubblePaletteHarness();
+  harness.context.renderMessageBubblePalettes();
+  harness.context.applyMessageBubbleColors();
+  assert.equal(harness.buttons.length, 20);
+  assert.ok(harness.buttons.every(button => button.type === 'button' && button.attributes['aria-label']));
+
+  const sentButton = harness.buttons.find(button => button.dataset.messageBubblePaletteColor === '#4169e1');
+  sentButton.listeners.click();
+  assert.equal(harness.threadProperties['--message-sent-color'], '#4169e1');
+  assert.equal(harness.threadProperties['--message-sent-voice-color'], '#4169e1');
+  assert.equal(sentButton.attributes['aria-pressed'], 'true');
+  assert.equal(harness.context.getMessageBubbleColors().received, '#c989a2');
+
+  const receivedButton = harness.buttons.find(button => button.dataset.messageBubblePaletteColor === '#cffafe');
+  receivedButton.listeners.click();
+  assert.equal(harness.threadProperties['--message-received-color'], '#cffafe');
+  assert.equal(harness.threadProperties['--message-received-voice-color'], '#cffafe');
+  assert.equal(harness.context.getMessageBubbleColors().sent, '#4169e1');
+  assert.equal(harness.outputs[0].textContent, 'Couleur actuelle : Bleu royal · #4169E1');
+  assert.equal(harness.outputs[1].textContent, 'Couleur actuelle : Turquoise pâle · #CFFAFE');
+
+  harness.setActiveAccount('account-b');
+  harness.context.applyMessageBubbleColors();
+  assert.equal(harness.context.getMessageBubbleColors().sent, '#e97798');
+  assert.equal(harness.context.getMessageBubbleColors().received, '#c989a2');
+  assert.equal(harness.getStoredColors('account-b'), undefined);
+  harness.setActiveAccount('account-a');
+  harness.context.applyMessageBubbleColors();
+  assert.equal(harness.context.getMessageBubbleColors().sent, '#4169e1');
+  assert.equal(harness.context.getMessageBubbleColors().received, '#cffafe');
+
+  harness.stores.get('account-a').bubbleColors.additionalPreference = 'keep';
+  assert.equal(harness.context.resetMessageBubbleColors(), true);
+  assert.equal(harness.context.getMessageBubbleColors().sent, '#e97798');
+  assert.equal(harness.getStoredColors('account-a').additionalPreference, 'keep');
+  assert.equal(harness.context.getMessageBubbleColors().sentVoice, '#3478d4');
+  assert.equal(harness.context.getMessageBubbleColors().receivedVoice, '#df8eaa');
+});
+
+test('les couleurs des bulles vocales gardent le contraste sans modifier leur lecteur', () => {
+  const harness = createBubblePaletteHarness();
+  harness.context.renderMessageBubblePalettes();
+  const colorLuminance = hex => {
+    const channels = hex.match(/[0-9a-f]{2}/gi).map(value => parseInt(value, 16) / 255);
+    const linear = channels.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+    return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+  };
+  const contrast = (first, second) => {
+    const values = [colorLuminance(first), colorLuminance(second)].sort((a, b) => b - a);
+    return (values[0] + 0.05) / (values[1] + 0.05);
+  };
+  const mixHex = (color, background, share) => `#${harness.context.messageColorMix(color, background, share)
+    .map(channel => channel.toString(16).padStart(2, '0')).join('')}`;
+
+  for (const theme of ['light', 'dark']) {
+    harness.document.documentElement.dataset.theme = theme;
+    for (const button of harness.buttons) {
+      button.listeners.click();
+      const sent = button.dataset.messageBubblePaletteKey === 'sent';
+      const direction = sent ? 'sent' : 'received';
+      const start = harness.threadProperties[`--message-${direction}-voice-start`];
+      const end = harness.threadProperties[`--message-${direction}-voice-end`];
+      const foreground = harness.threadProperties[`--message-${direction}-voice-foreground`];
+      assert.ok(contrast(start, foreground) >= 4.5, `${theme} voice start contrast`);
+      assert.ok(contrast(end, foreground) >= 4.5, `${theme} voice end contrast`);
+      const control = harness.threadProperties[`--message-${direction}-voice-control-foreground`];
+      assert.ok(contrast(control, foreground) >= 4.5, `${theme} voice button contrast`);
+
+      const bubbleForeground = harness.threadProperties[`--message-${direction}-foreground`];
+      const bubbleColor = button.dataset.messageBubblePaletteColor;
+      const textBackgrounds = sent
+        ? [mixHex(bubbleColor, '#ffffff', 0.18), mixHex(bubbleColor, '#ffffff', 0.36), '#ffffff']
+        : [mixHex(bubbleColor, '#ffffff', 0.12), mixHex(bubbleColor, '#ffffff', 0.28), '#ffffff'];
+      assert.ok(textBackgrounds.every(background => contrast(bubbleForeground, background) >= 4.5), `${theme} ${direction} text contrast`);
+    }
+  }
+
+  assert.match(css, /#messages \.message-voice-play svg\s*\{\s*width:\s*25px/);
+  assert.match(css, /#messages \.messages-v2-thread \.message-bubble--voice \.message-voice-waveform/);
+  assert.match(css, /\.message-voice-seek/);
+  assert.match(css, /#messages \.messages-v2-thread \.message-bubble--voice \.message-voice-avatar/);
+  assert.match(css, /#messages \.message-voice-attachment audio/);
+  assert.match(css, /@media \(max-width: 420px\)[\s\S]*?\.message-bubble-palette-options/);
+  assert.match(css, /@media \(max-width: 340px\)[\s\S]*?\.message-bubble-palette-options/);
+});
+
+test('les bulles colorées sont portées par le contenu sans cadre extérieur et gardent le lecteur intégré', () => {
+  assert.match(css, /message-bubble--text:not\(\.message-bubble--media\)[\s\S]*?background:\s*transparent !important;[\s\S]*?border:\s*0 !important;[\s\S]*?box-shadow:\s*none !important;/);
+  assert.match(css, /message-bubble--text:not\(\.message-bubble--media\) \.message-bubble-content[\s\S]*?background:[\s\S]*?var\(--message-received-color/);
+  assert.match(css, /message-bubble--text\.message-bubble--mine:not\(\.message-bubble--media\) \.message-bubble-content[\s\S]*?var\(--message-sent-color/);
+  assert.match(css, /message-bubble--voice\s*\{[\s\S]*?background:\s*transparent !important;[\s\S]*?box-shadow:\s*none !important;/);
+  assert.match(css, /message-bubble--voice \.message-voice-attachment[\s\S]*?background:\s*linear-gradient/);
+  assert.match(css, /message-voice-waveform span[\s\S]*?var\(--bar-progress/);
+  assert.match(script, /bar\.style\.setProperty\('--bar-progress', `\$\{fill \* 100\}%`\)/);
+  assert.match(css, /message-voice-attachment\.is-playing \.message-voice-waveform span[\s\S]*?messageWaveformBreath/);
+  assert.match(css, /message-voice-play-icon[\s\S]*?message-voice-pause-icon/);
+  assert.match(script, /getMessageReceiptStatusMarkup\(message\)/);
+  assert.match(css, /message-bubble--text:not\(\.message-bubble--media\) \.message-bubble-footer/);
+  assert.match(css, /message-bubble--voice \.message-bubble-footer/);
+  assert.match(css, /message-reactions:not\(:empty\)[\s\S]*?message-reaction-chip/);
+  assert.match(css, /message-bubble--voice \.message-bubble-content\s*\{[^}]*background:\s*transparent !important;[^}]*box-shadow:\s*none !important;/s);
+  assert.match(css, /message-voice-duration\s*\{[^}]*align-self:\s*center;[^}]*text-align:\s*right;/s);
+  assert.match(script, /message-voice-track[\s\S]*?message-voice-current[\s\S]*?<\/div><span class="message-voice-duration"/);
+  assert.match(css, /@media \(max-width: 560px\)[\s\S]*?message-voice-attachment/);
+  assert.match(css, /@media \(max-width: 340px\)[\s\S]*?message-voice-attachment/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?messageWaveformBreath/);
+});
+
+test('la forme d’onde initiale comporte des barres visibles et garde des hauteurs variées', () => {
+  const markup = vm.runInNewContext(
+    `function fortyMessageVoiceWaveBars() { return 40; }\n${getFunctionSource('createMessageVoiceWaveform')}\ncreateMessageVoiceWaveform()`
+  );
+  const heights = [...markup.matchAll(/--wave-height:(\d+)%/g)].map((match) => Number(match[1]));
+
+  assert.equal(heights.length, 40);
+  assert.ok(Math.min(...heights) >= 22);
+  assert.ok(Math.max(...heights) <= 94);
+  assert.ok(new Set(heights).size >= 12);
+  assert.match(script, /Math\.sqrt\(samples\[index\] \/ maxPeak\)/);
+});
+
+test('la progression des barres et du curseur suit la position réelle du lecteur vocal', () => {
+  const barProgress = [];
+  const bars = Array.from({ length: 40 }, () => ({
+    style: { setProperty: (_name, value) => barProgress.push(value) }
+  }));
+  const seek = { value: '0' };
+  const elapsed = { textContent: '' };
+  const durationLabel = { textContent: '' };
+  const attachmentProgress = [];
+  const attachment = {
+    style: { setProperty: (_name, value) => attachmentProgress.push(value) },
+    querySelector(selector) {
+      return selector === '.message-voice-seek' ? seek
+        : selector === '.message-voice-current' ? elapsed
+          : selector === '.message-voice-duration' ? durationLabel : null;
+    },
+    querySelectorAll: () => bars
+  };
+  const audio = { currentTime: 10, duration: 20, ended: false, closest: () => attachment };
+  const formatMessageVoiceTime = (seconds) => `0:${String(Math.floor(seconds)).padStart(2, '0')}`;
+
+  vm.runInNewContext(
+    `${getFunctionSource('updateMessageVoiceProgress')}\nupdateMessageVoiceProgress(audio)`,
+    { audio, document: { activeElement: null }, formatMessageVoiceTime, fortyMessageVoiceWaveBars: () => 40 }
+  );
+
+  assert.deepEqual(attachmentProgress, ['50%']);
+  assert.equal(seek.value, '50');
+  assert.equal(elapsed.textContent, '0:10');
+  assert.equal(durationLabel.textContent, '0:20');
+  assert.equal(barProgress[0], '100%');
+  assert.equal(barProgress[19], '100%');
+  assert.equal(barProgress[20], '0%');
+  assert.equal(barProgress[39], '0%');
+});
+
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261209j', 'js/script.js?v=20261209o', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261209o', 'js/script.js?v=20261209s', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v143'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v147'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 
@@ -930,7 +1215,7 @@ test('les quatre couleurs personnalisées sont distinctes et stockées dans l’
   assert.match(script, /scope\.write\('bubbleColors', colors\)/);
   assert.match(script, /context\.kind !== 'account'/);
   assert.match(html, /id="resetMessageBubbleColors"/);
-  assert.match(script, /resetMessageBubbleColors'[\s\S]*?scope\.write\('bubbleColors', \{ \.\.\.MESSAGE_BUBBLE_COLOR_DEFAULTS \}\)/);
+  assert.match(script, /resetMessageBubbleColors'[\s\S]*?resetMessageBubbleColors\(\)/);
   assert.match(html, /id="restoreMessageAppearance"/);
   assert.match(css, /var\(--message-sent-color/);
   assert.match(css, /var\(--message-received-voice-color/);

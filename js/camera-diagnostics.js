@@ -5,12 +5,26 @@
   const entries = [];
   const MAX_ENTRIES = 300;
   const mainScriptLoadStates = new Map();
+  const seenInteractionEvents = new WeakSet();
+  const eventListenerStatus = {
+    window: { click: false, pointerdown: false },
+    document: { click: false, pointerdown: false }
+  };
   let cacheNames = 'Loading…';
   let panelInitialized = false;
   let panel = null;
+  let activityOutput = null;
   let logOutput = null;
   let statusOutput = null;
   let getUserMediaSequence = 0;
+  let pointerdownCount = 0;
+  let clickCount = 0;
+
+  try {
+    document.documentElement?.setAttribute('data-camera-diagnostics-active', 'true');
+  } catch (error) {
+    recordSafely('activation-marker-error', () => getErrorSummary(error));
+  }
 
   function redactText(value) {
     return String(value ?? '')
@@ -18,7 +32,9 @@
       .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[redacted-token]')
       .replace(/([?&](?:access_token|refresh_token|token|api_?key|password|secret|authorization|code|invite)=)[^&\s#)]+/gi, '$1[redacted]')
       .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[redacted-email]')
-      .replace(/\+?\d[\d\s().-]{7,}\d/g, '[redacted-number]');
+      .replace(/\+?\d[\d\s().-]{7,}\d/g, value => (
+        /^(?:\d{1,3}\.){3}\d{1,3}$/.test(value.trim()) ? value : '[redacted-number]'
+      ));
   }
 
   function safeValue(value, key = '', depth = 0, seen = new WeakSet()) {
@@ -134,6 +150,24 @@
     });
   }
 
+  function getDiagnosticScriptInfo() {
+    return Array.from(document.scripts || [])
+      .filter(script => String(script.src || '').includes('/js/camera-diagnostics.js'))
+      .map(script => {
+        let version = '';
+        try {
+          version = new URL(script.src, window.location.href).searchParams.get('v') || '';
+        } catch {
+          version = '';
+        }
+        return {
+          url: redactText(script.src || ''),
+          version,
+          loadStatus: 'executed'
+        };
+      });
+  }
+
   function getEnvironmentInfo() {
     const navigator = window.navigator || {};
     const userAgent = navigator.userAgent || '';
@@ -159,8 +193,12 @@
 
   function getRuntimeInfo() {
     return {
+      moduleActive: true,
+      panelInitialized,
+      eventListeners: eventListenerStatus,
       pageOrigin: redactText(window.location.origin),
       environment: getEnvironmentInfo(),
+      diagnosticScripts: getDiagnosticScriptInfo(),
       mainScripts: getMainScriptInfo(),
       serviceWorkerController: redactText(
         window.navigator?.serviceWorker?.controller?.scriptURL || 'No active controller'
@@ -173,8 +211,19 @@
     return JSON.stringify({
       enabledBy: '?cameraDiag=1',
       runtime: getRuntimeInfo(),
+      activity: {
+        pointerdownCount,
+        clickCount
+      },
       entries
     }, null, 2);
+  }
+
+  function updateActivityIndicator() {
+    if (!activityOutput) return;
+    activityOutput.textContent = (
+      `Diagnostic actif · pointerdown : ${pointerdownCount} · clics : ${clickCount}`
+    );
   }
 
   function setStatus(message) {
@@ -183,6 +232,9 @@
 
   function clearEntries() {
     entries.length = 0;
+    pointerdownCount = 0;
+    clickCount = 0;
+    updateActivityIndicator();
     renderEntries();
     setStatus('Diagnostic effacé.');
   }
@@ -237,6 +289,9 @@
     actions.append(copyButton, clearButton);
     header.append(title, actions);
 
+    activityOutput = document.createElement('p');
+    activityOutput.className = 'camera-diagnostics-activity';
+    activityOutput.setAttribute('role', 'status');
     statusOutput = document.createElement('p');
     statusOutput.className = 'camera-diagnostics-status';
     statusOutput.setAttribute('role', 'status');
@@ -244,12 +299,23 @@
     statusOutput.textContent = 'Collecte des informations du navigateur…';
     logOutput = document.createElement('pre');
     logOutput.className = 'camera-diagnostics-log';
-    panel.append(header, statusOutput, logOutput);
+    panel.append(header, activityOutput, statusOutput, logOutput);
     document.body.appendChild(panel);
+    updateActivityIndicator();
     renderEntries();
   }
 
   function onDocumentClick(event) {
+    if (!event || typeof event !== 'object' || seenInteractionEvents.has(event)) return;
+    seenInteractionEvents.add(event);
+    if (event.type === 'pointerdown') pointerdownCount += 1;
+    if (event.type === 'click') clickCount += 1;
+    try {
+      updateActivityIndicator();
+    } catch {
+      // Keep event capture independent of the diagnostic panel's rendering.
+    }
+
     try {
       const target = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
       const parent = target?.parentElement || null;
@@ -475,8 +541,20 @@
     updateServiceWorkerInfo();
   }
 
-  document.addEventListener('click', onDocumentClick, true);
-  document.addEventListener('pointerdown', onDocumentClick, true);
+  for (const [targetName, target] of [['window', window], ['document', document]]) {
+    for (const type of ['click', 'pointerdown']) {
+      try {
+        target.addEventListener(type, onDocumentClick, true);
+        eventListenerStatus[targetName][type] = true;
+      } catch (error) {
+        recordSafely('interaction-listener-error', () => ({
+          target: targetName,
+          eventType: type,
+          error: getErrorSummary(error)
+        }));
+      }
+    }
+  }
   document.addEventListener('change', onFileInputChange, true);
   document.addEventListener('load', onScriptResourceEvent, true);
   document.addEventListener('error', onScriptResourceEvent, true);

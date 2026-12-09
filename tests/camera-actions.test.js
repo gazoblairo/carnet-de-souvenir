@@ -33,6 +33,56 @@ const startCamera = sectionBetween(script, 'const startCameraPreview = async (de
 const cameraBinding = attachmentActionRegistration.match(
   /bindMessageAttachmentAction\(chooseMessageCameraButton, \(\) => \{[\s\S]*?\n  \}\)/
 )?.[0];
+const captureCameraPhoto = sectionBetween(
+  script,
+  'const captureCameraPhoto = async () => {',
+  'const resumeCameraPreview = async () => {'
+);
+const resumeCameraPreview = sectionBetween(
+  script,
+  'const resumeCameraPreview = async () => {',
+  'const startCameraRecording = () => {'
+);
+const switchCamera = sectionBetween(
+  script,
+  'const switchCamera = async () => {',
+  "cameraDialog?.addEventListener('close'"
+);
+const cameraDeviceChangeBinding = sectionBetween(
+  script,
+  "cameraDeviceSelect?.addEventListener('change'",
+  "\n  cameraCaptureButton?.addEventListener"
+);
+const stopCameraPreview = sectionBetween(
+  script,
+  'const stopCameraPreview = () => {',
+  'const clearCameraCapture = () => {'
+);
+const resetCameraSession = sectionBetween(
+  script,
+  'const resetCameraSession = () => {',
+  'const closeCameraDialog = () => {'
+);
+const closeCameraDialog = sectionBetween(
+  script,
+  'const closeCameraDialog = () => {',
+  'const startCameraPreview = async (deviceId = null) => {'
+);
+const addMediaDrafts = sectionBetween(
+  script,
+  'const addMediaDrafts = (files, type) => {',
+  'const addVideoDrafts = async files => {'
+);
+const sendMediaDrafts = sectionBetween(
+  script,
+  'const sendMediaDrafts = async (draftsToSend = [...mediaDrafts]) => {',
+  "mediaDraftSendButton?.addEventListener('click'"
+);
+const sendCameraCapture = sectionBetween(
+  script,
+  'const sendCameraCapture = async () => {',
+  "cameraSendButton?.addEventListener('click'"
+);
 
 function makeClickButton() {
   return {
@@ -342,6 +392,309 @@ test('les appareils peuvent être sélectionnés sur ordinateur et la caméra es
   assert.match(startCamera, /cameraDeviceSelect\.appendChild\(option\)/);
   assert.match(script, /cameraDeviceSelect\?\.addEventListener\('change'/);
   assert.match(script, /deviceId: \{ exact: deviceId \}/);
+  assert.match(css, /@media \(max-width: 560px\)[\s\S]*?\.message-camera-dialog\s*\{[^}]*height:\s*100vh;[^}]*height:\s*100dvh;/);
   assert.match(script, /cameraDialog\?\.addEventListener\('cancel'[\s\S]*?closeCameraDialog\(\)/);
   assert.match(script, /cameraDialog\?\.addEventListener\('close', \(\) => \{\s*if \(!cameraDialog\.open\) resetCameraSession\(\)/);
+});
+
+test('la liste des webcams Windows relance le flux avec la caméra sélectionnée', () => {
+  const previewRequests = [];
+  const deviceSelect = {
+    value: 'webcam-front',
+    addEventListener(type, listener) {
+      assert.equal(type, 'change');
+      this.listener = listener;
+    }
+  };
+  const context = {
+    cameraDeviceSelect: deviceSelect,
+    cameraDeviceId: 'webcam-front',
+    startCameraPreview(deviceId) { previewRequests.push(deviceId); }
+  };
+  vm.runInNewContext(cameraDeviceChangeBinding, context);
+
+  deviceSelect.listener();
+  assert.deepEqual(previewRequests, []);
+  deviceSelect.value = 'webcam-back';
+  deviceSelect.listener();
+  assert.equal(context.cameraDeviceId, 'webcam-back');
+  assert.deepEqual(previewRequests, ['webcam-back']);
+});
+
+test('la capture crée un aperçu JPEG, arrête le flux et affiche la confirmation', async () => {
+  const track = { stopCalls: 0, stop() { this.stopCalls += 1; } };
+  const stream = { getTracks: () => [track] };
+  const blob = { size: 12, type: 'image/jpeg' };
+  let drawnFrame = null;
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext(type, options) {
+      assert.equal(type, '2d');
+      assert.equal(options.alpha, false);
+      return { drawImage: (...args) => { drawnFrame = args; } };
+    },
+    toBlob(callback, type, quality) {
+      assert.equal(type, 'image/jpeg');
+      assert.equal(quality, 0.92);
+      callback(blob);
+    }
+  };
+  class TestFile {
+    constructor(parts, name, options) {
+      this.parts = parts;
+      this.name = name;
+      this.type = options.type;
+      this.lastModified = options.lastModified;
+    }
+  }
+  const context = {
+    cameraMode: 'photo',
+    cameraStream: stream,
+    cameraRequestId: 7,
+    cameraOpeningRequestId: null,
+    cameraDialog: { open: true },
+    cameraVideo: {
+      videoWidth: 1280,
+      videoHeight: 720,
+      srcObject: stream,
+      hidden: false,
+      pause() {}
+    },
+    cameraCaptureButton: { disabled: false },
+    cameraCapturePreview: {
+      src: '',
+      hidden: true,
+      removeAttribute() {}
+    },
+    cameraRecordingPreview: null,
+    cameraPlaceholder: { hidden: false },
+    cameraLiveControls: { hidden: false },
+    cameraReviewControls: { hidden: true },
+    cameraTitle: { textContent: '' },
+    document: { createElement: tag => {
+      assert.equal(tag, 'canvas');
+      return canvas;
+    } },
+    File: TestFile,
+    URL: { createObjectURL: file => `blob:${file.name}`, revokeObjectURL() {} },
+    setCameraError(message) { context.cameraError = message; },
+    updateCameraControls() {}
+  };
+  vm.runInNewContext(`
+    ${stopCameraPreview}
+    ${captureCameraPhoto}
+    globalThis.capture = captureCameraPhoto;
+    globalThis.capturedFile = () => capturedCameraFile;
+  `, context);
+
+  await context.capture();
+
+  const photo = context.capturedFile();
+  assert.equal(canvas.width, 1280);
+  assert.equal(canvas.height, 720);
+  assert.equal(drawnFrame[0], context.cameraVideo);
+  assert.deepEqual(Array.from(drawnFrame.slice(1)), [0, 0, 1280, 720]);
+  assert.equal(photo.type, 'image/jpeg');
+  assert.match(photo.name, /^photo-\d+\.jpg$/);
+  assert.equal(context.cameraCapturePreview.src, `blob:${photo.name}`);
+  assert.equal(context.cameraCapturePreview.hidden, false);
+  assert.equal(context.cameraLiveControls.hidden, true);
+  assert.equal(context.cameraReviewControls.hidden, false);
+  assert.equal(context.cameraTitle.textContent, 'Aperçu de la photo');
+  assert.equal(track.stopCalls, 1);
+  assert.equal(context.cameraStream, null);
+});
+
+test('le changement de caméra arrête l’ancien flux et la fermeture arrête le nouveau', async () => {
+  const streamRecords = ['front', 'rear'].map(deviceId => {
+    const track = {
+      stopCalls: 0,
+      stop() { this.stopCalls += 1; },
+      getSettings: () => ({ deviceId })
+    };
+    return { track, stream: {
+      getTracks: () => [track],
+      getVideoTracks: () => [track],
+      getAudioTracks: () => []
+    } };
+  });
+  const streams = [...streamRecords];
+  const requests = [];
+  const context = {
+    navigator: {
+      userAgentData: { mobile: true },
+      mediaDevices: {
+        async getUserMedia(constraints) {
+          if (requests.length) assert.equal(streamRecords[0].track.stopCalls, 1);
+          requests.push(constraints);
+          return streams.shift().stream;
+        },
+        async enumerateDevices() {
+          return [
+            { deviceId: 'front', kind: 'videoinput', label: 'Caméra avant' },
+            { deviceId: 'rear', kind: 'videoinput', label: 'Caméra arrière' }
+          ];
+        }
+      }
+    },
+    window: {},
+    document: { createElement: () => ({}) },
+    cameraMode: 'photo',
+    cameraRequestId: 0,
+    cameraOpeningRequestId: null,
+    cameraStream: null,
+    cameraDevices: [],
+    cameraDeviceId: null,
+    cameraIsMobile: true,
+    cameraDiagnosticState: {},
+    cameraRecordingSession: null,
+    cameraRecordingTimer: null,
+    cameraDialog: { open: true, close() { this.open = false; } },
+    cameraVideo: { hidden: true, srcObject: null, pause() {}, async play() {} },
+    cameraPlaceholder: { hidden: false },
+    cameraSwitchButton: { hidden: true, disabled: false },
+    cameraDeviceSelect: {
+      hidden: true,
+      disabled: false,
+      options: [],
+      replaceChildren() { this.options = []; },
+      appendChild(option) { this.options.push(option); },
+      set value(value) { this.selected = value; }
+    },
+    cameraCaptureButton: { disabled: true, hidden: false },
+    cameraStartRecordingButton: { disabled: true, hidden: true },
+    cameraStopRecordingButton: { disabled: true, hidden: true },
+    cameraRecordingTime: { hidden: true, textContent: '0:00' },
+    cameraModeButtons: [],
+    cameraTitle: { textContent: 'Caméra' },
+    cameraLiveControls: { hidden: false },
+    cameraReviewControls: { hidden: true },
+    clearCameraCapture() {},
+    discardCameraRecording() {},
+    setCameraError() {},
+    setCameraStatus() {},
+    renderCameraDiagnostics() {},
+    refreshCameraPermission: async () => {},
+    getMessageCameraErrorMessage: name => `Erreur caméra : ${name}`,
+    updateCameraControls() {}
+  };
+  vm.runInNewContext(`
+    ${stopCameraPreview}
+    ${startCamera}
+    ${switchCamera}
+    ${resetCameraSession}
+    ${closeCameraDialog}
+    globalThis.start = startCameraPreview;
+    globalThis.switch = switchCamera;
+    globalThis.close = closeCameraDialog;
+  `, context);
+
+  await context.start();
+  assert.equal(context.cameraDeviceSelect.hidden, true);
+  assert.equal(context.cameraSwitchButton.hidden, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].video)), {
+    facingMode: { ideal: 'environment' },
+    width: { ideal: 1280 },
+    height: { ideal: 720 }
+  });
+  await context.switch();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[1].video)), {
+    deviceId: { exact: 'rear' },
+    width: { ideal: 1280 },
+    height: { ideal: 720 }
+  });
+  assert.equal(context.cameraVideo.srcObject, context.cameraStream);
+  assert.equal(context.cameraDeviceId, 'rear');
+  assert.equal(context.cameraSwitchButton.hidden, false);
+  assert.equal(streamRecords[0].track.stopCalls, 1);
+  assert.equal(streamRecords[1].track.stopCalls, 0);
+
+  context.close();
+  assert.equal(context.cameraDialog.open, false);
+  assert.equal(context.cameraStream, null);
+  assert.equal(context.cameraVideo.srcObject, null);
+  assert.equal(streamRecords[0].track.stopCalls, 1);
+  assert.equal(streamRecords[1].track.stopCalls, 1);
+  assert.equal(context.cameraDeviceSelect.hidden, true);
+});
+
+test('la photo caméra traverse le pipeline image existant et les formats invalides sont rejetés', async () => {
+  const photo = {
+    name: 'photo-1.jpg',
+    type: 'image/jpeg',
+    size: 1024,
+    slice() { return { size: this.size, type: this.type }; }
+  };
+  const invalidFile = { name: 'document.txt', type: 'text/plain', size: 10 };
+  const mediaDrafts = [];
+  const sentMedia = [];
+  const context = {
+    capturedCameraFile: photo,
+    mediaDrafts,
+    messageMediaDraftSequence: 0,
+    mediaDraftPanel: { scrollIntoView() {} },
+    mediaDraftList: {},
+    mediaDraftSendButton: { disabled: false },
+    activeReplyMessageId: 'reply-1',
+    cameraDialog: { open: true },
+    URL: {
+      createObjectURL: () => 'blob:camera-photo',
+      revokeObjectURL(url) { context.revokedUrls.push(url); }
+    },
+    revokedUrls: [],
+    navigator: { onLine: true },
+    window: {
+      MessageModule: {
+        async sendMediaFiles(...args) {
+          sentMedia.push(args);
+          return { saved: true, messages: [{ id: 'queued-photo' }], errors: [] };
+        }
+      }
+    },
+    closeCameraDialog() {
+      context.cameraDialog.open = false;
+      context.capturedCameraFile = null;
+    },
+    renderMediaDrafts() {},
+    showToast(message) { context.toast = message; }
+  };
+  vm.runInNewContext(`
+    ${addMediaDrafts}
+    ${sendMediaDrafts}
+    ${sendCameraCapture}
+    globalThis.addDrafts = addMediaDrafts;
+    globalThis.sendCapture = sendCameraCapture;
+  `, context);
+
+  const invalidDrafts = context.addDrafts([invalidFile], 'image');
+  assert.equal(invalidDrafts.length, 0);
+  assert.match(context.toast, /Format non pris en charge/);
+  await context.sendCapture();
+
+  assert.equal(sentMedia.length, 1);
+  assert.equal(sentMedia[0][0][0], photo);
+  assert.equal(sentMedia[0][1], 'image');
+  assert.equal(sentMedia[0][2], 'reply-1');
+  assert.deepEqual(Array.from(sentMedia[0][3]), []);
+  assert.equal(context.cameraDialog.open, false);
+  assert.equal(context.mediaDrafts.length, 0);
+  assert.deepEqual(context.revokedUrls, ['blob:camera-photo']);
+  assert.match(context.toast, /conversation/);
+});
+
+test('un appareil sans caméra reçoit un message clair sans ouvrir de sélecteur', () => {
+  const cameraErrorMessages = sectionBetween(
+    script,
+    'function getMessageCameraErrorMessage(',
+    '\nfunction getCameraRecordingMimeType('
+  );
+  const context = {};
+  vm.runInNewContext(`
+    ${cameraErrorMessages}
+    globalThis.cameraErrorMessage = getMessageCameraErrorMessage('NotFoundError', true);
+  `, context);
+  assert.equal(context.cameraErrorMessage, 'Aucune caméra n’est disponible sur cet appareil.');
+  assert.doesNotMatch(openCamera, /photoInput|messagePhotosInput|\\.click\\(\\)/);
 });
