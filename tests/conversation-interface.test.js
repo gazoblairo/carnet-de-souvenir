@@ -386,7 +386,7 @@ test('les accusés restent compacts, harmonisés avec les couleurs de bulle et r
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261209i', 'js/script.js?v=20261209o', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261209j', 'js/script.js?v=20261209o', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }

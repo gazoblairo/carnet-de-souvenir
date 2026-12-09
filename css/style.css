@@ -13787,3 +13787,85 @@ html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
     transition: none;
   }
 }
+
+.camera-diagnostics-panel {
+  position: fixed;
+  z-index: 2147483647;
+  top: max(10px, env(safe-area-inset-top));
+  right: max(10px, env(safe-area-inset-right));
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  width: min(390px, calc(100vw - 20px));
+  max-height: min(30vh, 320px);
+  overflow: hidden;
+  pointer-events: none;
+  border: 1px solid color-mix(in srgb, var(--primary) 55%, var(--border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-card) 97%, black);
+  color: var(--text);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, .35);
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.camera-diagnostics-header {
+  display: grid;
+  gap: .45rem;
+  padding: .6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.camera-diagnostics-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+
+.camera-diagnostics-actions button {
+  pointer-events: auto;
+  min-height: 36px;
+  padding: .35rem .6rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.camera-diagnostics-status {
+  margin: 0;
+  padding: .3rem .6rem;
+  color: var(--primary);
+}
+
+.camera-diagnostics-log {
+  min-height: 0;
+  margin: 0;
+  padding: .5rem .6rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.camera-diagnostics-copy-buffer {
+  position: fixed;
+  inset: auto auto 0 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+@media (max-width: 560px) {
+  .camera-diagnostics-panel {
+    top: max(8px, env(safe-area-inset-top));
+    right: 8px;
+    width: calc(100vw - 16px);
+    max-height: 26vh;
+    font-size: 11px;
+  }
+}

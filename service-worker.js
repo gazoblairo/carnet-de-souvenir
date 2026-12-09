@@ -2,7 +2,8 @@ const CACHE_NAME = 'carnet-v143';
 const ASSETS = [
   '/',
   '/index.html',
-  '/css/style.css?v=20261209i',
+  '/css/style.css?v=20261209j',
+  '/js/camera-diagnostics.js?v=20261209a',
   '/js/i18n.js?v=20261206a',
   '/js/script.js?v=20261209o',
   '/js/phone-auth.js?v=20261205b',
