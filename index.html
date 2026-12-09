@@ -16,7 +16,7 @@
   <script src="vendor/tus-js-client-4.3.1.min.js?v=20261206a"></script>
   <script src="js/messages.js?v=20261206b"></script>
   <script src="js/stickers.js?v=20261205a"></script>
-  <script src="js/i18n.js?v=20261206a"></script>
+  <script src="js/i18n.js?v=20261206b"></script>
   <script src="js/app-lock.js?v=20261128b"></script>
   <script src="js/notifications.js?v=20261205a"></script>
   <script src="js/visual-customizer.js?v=20261126b"></script>
@@ -59,7 +59,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261209o">
+  <link rel="stylesheet" href="css/style.css?v=20261209p">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -253,17 +253,19 @@
                 <div class="messages-settings-layout">
                   <nav class="messages-settings-tabs" role="tablist" aria-label="Catégories des paramètres" data-i18n-attr="aria-label" data-i18n-aria-label="chat.settingsCategories" aria-orientation="vertical">
                     <button class="messages-settings-tab is-active" type="button" role="tab" id="settingsTabAppearance" aria-selected="true" aria-controls="settingsPanelAppearance" data-settings-tab="appearance"><span>🎨</span> <span data-i18n="chat.tab.appearance">Apparence</span></button>
+                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabMessages" aria-selected="false" aria-controls="settingsPanelMessages" data-settings-tab="messages"><span>💬</span> <span data-i18n="chat.tab.messages">Messages</span></button>
+                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabVoice" aria-selected="false" aria-controls="settingsPanelPerformance" data-settings-tab="voice"><span>🎙️</span> <span data-i18n="chat.tab.voice">Messages vocaux</span></button>
+                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabOrganization" aria-selected="false" aria-controls="settingsPanelOrganization" data-settings-tab="conversation"><span>💌</span> <span data-i18n="chat.tab.conversations">Conversations</span></button>
                     <button class="messages-settings-tab" type="button" role="tab" id="settingsTabNotifications" aria-selected="false" aria-controls="settingsPanelNotifications" data-settings-tab="notifications"><span>🔔</span> <span data-i18n="chat.tab.notifications">Notifications</span></button>
                     <button class="messages-settings-tab" type="button" role="tab" id="settingsTabPrivacy" aria-selected="false" aria-controls="settingsPanelPrivacy" data-settings-tab="privacy"><span>🔒</span> <span data-i18n="chat.tab.privacy">Confidentialité</span></button>
-                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabOrganization" aria-selected="false" aria-controls="settingsPanelOrganization" data-settings-tab="organization"><span>💬</span> <span data-i18n="chat.tab.conversations">Conversations</span></button>
                     <button class="messages-settings-tab" type="button" role="tab" id="settingsTabMedia" aria-selected="false" aria-controls="settingsPanelMedia" data-settings-tab="media"><span>🖼️</span> <span data-i18n="chat.tab.media">Médias et fichiers</span></button>
-                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabPerformance" aria-selected="false" aria-controls="settingsPanelPerformance" data-settings-tab="performance"><span>⚡</span> <span data-i18n="chat.tab.performance">Performances</span></button>
+                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabOther" aria-selected="false" aria-controls="settingsPanelConversation settingsPanelAbout" data-settings-tab="other"><span>⚙️</span> <span data-i18n="chat.tab.other">Autres</span></button>
                   </nav>
 
                   <div class="messages-settings-content">
                     <section class="messages-settings-view is-active" role="tabpanel" id="settingsPanelAppearance" aria-labelledby="settingsTabAppearance" data-settings-panel="appearance">
                       <h4 data-i18n="chat.appearance">Apparence</h4>
-                      <div class="messages-background-section">
+                      <div class="messages-background-section messages-settings-group">
                         <h5 data-i18n="chat.background">Fond de discussion</h5>
                         <p class="messages-background-help" data-i18n="chat.backgroundHelp">Choisissez une ambiance pour votre écran de conversation.</p>
                         <div class="messages-background-swatches" role="group" aria-label="Couleurs et dégradés du fond de discussion" data-i18n-attr="aria-label" data-i18n-aria-label="chat.backgroundPalette">
@@ -293,31 +295,38 @@
                         </div>
                       </div>
                       <label class="messages-setting-field" for="conversationThemeSelect"><span data-i18n="chat.themeLabel">Thème de l’application</span><select id="conversationThemeSelect"><option value="dark" data-i18n="chat.themeDark">Sombre</option><option value="light" data-i18n="chat.themeLight">Clair</option><option value="auto" data-i18n="chat.themeAuto">Automatique</option></select></label>
-                      <label class="messages-setting-field" for="messageBubbleColorSelect"><span data-i18n="chat.bubbleColorLabel">Couleur de vos bulles</span><select id="messageBubbleColorSelect"><option value="rose" data-i18n="chat.bubbleRose">Rose tendre</option><option value="plum" data-i18n="chat.bubblePlum">Prune</option><option value="berry" data-i18n="chat.bubbleBerry">Framboise</option><option value="sage" data-i18n="chat.bubbleSage">Vert sauge</option></select></label>
-                      <div class="message-bubble-palette-stack">
-                        <fieldset class="message-bubble-palette" aria-describedby="messageBubbleSentCurrent">
-                          <legend data-i18n="chat.sentBubbleColor">Mes messages envoyés</legend>
-                          <output class="message-bubble-palette-current" id="messageBubbleSentCurrent" data-message-bubble-current="sent" aria-live="polite">Couleur actuelle : Par défaut · #E97798</output>
-                          <div class="message-bubble-palette-options" data-message-bubble-palette="sent"></div>
-                        </fieldset>
-                        <fieldset class="message-bubble-palette" aria-describedby="messageBubbleReceivedCurrent">
-                          <legend data-i18n="chat.receivedBubbleColor">Messages reçus</legend>
-                          <output class="message-bubble-palette-current" id="messageBubbleReceivedCurrent" data-message-bubble-current="received" aria-live="polite">Couleur actuelle : Par défaut · #C989A2</output>
-                          <div class="message-bubble-palette-options" data-message-bubble-palette="received"></div>
-                        </fieldset>
-                      </div>
-                      <button class="messages-settings-secondary" id="resetMessageBubbleColors" type="button" data-i18n="chat.resetBubbleColors">Rétablir les couleurs par défaut</button>
-                      <details class="message-bubble-custom-details">
-                        <summary data-i18n="chat.customBubbleColors">Couleurs personnalisées</summary>
-                        <fieldset class="message-bubble-color-controls">
-                          <legend data-i18n="chat.customBubbleColors">Couleurs personnalisées</legend>
-                          <label class="messages-setting-field" for="messageBubbleColorSent"><span data-i18n="chat.sentBubbleColor">Messages envoyés</span><input id="messageBubbleColorSent" type="color" value="#e97798" data-message-bubble-color="sent"></label>
-                          <label class="messages-setting-field" for="messageBubbleColorReceived"><span data-i18n="chat.receivedBubbleColor">Messages reçus</span><input id="messageBubbleColorReceived" type="color" value="#c989a2" data-message-bubble-color="received"></label>
-                          <label class="messages-setting-field" for="messageBubbleColorSentVoice"><span data-i18n="chat.sentVoiceColor">Vocaux envoyés</span><input id="messageBubbleColorSentVoice" type="color" value="#3478d4" data-message-bubble-color="sentVoice"></label>
-                          <label class="messages-setting-field" for="messageBubbleColorReceivedVoice"><span data-i18n="chat.receivedVoiceColor">Vocaux reçus</span><input id="messageBubbleColorReceivedVoice" type="color" value="#df8eaa" data-message-bubble-color="receivedVoice"></label>
-                        </fieldset>
-                      </details>
-                      <button class="messages-settings-secondary" id="restoreMessageAppearance" type="button" data-i18n="chat.restoreAppearance">Restaurer l’apparence par défaut</button>
+                      <section class="messages-settings-group" aria-labelledby="messageBubbleColorsTitle">
+                        <h5 id="messageBubbleColorsTitle" data-i18n="chat.bubbleColorsTitle">Couleurs des bulles</h5>
+                        <div class="message-bubble-palette-stack">
+                          <fieldset class="message-bubble-palette" aria-describedby="messageBubbleSentCurrent">
+                            <legend data-i18n="chat.sentBubbleColor">Mes messages envoyés</legend>
+                            <output class="message-bubble-palette-current" id="messageBubbleSentCurrent" data-message-bubble-current="sent" aria-live="polite">Couleur actuelle : Par défaut · #E97798</output>
+                            <div class="message-bubble-palette-options" data-message-bubble-palette="sent"></div>
+                          </fieldset>
+                          <fieldset class="message-bubble-palette" aria-describedby="messageBubbleReceivedCurrent">
+                            <legend data-i18n="chat.receivedBubbleColor">Messages reçus</legend>
+                            <output class="message-bubble-palette-current" id="messageBubbleReceivedCurrent" data-message-bubble-current="received" aria-live="polite">Couleur actuelle : Par défaut · #C989A2</output>
+                            <div class="message-bubble-palette-options" data-message-bubble-palette="received"></div>
+                          </fieldset>
+                        </div>
+                        <section class="messages-settings-preview" id="messageBubbleLivePreview" aria-labelledby="messageBubbleLivePreviewTitle">
+                          <h5 id="messageBubbleLivePreviewTitle" data-i18n="chat.settingsPreview">Aperçu en direct</h5>
+                          <div class="messages-settings-preview__stage" aria-hidden="true">
+                            <div class="messages-settings-preview__bubble messages-settings-preview__bubble--received"><span data-i18n="chat.previewReceivedMessage">Bonjour 💜</span><small>15:02</small></div>
+                            <div class="messages-settings-preview__bubble messages-settings-preview__bubble--sent"><span data-i18n="chat.previewSentMessage">À très vite ✨</span><small>✓✓ · 15:04</small></div>
+                          </div>
+                        </section>
+                        <button class="messages-settings-secondary" id="resetMessageBubbleColors" type="button" data-i18n="chat.resetBubbleColors">Rétablir les couleurs par défaut</button>
+                        <details class="message-bubble-custom-details">
+                          <summary data-i18n="chat.customBubbleColors">Couleurs personnalisées</summary>
+                          <fieldset class="message-bubble-color-controls">
+                            <legend data-i18n="chat.customBubbleColors">Couleurs personnalisées</legend>
+                            <label class="messages-setting-field" for="messageBubbleColorSent"><span data-i18n="chat.sentBubbleColor">Messages envoyés</span><input id="messageBubbleColorSent" type="color" value="#e97798" data-message-bubble-color="sent"></label>
+                            <label class="messages-setting-field" for="messageBubbleColorReceived"><span data-i18n="chat.receivedBubbleColor">Messages reçus</span><input id="messageBubbleColorReceived" type="color" value="#c989a2" data-message-bubble-color="received"></label>
+                          </fieldset>
+                        </details>
+                        <button class="messages-settings-secondary" id="restoreMessageAppearance" type="button" data-i18n="chat.restoreAppearance">Restaurer l’apparence par défaut</button>
+                      </section>
                     </section>
 
                     <section class="messages-settings-view" role="tabpanel" id="settingsPanelNotifications" aria-labelledby="settingsTabNotifications" data-settings-panel="notifications" hidden>
@@ -424,17 +433,21 @@
                       <div class="messages-setting-row"><span data-i18n="chat.typingIndicator">Indicateur de saisie</span><input type="checkbox" disabled aria-label="Indicateur de saisie non disponible" data-i18n-attr="aria-label" data-i18n-aria-label="chat.typingUnavailable"></div>
                     </section>
 
-                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelMessages" aria-labelledby="settingsTabAppearance" data-settings-panel="appearance" hidden>
+                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelMessages" aria-labelledby="settingsTabMessages" data-settings-panel="messages" hidden>
                       <h4 data-i18n="chat.customization">Personnalisation des messages</h4>
-                      <label class="messages-setting-field" for="messageBubbleStyleSelect"><span data-i18n="chat.bubbleStyle">Style des bulles</span><select id="messageBubbleStyleSelect"><option value="soft" data-i18n="chat.styleSoft">Doux</option><option value="classic" data-i18n="chat.styleClassic">Classique</option><option value="compact" data-i18n="chat.styleCompact">Compact</option></select></label>
-                      <label class="messages-setting-field" for="messageTextSize"><span><span data-i18n="chat.textSize">Taille du texte</span> <output id="messageTextSizeValue">16 px</output></span><input id="messageTextSize" type="range" min="14" max="20" step="1" value="16"></label>
-                      <label class="messages-setting-field" for="messageReactionSet"><span data-i18n="chat.quickReactions">Réactions rapides</span><select id="messageReactionSet"><option value="classic" data-i18n="chat.reactionsClassic">Classiques</option><option value="romantic" data-i18n="chat.reactionsRomantic">Romantiques</option><option value="playful" data-i18n="chat.reactionsPlayful">Complices</option></select></label>
-                      <label class="messages-setting-field" for="messageSpacingSelect"><span data-i18n="chat.messageSpacing">Espacement des messages</span><select id="messageSpacingSelect"><option value="comfortable" data-i18n="chat.spacingComfortable">Confortable</option><option value="compact" data-i18n="chat.spacingCompact">Compact</option></select></label>
-                      <label class="messages-setting-row" for="messageAnimationsToggle"><span data-i18n="chat.messageAnimations">Animations discrètes</span><input id="messageAnimationsToggle" type="checkbox" checked></label>
-                      <label class="messages-setting-row" for="messageTimeToggle"><span data-i18n="chat.showTimes">Afficher l’heure des messages</span><input id="messageTimeToggle" type="checkbox" checked></label>
+                      <section class="messages-settings-group" aria-labelledby="messageCustomizationTitle">
+                        <h5 id="messageCustomizationTitle" data-i18n="chat.bubbleCustomizationTitle">Bulles et texte</h5>
+                        <label class="messages-setting-field" for="messageBubbleColorSelect"><span data-i18n="chat.bubbleColorLabel">Couleur de vos bulles</span><select id="messageBubbleColorSelect"><option value="rose" data-i18n="chat.bubbleRose">Rose tendre</option><option value="plum" data-i18n="chat.bubblePlum">Prune</option><option value="berry" data-i18n="chat.bubbleBerry">Framboise</option><option value="sage" data-i18n="chat.bubbleSage">Vert sauge</option></select></label>
+                        <label class="messages-setting-field" for="messageBubbleStyleSelect"><span data-i18n="chat.bubbleStyle">Style des bulles</span><select id="messageBubbleStyleSelect"><option value="soft" data-i18n="chat.styleSoft">Doux</option><option value="classic" data-i18n="chat.styleClassic">Classique</option><option value="compact" data-i18n="chat.styleCompact">Compact</option></select></label>
+                        <label class="messages-setting-field" for="messageTextSize"><span><span data-i18n="chat.textSize">Taille du texte</span> <output id="messageTextSizeValue">16 px</output></span><input id="messageTextSize" type="range" min="14" max="20" step="1" value="16"></label>
+                        <label class="messages-setting-field" for="messageReactionSet"><span data-i18n="chat.quickReactions">Réactions rapides</span><select id="messageReactionSet"><option value="classic" data-i18n="chat.reactionsClassic">Classiques</option><option value="romantic" data-i18n="chat.reactionsRomantic">Romantiques</option><option value="playful" data-i18n="chat.reactionsPlayful">Complices</option></select></label>
+                        <label class="messages-setting-field" for="messageSpacingSelect"><span data-i18n="chat.messageSpacing">Espacement des messages</span><select id="messageSpacingSelect"><option value="comfortable" data-i18n="chat.spacingComfortable">Confortable</option><option value="compact" data-i18n="chat.spacingCompact">Compact</option></select></label>
+                        <label class="messages-setting-row" for="messageAnimationsToggle"><span data-i18n="chat.messageAnimations">Animations discrètes</span><input id="messageAnimationsToggle" type="checkbox" checked></label>
+                        <label class="messages-setting-row" for="messageTimeToggle"><span data-i18n="chat.showTimes">Afficher l’heure des messages</span><input id="messageTimeToggle" type="checkbox" checked></label>
+                      </section>
                     </section>
 
-                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelOrganization" aria-labelledby="settingsTabOrganization" data-settings-panel="organization" hidden>
+                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelOrganization" aria-labelledby="settingsTabOrganization" data-settings-panel="conversation" hidden>
                       <h4 data-i18n="chat.conversationOrganization">Conversations et organisation</h4>
                       <button class="messages-settings-action" type="button" data-message-filter="favorites"><span data-i18n="chat.viewFavorites">⭐ Voir les favoris</span> <span id="settingsFavoriteCount">0</span></button>
                       <button class="messages-settings-action" type="button" data-message-filter="pinned"><span data-i18n="chat.viewPinned">📌 Voir les messages épinglés</span> <span id="settingsPinnedCount">0</span></button>
@@ -453,7 +466,7 @@
                       <p class="messages-settings-note" data-i18n="chat.downloadNote">Les téléchargements sont conservés à leur emplacement d’origine; aucun gestionnaire de téléchargement n’est disponible.</p>
                     </section>
 
-                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelConversation" aria-labelledby="settingsTabOrganization" data-settings-panel="organization" hidden>
+                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelConversation" aria-labelledby="settingsTabOther" data-settings-panel="other" hidden>
                       <h4 data-i18n="chat.conversationManagement">Gestion de la conversation</h4>
                       <p class="messages-settings-note" data-i18n="chat.syncNote">Les messages sont synchronisés avec Supabase. L’historique n’est pas stocké séparément sur cet appareil.</p>
                       <button class="messages-settings-action" id="exportConversationBtn" type="button" data-i18n="chat.exportConversation">⇩ Exporter la conversation (JSON)</button>
@@ -462,7 +475,7 @@
                       <p class="messages-settings-scope" data-i18n="chat.noDeleteNote">Aucune suppression de message n’est effectuée depuis ce panneau.</p>
                     </section>
 
-                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelAbout" aria-labelledby="settingsTabOrganization" data-settings-panel="organization" hidden>
+                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelAbout" aria-labelledby="settingsTabOther" data-settings-panel="other" hidden>
                       <h4 data-i18n="chat.about">À propos de nous</h4>
                       <div class="messages-about-stat"><span data-i18n="chat.linkedSince">Conversation liée depuis</span><strong id="settingsConversationDate" data-i18n="chat.dateUnavailable">Date indisponible</strong></div>
                       <div class="messages-about-stat"><span data-i18n="chat.messagesLoaded">Messages chargés</span><strong id="settingsMessageCount">0</strong></div>
@@ -471,11 +484,54 @@
                       <p class="messages-settings-scope" data-i18n="chat.countsScope">Les compteurs reflètent uniquement les messages chargés depuis la conversation.</p>
                     </section>
 
-                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelPerformance" aria-labelledby="settingsTabPerformance" data-settings-panel="performance" hidden>
-                      <h4 data-i18n="chat.performanceTitle">Performances</h4>
+                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelPerformance" aria-labelledby="settingsTabVoice" data-settings-panel="voice" hidden>
+                      <h4 data-i18n="chat.tab.voice">Messages vocaux</h4>
                       <p class="messages-settings-note" data-i18n="chat.performanceHelp">Les messages sont chargés depuis le cache local puis synchronisés avec le serveur. Les notes vocales ne sont pas préchargées par défaut.</p>
+                      <section class="messages-settings-group">
+                        <h5 data-i18n="chat.voiceColorsTitle">Couleurs des bulles vocales</h5>
+                        <details class="message-bubble-custom-details">
+                          <summary data-i18n="chat.customBubbleColors">Couleurs personnalisées</summary>
+                          <fieldset class="message-bubble-color-controls">
+                            <legend data-i18n="chat.voiceColorsTitle">Couleurs des bulles vocales</legend>
+                            <label class="messages-setting-field" for="messageBubbleColorSentVoice"><span data-i18n="chat.sentVoiceColor">Vocaux envoyés</span><input id="messageBubbleColorSentVoice" type="color" value="#3478d4" data-message-bubble-color="sentVoice"></label>
+                            <label class="messages-setting-field" for="messageBubbleColorReceivedVoice"><span data-i18n="chat.receivedVoiceColor">Vocaux reçus</span><input id="messageBubbleColorReceivedVoice" type="color" value="#df8eaa" data-message-bubble-color="receivedVoice"></label>
+                          </fieldset>
+                        </details>
+                        <section class="messages-settings-preview messages-settings-preview--voice" id="messageVoiceLivePreview" aria-labelledby="messageVoiceLivePreviewTitle">
+                          <h5 id="messageVoiceLivePreviewTitle" data-i18n="chat.settingsPreview">Aperçu en direct</h5>
+                          <div class="message-voice-settings-preview" aria-hidden="true">
+                            <div class="message-voice-settings-preview__row">
+                              <span class="message-voice-settings-preview__avatar">A</span>
+                              <div class="message-voice-settings-preview__capsule message-voice-settings-preview__capsule--received">
+                                <span class="message-voice-settings-preview__play">▶</span>
+                                <span class="message-voice-settings-preview__divider"></span>
+                                <div class="message-voice-settings-preview__track">
+                                  <div class="message-voice-settings-preview__wave"><i style="--preview-height:38%"></i><i style="--preview-height:66%"></i><i style="--preview-height:48%"></i><i style="--preview-height:88%"></i><i style="--preview-height:55%"></i><i style="--preview-height:72%"></i><i style="--preview-height:36%"></i><i style="--preview-height:94%"></i><i style="--preview-height:58%"></i><i style="--preview-height:76%"></i><i style="--preview-height:42%"></i><i style="--preview-height:68%"></i><i style="--preview-height:34%"></i><i style="--preview-height:84%"></i><i style="--preview-height:52%"></i><i style="--preview-height:72%"></i></div>
+                                  <span class="message-voice-settings-preview__current">0:08</span>
+                                </div>
+                                <span class="message-voice-settings-preview__duration">0:18</span>
+                              </div>
+                            </div>
+                            <div class="message-voice-settings-preview__row message-voice-settings-preview__row--sent">
+                              <span class="message-voice-settings-preview__avatar">M</span>
+                              <div class="message-voice-settings-preview__capsule message-voice-settings-preview__capsule--sent">
+                                <span class="message-voice-settings-preview__play">▶</span>
+                                <span class="message-voice-settings-preview__divider"></span>
+                                <div class="message-voice-settings-preview__track">
+                                  <div class="message-voice-settings-preview__wave"><i style="--preview-height:38%"></i><i style="--preview-height:66%"></i><i style="--preview-height:48%"></i><i style="--preview-height:88%"></i><i style="--preview-height:55%"></i><i style="--preview-height:72%"></i><i style="--preview-height:36%"></i><i style="--preview-height:94%"></i><i style="--preview-height:58%"></i><i style="--preview-height:76%"></i><i style="--preview-height:42%"></i><i style="--preview-height:68%"></i><i style="--preview-height:34%"></i><i style="--preview-height:84%"></i><i style="--preview-height:52%"></i><i style="--preview-height:72%"></i></div>
+                                  <span class="message-voice-settings-preview__current">0:08</span>
+                                </div>
+                                <span class="message-voice-settings-preview__duration">0:18</span>
+                              </div>
+                            </div>
+                          </div>
+                        </section>
+                      </section>
+                      <section class="messages-settings-group">
+                        <h5 data-i18n="chat.voicePlaybackTitle">Lecture des vocaux</h5>
                       <label class="messages-setting-field" for="messageVoicePreload"><span data-i18n="chat.voicePreload">Préchargement des notes vocales</span><select id="messageVoicePreload"><option value="none" data-i18n="chat.voicePreloadNone">À la demande (recommandé)</option><option value="metadata" data-i18n="chat.voicePreloadMetadata">Métadonnées seulement</option></select></label>
                       <p class="messages-settings-scope" data-i18n="chat.voicePreloadCaution">Le préchargement des métadonnées peut consommer des données mobiles. Les sons ne démarrent jamais automatiquement.</p>
+                      </section>
                     </section>
                   </div>
                 </div>
@@ -2094,6 +2150,6 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261209s"></script>
+  <script src="js/script.js?v=20261209t"></script>
 </body>
 </html>

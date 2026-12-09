@@ -2354,11 +2354,17 @@ function chooseMessageForeground(backgrounds) {
 function applyMessageBubbleColors() {
   const colors = getMessageBubbleColors();
   const thread = document.getElementById('modernMessagesList');
-  if (!thread) return;
-  thread.style.setProperty('--message-sent-color', colors.sent);
-  thread.style.setProperty('--message-received-color', colors.received);
-  thread.style.setProperty('--message-sent-voice-color', colors.sentVoice);
-  thread.style.setProperty('--message-received-voice-color', colors.receivedVoice);
+  const colorTargets = [
+    thread,
+    document.getElementById('messageBubbleLivePreview'),
+    document.getElementById('messageVoiceLivePreview')
+  ].filter(target => target?.style?.setProperty);
+  if (!colorTargets.length) return;
+  const setColorProperty = (property, value) => colorTargets.forEach(target => target.style.setProperty(property, value));
+  setColorProperty('--message-sent-color', colors.sent);
+  setColorProperty('--message-received-color', colors.received);
+  setColorProperty('--message-sent-voice-color', colors.sentVoice);
+  setColorProperty('--message-received-voice-color', colors.receivedVoice);
   const voiceColorMix = (color, background, share) => messageColorMix(color, background, share).map(channel => Math.round(channel).toString(16).padStart(2, '0')).join('');
   const sentVoiceShares = [0.45, 0.55];
   const sentVoiceBackgrounds = [
@@ -2370,24 +2376,24 @@ function applyMessageBubbleColors() {
     messageColorMix(colors.receivedVoice, '#ffffff', receivedVoiceShares[0]),
     messageColorMix(colors.receivedVoice, '#fff4f7', receivedVoiceShares[1])
   ];
-  thread.style.setProperty('--message-sent-voice-start', `#${voiceColorMix(colors.sentVoice, '#ffffff', sentVoiceShares[0])}`);
-  thread.style.setProperty('--message-sent-voice-end', `#${voiceColorMix(colors.sentVoice, '#ffffff', sentVoiceShares[1])}`);
-  thread.style.setProperty('--message-received-voice-start', `#${voiceColorMix(colors.receivedVoice, '#ffffff', receivedVoiceShares[0])}`);
-  thread.style.setProperty('--message-received-voice-end', `#${voiceColorMix(colors.receivedVoice, '#fff4f7', receivedVoiceShares[1])}`);
+  setColorProperty('--message-sent-voice-start', `#${voiceColorMix(colors.sentVoice, '#ffffff', sentVoiceShares[0])}`);
+  setColorProperty('--message-sent-voice-end', `#${voiceColorMix(colors.sentVoice, '#ffffff', sentVoiceShares[1])}`);
+  setColorProperty('--message-received-voice-start', `#${voiceColorMix(colors.receivedVoice, '#ffffff', receivedVoiceShares[0])}`);
+  setColorProperty('--message-received-voice-end', `#${voiceColorMix(colors.receivedVoice, '#fff4f7', receivedVoiceShares[1])}`);
   const sentVoiceForeground = chooseMessageForeground(sentVoiceBackgrounds);
   const receivedVoiceForeground = chooseMessageForeground(receivedVoiceBackgrounds);
-  thread.style.setProperty('--message-sent-voice-foreground', sentVoiceForeground);
-  thread.style.setProperty('--message-received-voice-foreground', receivedVoiceForeground);
-  thread.style.setProperty('--message-sent-voice-control-foreground', sentVoiceForeground === '#ffffff' ? '#211923' : '#ffffff');
-  thread.style.setProperty('--message-received-voice-control-foreground', receivedVoiceForeground === '#ffffff' ? '#211923' : '#ffffff');
+  setColorProperty('--message-sent-voice-foreground', sentVoiceForeground);
+  setColorProperty('--message-received-voice-foreground', receivedVoiceForeground);
+  setColorProperty('--message-sent-voice-control-foreground', sentVoiceForeground === '#ffffff' ? '#211923' : '#ffffff');
+  setColorProperty('--message-received-voice-control-foreground', receivedVoiceForeground === '#ffffff' ? '#211923' : '#ffffff');
   const receivedBackgrounds = [
     messageColorMix(colors.received, '#ffffff', 0.12),
     messageColorMix(colors.received, '#ffffff', 0.28)
   ];
-  thread.style.setProperty('--message-sent-foreground', chooseMessageForeground([
+  setColorProperty('--message-sent-foreground', chooseMessageForeground([
     messageColorMix(colors.sent, '#ffffff', 0.18), messageColorMix(colors.sent, '#ffffff', 0.36)
   ]));
-  thread.style.setProperty('--message-received-foreground', chooseMessageForeground(receivedBackgrounds));
+  setColorProperty('--message-received-foreground', chooseMessageForeground(receivedBackgrounds));
   const scope = window.LocalDataScope;
   const context = scope?.getContext?.();
   const canEdit = context?.kind === 'account' && scope.isCurrent(context);

@@ -72,7 +72,7 @@ function makeHarness({ search = '?cameraDiag=1', gum } = {}) {
   };
   const mainScript = {
     tagName: 'SCRIPT',
-    src: 'http://127.0.0.1:8765/js/script.js?v=20261209s'
+    src: 'http://127.0.0.1:8765/js/script.js?v=20261209t'
   };
   const document = {
     documentElement: makeElement('html'),
@@ -100,7 +100,7 @@ function makeHarness({ search = '?cameraDiag=1', gum } = {}) {
   const originalGetUserMedia = gum || (() => Promise.resolve({
     getTracks: () => [{ kind: 'video' }]
   }));
-  const cacheNames = ['carnet-v147'];
+  const cacheNames = ['carnet-v148'];
   const mediaDevices = { getUserMedia: originalGetUserMedia };
   const navigator = {
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/130.0',
@@ -234,9 +234,9 @@ test('early capture records real click target and main script version', async ()
     && entry.details.pointerType === 'mouse'
   )));
   const mainScript = findEntry(harness, 'main-script');
-  assert.equal(mainScript.details.scripts[0].version, '20261209s');
+  assert.equal(mainScript.details.scripts[0].version, '20261209t');
   assert.equal(mainScript.details.scripts[0].loadStatus, 'loaded');
-  assert.deepEqual(findEntry(harness, 'cache-storage').details.cacheNames, ['carnet-v147']);
+  assert.deepEqual(findEntry(harness, 'cache-storage').details.cacheNames, ['carnet-v148']);
   const report = JSON.parse(harness.window.CameraDiagnostics.getReport());
   assert.equal(report.runtime.moduleActive, true);
   assert.equal(report.runtime.panelInitialized, true);
@@ -247,7 +247,7 @@ test('early capture records real click target and main script version', async ()
     document: { click: true, pointerdown: true }
   });
   assert.equal(report.runtime.pageOrigin, 'http://127.0.0.1:8765');
-  assert.equal(report.runtime.mainScripts[0].url, 'http://127.0.0.1:8765/js/script.js?v=20261209s');
+  assert.equal(report.runtime.mainScripts[0].url, 'http://127.0.0.1:8765/js/script.js?v=20261209t');
   assert.equal(report.runtime.serviceWorkerController, 'http://127.0.0.1:8765/service-worker.js');
   assert.equal(harness.document.documentElement.attributes['data-camera-diagnostics-active'], 'true');
 });
@@ -306,9 +306,9 @@ test('diagnostics load before app scripts and their assets are precached at matc
   const firstApplicationScriptPosition = html.indexOf('vendor/supabase-js-2.120.0.js');
   assert.ok(diagnosticScriptPosition >= 0);
   assert.ok(diagnosticScriptPosition < firstApplicationScriptPosition);
-  assert.match(html, /css\/style\.css\?v=20261209o/);
+  assert.match(html, /css\/style\.css\?v=20261209p/);
   assert.match(serviceWorker, /'\/js\/camera-diagnostics\.js\?v=20261209d'/);
-  assert.match(serviceWorker, /'\/css\/style\.css\?v=20261209o'/);
+  assert.match(serviceWorker, /'\/css\/style\.css\?v=20261209p'/);
   for (const className of [
     'camera-diagnostics-panel',
     'camera-diagnostics-actions',

@@ -50,11 +50,17 @@ function createBubblePaletteHarness() {
   }));
   const threadProperties = {};
   const thread = { style: { setProperty: (key, value) => { threadProperties[key] = value; } } };
+  const previewProperties = [{}, {}];
+  const previews = previewProperties.map(properties => ({
+    style: { setProperty: (key, value) => { properties[key] = value; } }
+  }));
   const document = {
     documentElement: { dataset: { theme: 'light' } },
     getElementById(id) {
       if (id === 'modernMessagesList') return thread;
       if (id === 'resetMessageBubbleColors') return { disabled: false };
+      if (id === 'messageBubbleLivePreview') return previews[0];
+      if (id === 'messageVoiceLivePreview') return previews[1];
       return null;
     },
     querySelector(selector) {
@@ -104,6 +110,7 @@ function createBubblePaletteHarness() {
     context,
     document,
     outputs,
+    previewProperties,
     stores,
     threadProperties,
     setActiveAccount(account) { activeAccount = account; },
@@ -523,6 +530,8 @@ test('les sélections mettent à jour immédiatement les bulles, persistent par 
   sentButton.listeners.click();
   assert.equal(harness.threadProperties['--message-sent-color'], '#4169e1');
   assert.equal(harness.threadProperties['--message-sent-voice-color'], '#4169e1');
+  assert.equal(harness.previewProperties[0]['--message-sent-color'], '#4169e1');
+  assert.equal(harness.previewProperties[1]['--message-sent-voice-color'], '#4169e1');
   assert.equal(sentButton.attributes['aria-pressed'], 'true');
   assert.equal(harness.context.getMessageBubbleColors().received, '#c989a2');
 
@@ -550,6 +559,16 @@ test('les sélections mettent à jour immédiatement les bulles, persistent par 
   assert.equal(harness.getStoredColors('account-a').additionalPreference, 'keep');
   assert.equal(harness.context.getMessageBubbleColors().sentVoice, '#3478d4');
   assert.equal(harness.context.getMessageBubbleColors().receivedVoice, '#df8eaa');
+});
+
+test('les aperçus couleur restent actualisés même si le fil de discussion n’est pas encore monté', () => {
+  const harness = createBubblePaletteHarness();
+  const getElementById = harness.document.getElementById.bind(harness.document);
+  harness.document.getElementById = id => id === 'modernMessagesList' ? null : getElementById(id);
+
+  assert.doesNotThrow(() => harness.context.applyMessageBubbleColors());
+  assert.equal(harness.previewProperties[0]['--message-sent-color'], '#e97798');
+  assert.equal(harness.previewProperties[1]['--message-received-voice-color'], '#df8eaa');
 });
 
 test('les couleurs des bulles vocales gardent le contraste sans modifier leur lecteur', () => {
@@ -671,11 +690,11 @@ test('la progression des barres et du curseur suit la position réelle du lecteu
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261209o', 'js/script.js?v=20261209s', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261209p', 'js/script.js?v=20261209t', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v147'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v148'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 
@@ -767,14 +786,33 @@ test('les réglages personnels de densité et d’animations sont persistés et 
   assert.match(script, /thread\.dataset\.messageAnimations/);
 });
 
-test('le panneau regroupe les réglages en six catégories et le préchargement audio est paramétrable', () => {
+test('le panneau organise toutes les options en huit catégories accessibles avec aperçu visuel', () => {
   const tabMarkup = html.split('<nav class="messages-settings-tabs"')[1]?.split('</nav>')[0] || '';
-  assert.equal((tabMarkup.match(/data-settings-tab=/g) || []).length, 6);
+  const tabCategories = [...tabMarkup.matchAll(/data-settings-tab="([^"]+)"/g)].map(([, category]) => category);
+  assert.deepEqual(tabCategories, ['appearance', 'messages', 'voice', 'conversation', 'notifications', 'privacy', 'media', 'other']);
+  const panels = [...html.matchAll(/data-settings-panel="([^"]+)"/g)].map(([, category]) => category);
+  assert.equal(panels.length, 9);
+  assert.equal(panels.filter(category => category === 'other').length, 2);
+  for (const category of ['appearance', 'messages', 'voice', 'conversation', 'notifications', 'privacy', 'media', 'other']) {
+    assert.equal(panels.filter(panel => panel === category).length, category === 'other' ? 2 : 1);
+  }
+  assert.match(html, /id="messageBubbleLivePreview"[\s\S]*?messages-settings-preview__bubble--received[\s\S]*?messages-settings-preview__bubble--sent/);
+  assert.match(html, /id="messageVoiceLivePreview"[\s\S]*?message-voice-settings-preview__wave[\s\S]*?message-voice-settings-preview__duration/);
+  assert.match(html, /aria-hidden="true"[\s\S]*?messages-settings-preview__bubble/);
+  assert.match(css, /#messages \.messages-settings-group\s*\{[^}]*border-radius/);
+  assert.match(css, /#messages \.messages-settings-panel\s*\{[^}]*position:\s*absolute/);
+  assert.match(css, /#messages \.messages-settings-panel \.message-bubble-palette-stack\s*\{[^}]*grid/);
+  assert.match(css, /@media \(max-width: 620px\)[\s\S]*?#messages \.messages-settings-group/);
+  assert.match(css, /@media \(max-width: 620px\)[\s\S]*?#messages \.messages-settings-tabs\s*\{[^}]*grid-template-columns:\s*repeat\(2/s);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?#messages \.message-voice-settings-preview__capsule/);
   assert.match(html, /id="settingsPanelPerformance"/);
   assert.match(html, /id="messageVoicePreload"/);
+  assert.match(html, /id="messageBubbleStyleSelect"/);
+  assert.match(html, /id="notificationAllEnabled"/);
+  assert.match(html, /id="messageStorageEstimate"/);
   assert.match(script, /bindSelect\('messageVoicePreload', 'voicePreload'\)/);
   assert.match(script, /const preload = getMessageSettings\(\)\.voicePreload === 'metadata' \? 'metadata' : 'none'/);
-  for (const key of ['chat.tab.conversations', 'chat.tab.performance', 'chat.voicePreload', 'chat.selectMessages']) {
+  for (const key of ['chat.tab.conversations', 'chat.tab.voice', 'chat.tab.other', 'chat.bubbleColorsTitle', 'chat.bubbleCustomizationTitle', 'chat.previewReceivedMessage', 'chat.previewSentMessage', 'chat.settingsPreview', 'chat.voicePreload', 'chat.selectMessages']) {
     assert.match(fs.readFileSync(path.join(root, 'js/i18n.js'), 'utf8'), new RegExp(`'${key}':`));
   }
 });
