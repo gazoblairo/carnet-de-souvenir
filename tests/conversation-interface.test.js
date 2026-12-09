@@ -221,11 +221,11 @@ test('le menu média présente chaque action et garde ses gestionnaires existant
   ]) {
     assert.match(html, new RegExp(`id="${id}"[\\s\\S]*?message-attachment-option-label[^>]*>${label}<`));
   }
-  assert.match(script, /getElementById\('chooseMessagePhotos'\)\?\.addEventListener\('click', \(\) => \{\s*attachmentDialog\?\.close\(\);\s*photoInput\?\.click\(\);/);
+  assert.match(script, /bindMessageAttachmentActions\(\s*chooseMessageCameraButton,\s*chooseMessagePhotosButton,[\s\S]*?openMessagePhotos/);
   assert.match(script, /getElementById\('chooseMessageVideos'\)\?\.addEventListener\('click', \(\) => \{\s*attachmentDialog\?\.close\(\);\s*videoInput\?\.click\(\);/);
   assert.match(script, /getElementById\('chooseMessageMusic'\)\?\.addEventListener\('click', \(\) => \{\s*attachmentDialog\?\.close\(\);\s*musicInput\?\.click\(\);/);
   assert.match(stickers, /getElement\('chooseMessageStickers'\)\?\.addEventListener\('click', \(\) => \{ getElement\('messageAttachmentMenu'\)\?\.close\(\); openLibrary\(\); \}\)/);
-  assert.match(script, /getElementById\('chooseMessageCamera'\)\?\.addEventListener\('click', \(\) => \{\s*attachmentDialog\?\.close\(\);\s*void openMessageCamera\(\);/);
+  assert.match(script, /bindMessageAttachmentActions\(\s*chooseMessageCameraButton,\s*chooseMessagePhotosButton,[\s\S]*?attachmentDialog\?\.close\(\);\s*void openMessageCamera\(\)/);
   assert.match(script, /cameraSendButton\?\.addEventListener\('click', \(\) => \{ void sendCameraCapture\(\); \}\)/);
 });
 
@@ -385,11 +385,11 @@ test('les accusés restent compacts, harmonisés avec les couleurs de bulle et r
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261209g', 'js/script.js?v=20261209k', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261209g', 'js/script.js?v=20261209l', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206a', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v141'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v142'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 

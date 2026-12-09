@@ -4983,6 +4983,16 @@ function canUseComposerGesture(composer, lastKeyboardActivity, now, isComposing)
     && (!lastKeyboardActivity || now - lastKeyboardActivity > 900);
 }
 
+function bindMessageAttachmentActions(cameraButton, photosButton, openCamera, openPhotos) {
+  const bindAction = (button, action) => button?.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    action();
+  }, { capture: true });
+  bindAction(cameraButton, openCamera);
+  bindAction(photosButton, openPhotos);
+}
+
 function registerComposerTripleTap(tapState, event, now) {
   const sameTapSequence = tapState.count > 0
     && now - tapState.lastAt <= 700
@@ -5129,6 +5139,7 @@ async function initMessages() {
   let cameraMode = 'photo';
   let cameraRecordingSession = null;
   let cameraRecordingTimer = null;
+  let messagePhotoPickerIntent = false;
   const videoText = (key, fallback, values) => window.I18n?.t(`chat.${key}`, values) || fallback;
   const showMessageDeleteChoices = () => {
     if (messageDeleteChoices) messageDeleteChoices.hidden = false;
@@ -5441,6 +5452,19 @@ async function initMessages() {
       return;
     }
     await startCameraPreview(cameraDeviceId);
+  };
+  const openMessagePhotos = () => {
+    if (!photoInput) {
+      showToast('La galerie photo n’est pas disponible.');
+      return;
+    }
+    if (attachmentDialog?.open) attachmentDialog.close();
+    messagePhotoPickerIntent = true;
+    try {
+      photoInput.click();
+    } finally {
+      messagePhotoPickerIntent = false;
+    }
   };
   const setCameraMode = async mode => {
     if (!['photo', 'video'].includes(mode) || mode === cameraMode
@@ -5780,10 +5804,7 @@ async function initMessages() {
   document.getElementById('openMessageAttachments')?.addEventListener('click', () => {
     if (!attachmentDialog?.open) attachmentDialog?.showModal();
   });
-  document.getElementById('chooseMessagePhotos')?.addEventListener('click', () => {
-    attachmentDialog?.close();
-    photoInput?.click();
-  });
+  const chooseMessagePhotosButton = document.getElementById('chooseMessagePhotos');
   document.getElementById('chooseMessageMusic')?.addEventListener('click', () => {
     attachmentDialog?.close();
     musicInput?.click();
@@ -5792,10 +5813,16 @@ async function initMessages() {
     attachmentDialog?.close();
     videoInput?.click();
   });
-  document.getElementById('chooseMessageCamera')?.addEventListener('click', () => {
-    attachmentDialog?.close();
-    void openMessageCamera();
-  });
+  const chooseMessageCameraButton = document.getElementById('chooseMessageCamera');
+  bindMessageAttachmentActions(
+    chooseMessageCameraButton,
+    chooseMessagePhotosButton,
+    () => {
+      attachmentDialog?.close();
+      void openMessageCamera();
+    },
+    openMessagePhotos
+  );
   cameraModeButtons.forEach(button => {
     button.addEventListener('click', () => { void setCameraMode(button.dataset.cameraMode); });
   });
@@ -5812,6 +5839,11 @@ async function initMessages() {
   attachmentDialog?.addEventListener('click', event => {
     if (event.target === attachmentDialog) attachmentDialog.close();
   });
+  photoInput?.addEventListener('click', event => {
+    if (messagePhotoPickerIntent) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, { capture: true });
   photoInput?.addEventListener('change', () => {
     addMediaDrafts(photoInput.files, 'image');
     photoInput.value = '';
