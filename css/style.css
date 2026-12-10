@@ -15106,6 +15106,12 @@ html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
   cursor: pointer;
 }
 
+.call-control:disabled,
+.call-control:disabled:hover {
+  cursor: wait;
+  opacity: 0.62;
+}
+
 .call-control > span {
   font-size: 1.35rem;
 }

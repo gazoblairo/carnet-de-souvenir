@@ -140,6 +140,7 @@ function createHarness({
   const localStreams = [];
   const mediaDeviceConstraints = [];
   const clipboardWrites = [];
+  const callActions = [];
   const windowListeners = new Map();
   const documentListeners = new Map();
   const createdElements = [];
@@ -377,7 +378,9 @@ function createHarness({
     setInterval,
     clearInterval,
     matchMedia: () => ({ matches: false }),
-    dispatchEvent() {},
+    dispatchEvent(event) {
+      if (event?.type === 'carnet:call-action') callActions.push(event.detail);
+    },
     addEventListener(name, callback) {
       const callbacks = windowListeners.get(name) || [];
       callbacks.push(callback);
@@ -436,7 +439,7 @@ function createHarness({
     window, document, client, calls, rpcCalls, channels, removedChannels, consoleErrors,
     callStartDiagnostics, callsSubscriptionDiagnostics,
     peerConnections, localStreams, mediaDeviceConstraints, createdElements, clipboardWrites,
-    microphoneLabel,
+    microphoneLabel, callActions, windowListeners,
     get callRowReadCount() { return callRowReadCount; },
     clickAction, get authCallback() { return authCallback; },
     userId, partnerId, callId
@@ -1178,4 +1181,95 @@ test('une déconnexion ICE déclenche un redémarrage borné et le nettoyage ne 
   assert.ok(harness.removedChannels.includes(`call:${row.id}`));
   assert.equal(connection.onicecandidate, null);
   assert.equal(connection.ontrack, null);
+});
+
+test('les notifications entrant, accepté et terminé sont émises sans doublon', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const session = { user: { id: harness.userId }, access_token: 'test-token' };
+  harness.authCallback('INITIAL_SESSION', session);
+  await settle();
+
+  const incoming = {
+    id: 'incoming-notifications',
+    caller_id: harness.partnerId,
+    callee_id: harness.userId,
+    call_type: 'audio',
+    status: 'ringing',
+    created_at: new Date().toISOString()
+  };
+  harness.calls.set(incoming.id, incoming);
+  const callsChannel = harness.channels.find(item => item.name === `calls:${harness.userId}`);
+  callsChannel.emit('postgres_changes', { new: incoming });
+  callsChannel.emit('postgres_changes', { new: incoming });
+  assert.equal(harness.callActions.filter(action => action.action === 'incoming').length, 1);
+
+  incoming.status = 'accepted';
+  harness.calls.set(incoming.id, incoming);
+  callsChannel.emit('postgres_changes', { new: incoming });
+  await settle();
+  harness.clickAction('hangup');
+  await settle();
+
+  const acceptedActions = harness.callActions.filter(action =>
+    action.callId === incoming.id && action.action === 'accepted');
+  assert.equal(acceptedActions.length, 1);
+  const terminalActions = harness.callActions.filter(action =>
+    action.callId === incoming.id && ['ended', 'cancelled', 'rejected', 'missed', 'failed'].includes(action.action));
+  assert.equal(terminalActions.length, 1);
+});
+
+test('l’événement accepté est notifié une fois côté appelant', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('audio');
+  await settle();
+  const row = harness.calls.get(harness.callId);
+  row.status = 'accepted';
+  const callsChannel = harness.channels.find(item => item.name === `calls:${harness.userId}`);
+  callsChannel.emit('postgres_changes', { new: row });
+  callsChannel.emit('postgres_changes', { new: row });
+  await settle();
+  const acceptedActions = harness.callActions.filter(action =>
+    action.callId === row.id && action.action === 'accepted');
+  assert.equal(acceptedActions.length, 1);
+});
+
+test('une piste distante terminée reste récupérable sans échec immédiat', async t => {
+  const harness = createHarness({ shortIceTimers: true });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness);
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  const connection = harness.peerConnections[0];
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: { type: 'answer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+  });
+  await settle();
+  const remote = connection.connect();
+  remote.track.onended?.();
+  await settle();
+  assert.equal(harness.window.CarnetCalls.getState().state, 'in-progress');
+  assert.notEqual(harness.document.getElementById('callStatus').textContent, 'L’appel a échoué');
+});
+
+test('le retour réseau déclenche une reprise WebRTC côté appelant', async t => {
+  const harness = createHarness({ shortIceTimers: true });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness);
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  const connection = harness.peerConnections[0];
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: { type: 'answer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+  });
+  await settle();
+  connection.connect();
+  connection.setIceState('disconnected');
+  harness.windowListeners.get('online')?.forEach(callback => callback());
+  await settle();
+  assert.equal(connection.restartIceCalls, 1);
+  assert.match(harness.document.getElementById('callStatus').textContent, /réseau rétabli|connexion/i);
 });

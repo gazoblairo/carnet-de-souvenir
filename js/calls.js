@@ -98,6 +98,7 @@
   let partnerUserId = null;
   let coupleId = null;
   let seenIncomingIds = new Set();
+  let notifiedCallActions = new Set();
   let authSubscription = null;
 
   function formatDuration(seconds) {
@@ -112,6 +113,11 @@
   }
 
   function dispatchAction(action, callId = activeCall?.id || null) {
+    if (callId) {
+      const notificationKey = `${callId}:${action}`;
+      if (notifiedCallActions.has(notificationKey)) return;
+      notifiedCallActions.add(notificationKey);
+    }
     window.dispatchEvent(new CustomEvent('carnet:call-action', {
       detail: { action, state, type, callId }
     }));
@@ -155,6 +161,12 @@
     cameraButton.hidden = true;
     hangupButton.hidden = state === 'incoming';
     if (acceptButton) acceptButton.hidden = type !== 'audio';
+    microphoneButton.disabled = callActionInFlight || !localMediaStream;
+    hangupButton.disabled = callActionInFlight;
+    acceptButton.disabled = callActionInFlight;
+    incomingControls.querySelectorAll?.('[data-call-action]')?.forEach(button => {
+      button.disabled = callActionInFlight;
+    });
 
     if (state === 'in-progress' || state === 'ended') updateDuration();
   }
@@ -174,6 +186,7 @@
     if (!CALL_TYPES.has(callType)) throw new TypeError(`Type d’appel inconnu : ${callType}`);
     type = callType;
     state = nextState;
+    screen.setAttribute('aria-busy', String(nextState === 'outgoing' || nextState === 'connecting'));
     window.clearInterval(durationTimer);
     durationTimer = null;
     if (nextState === 'in-progress' && startedAt === null) startedAt = Date.now();
@@ -1396,6 +1409,24 @@
     }
   }
 
+  function handleNetworkOnline() {
+    if (!activeCall || !peerConnection || mediaCallId !== activeCall.id) return;
+    if (peerConnection.connectionState === 'connected') {
+      maybeMarkAudioConnected(activeCall, peerConnection);
+      return;
+    }
+    if (window.clearTimeout && iceReconnectTimer !== null) {
+      window.clearTimeout(iceReconnectTimer);
+      iceReconnectTimer = null;
+    }
+    statusElement.textContent = 'Réseau rétabli · reprise de la connexion audio…';
+    if (currentUserId === activeCall.callerId) {
+      void createAndSendOffer(activeCall, true).catch(() => {
+        finishCallMediaFailure(activeCall, 'La connexion audio n’a pas pu être rétablie.');
+      });
+    }
+  }
+
   function handlePeerConnectionState(call, connection) {
     if (!isCurrentMediaCall(call.id) || peerConnection !== connection) return;
     if (connection.connectionState === 'connected') {
@@ -1474,7 +1505,8 @@
         incomingTrack.onunmute = () => maybeMarkAudioConnected(call, connection);
         incomingTrack.onended = () => {
           if (isCurrentMediaCall(call.id, generation)) {
-            finishCallMediaFailure(call, 'Le flux audio du partenaire a été interrompu.');
+            statusElement.textContent = 'Flux audio interrompu · tentative de rétablissement…';
+            scheduleIceRecovery(call, connection);
           }
         };
       }
@@ -1624,6 +1656,7 @@
   function setCallFromServer(call, generation = accountGeneration) {
     if (generation !== accountGeneration || !isParticipant(call)) return;
     if (activeCall?.id === call.id && activeCall.status === 'accepted' && call.status === 'ringing') return;
+    const previousStatus = activeCall?.id === call.id ? activeCall.status : null;
     const isIncoming = call.calleeId === currentUserId;
     const isOutgoing = call.callerId === currentUserId;
     if (!isIncoming && !isOutgoing) return;
@@ -1667,6 +1700,7 @@
         finishCallMediaFailure(call, 'Les appels vidéo ne sont pas encore disponibles.');
         return;
       }
+      if (previousStatus === 'ringing') dispatchAction('accepted', call.id);
       if (!locallyAuthorizedCallIds.has(call.id)) {
         setUiState('connecting', call.type, 'Appel accepté sur un autre appareil · microphone inactif ici.');
         void unsubscribeSignal().catch(() => console.error('Could not close the unused call signaling channel.'));
@@ -1914,6 +1948,7 @@
     mediaFailureMessage = null;
     locallyStoppedCallId = null;
     seenIncomingIds = new Set();
+    notifiedCallActions = new Set();
     callActionInFlight = false;
     window.clearInterval(durationTimer);
     durationTimer = null;
@@ -1984,6 +2019,7 @@
     };
     const nextState = callStatus === 'failed' || callFailure ? 'failed' : 'ended';
     setUiState(nextState, callType, callFailure || terminalLabels[callStatus] || 'Appel terminé');
+    if (finishedCallId) dispatchAction(callStatus === 'failed' ? 'failed' : callStatus, finishedCallId);
     void unsubscribeSignal().catch(error => console.error('Could not close the private call channel.', error));
     activeCall = null;
   }
@@ -2197,6 +2233,7 @@
   };
   window.addEventListener('resize', repositionCallMenu);
   window.addEventListener('offline', handleNetworkOffline);
+  window.addEventListener('online', handleNetworkOnline);
   document.addEventListener('scroll', repositionCallMenu, true);
 
   window.addEventListener('carnet:supabase-authenticated', event => {
@@ -2225,6 +2262,7 @@
     async cleanup() {
       if (authSubscription?.subscription) await authSubscription.subscription.unsubscribe();
       window.removeEventListener?.('offline', handleNetworkOffline);
+      window.removeEventListener?.('online', handleNetworkOnline);
       await cleanupAccountState();
     }
   });
