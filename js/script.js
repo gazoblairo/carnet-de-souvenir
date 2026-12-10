@@ -2943,7 +2943,7 @@ function initMessageSettingsPanel() {
   };
 
   chatHeader?.addEventListener('click', event => {
-    if (event.target.closest('.messages-chat-avatar, .messages-settings-menu, button, a, input, select, textarea')) return;
+    if (event.target.closest('.messages-chat-avatar, .messages-settings-menu, .messages-call-menu, button, a, input, select, textarea')) return;
     if (!details.open) openPanel();
   });
   chatIdentity?.addEventListener('keydown', event => {

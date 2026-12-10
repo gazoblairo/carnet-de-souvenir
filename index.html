@@ -59,7 +59,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261209p">
+  <link rel="stylesheet" href="css/style.css?v=20261210c">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -242,6 +242,27 @@
             <div class="messages-chat-identity" role="button" tabindex="0" aria-label="Ouvrir les paramètres de la conversation" data-i18n-attr="aria-label" data-i18n-aria-label="chat.settingsOpen" aria-haspopup="dialog" aria-controls="messagesSettingsPanel">
               <h2 id="messagesPartnerName" data-i18n="chat.partnerFallback">Votre moitié</h2>
             </div>
+            <details class="messages-call-menu">
+              <summary id="messagesCallTrigger" aria-label="Démarrer un appel" title="Démarrer un appel" aria-controls="messagesCallOptions" aria-expanded="false">
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+                  <path d="M5 4.5h3.2l1.6 4-2 1.7a15.4 15.4 0 0 0 6 6l1.7-2 4 1.6V19a1.5 1.5 0 0 1-1.6 1.5A16.5 16.5 0 0 1 3.5 6.1 1.5 1.5 0 0 1 5 4.5Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </summary>
+              <div class="messages-call-options" id="messagesCallOptions" role="group" aria-label="Choisir le type d’appel">
+                <button type="button" data-call-type="audio">
+                  <span class="messages-call-option-icon messages-call-option-icon--audio" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none"><path d="M6.4 3.8h3l1.5 4-1.8 1.6a13.6 13.6 0 0 0 5.5 5.5l1.6-1.8 4 1.5v3a1.5 1.5 0 0 1-1.6 1.5A15.1 15.1 0 0 1 4.9 5.4a1.5 1.5 0 0 1 1.5-1.6Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </span>
+                  <span class="messages-call-option-copy"><strong>Appel audio</strong><small>Voix uniquement</small></span>
+                </button>
+                <button type="button" data-call-type="video" disabled aria-disabled="true">
+                  <span class="messages-call-option-icon messages-call-option-icon--video" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="6" width="12" height="12" rx="2.2" stroke="currentColor" stroke-width="1.7"/><path d="m15.5 10 5-2.5v9L15.5 14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </span>
+                  <span class="messages-call-option-copy"><strong>Appel vidéo</strong><small>Bientôt disponible</small></span>
+                </button>
+              </div>
+            </details>
             <details class="messages-settings-menu">
               <summary aria-label="Paramètres de la messagerie" title="Paramètres" data-i18n-attr="aria-label,title" data-i18n-aria-label="chat.settingsMenu" data-i18n-title="chat.settingsTitle"><span aria-hidden="true">⋮</span></summary>
               <div class="messages-settings-panel" id="messagesSettingsPanel" role="dialog" aria-modal="false" aria-labelledby="messagesSettingsTitle">
@@ -1692,6 +1713,45 @@
       </section>
     </main>
 
+    <section class="call-screen" id="callScreen" role="dialog" aria-modal="true" aria-labelledby="callPartnerName" aria-describedby="callStatus" data-call-state="outgoing" data-call-type="audio" hidden>
+      <div class="call-screen-card">
+        <div class="call-video-stage" id="callVideoStage" hidden>
+          <div class="call-remote-video">
+            <img id="callPartnerAvatar" src="assets/images/couple.svg" alt="" aria-hidden="true">
+            <video id="callRemoteVideo" autoplay playsinline hidden></video>
+            <span class="call-video-placeholder" id="callRemotePlaceholder">La vidéo du partenaire apparaîtra ici</span>
+          </div>
+          <div class="call-local-video">
+            <video id="callLocalVideo" autoplay muted playsinline hidden></video>
+            <span id="callLocalPlaceholder">Aperçu local</span>
+          </div>
+        </div>
+        <div class="call-partner">
+          <img id="callPartnerPhoto" src="assets/images/couple.svg" alt="Photo du partenaire">
+          <h1 id="callPartnerName">Votre moitié</h1>
+          <p id="callStatus" role="status" aria-live="polite">Préparation de l’appel audio…</p>
+          <p class="call-duration" id="callDuration" aria-label="Durée de l’appel" hidden>00:00</p>
+        </div>
+        <div class="call-controls" id="callControls" hidden>
+          <button type="button" class="call-control" data-call-action="toggle-microphone" aria-label="Activer le microphone" aria-pressed="false">
+            <span aria-hidden="true">🎙</span><small>Micro</small>
+          </button>
+          <button type="button" class="call-control" data-call-action="toggle-camera" aria-label="Activer la caméra" aria-pressed="false">
+            <span aria-hidden="true">▣</span><small>Caméra</small>
+          </button>
+          <button type="button" class="call-control call-control--hangup" data-call-action="hangup" aria-label="Raccrocher">
+            <span aria-hidden="true">☎</span><small>Raccrocher</small>
+          </button>
+        </div>
+        <div class="call-incoming-controls" id="callIncomingControls" hidden>
+          <button type="button" class="call-control call-control--hangup" data-call-action="reject" aria-label="Refuser l’appel"><span aria-hidden="true">☎</span><small>Refuser</small></button>
+          <button type="button" class="call-control call-control--answer" data-call-action="accept" aria-label="Répondre à l’appel"><span aria-hidden="true">☎</span><small>Répondre</small></button>
+        </div>
+        <button type="button" class="call-return-button" id="callReturnButton" hidden>Retour à la conversation</button>
+      </div>
+      <audio id="callRemoteAudio" class="call-remote-audio" autoplay playsinline aria-hidden="true"></audio>
+    </section>
+
     <dialog class="storage-preview-dialog" id="storagePreviewDialog" aria-labelledby="storagePreviewTitle">
       <div class="storage-preview-header">
         <h3 id="storagePreviewTitle" data-i18n="storage.previewTitle">Aperçu du fichier</h3>
@@ -2150,6 +2210,7 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261209t"></script>
+  <script src="js/script.js?v=20261210a"></script>
+  <script src="js/calls.js?v=20261210d"></script>
 </body>
 </html>

@@ -1,0 +1,831 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const source = fs.readFileSync(path.join(__dirname, '..', 'js/calls.js'), 'utf8');
+
+function makeElement(id, document) {
+  const listeners = new Map();
+  const classes = new Set();
+  return {
+    id,
+    hidden: id !== 'messagesCallTrigger',
+    open: false,
+    textContent: id === 'messagesPartnerName' ? 'Camille' : '',
+    src: id === 'messagePartnerAvatar' ? 'partner-photo.jpg' : '',
+    srcObject: null,
+    paused: true,
+    playCount: 0,
+    dataset: {},
+    style: {},
+    attributes: {},
+    listeners,
+    classList: {
+      add: (...names) => names.forEach(name => classes.add(name)),
+      remove: (...names) => names.forEach(name => classes.delete(name)),
+      contains: name => classes.has(name)
+    },
+    addEventListener(name, callback) {
+      const callbacks = listeners.get(name) || [];
+      callbacks.push(callback);
+      listeners.set(name, callbacks);
+    },
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return this.attributes[name] ?? null; },
+    play() {
+      this.playCount += 1;
+      this.paused = false;
+      return Promise.resolve();
+    },
+    pause() { this.paused = true; },
+    focus() { document.activeElement = this; },
+    contains(target) { return target === this || target?.parent === this; },
+    getBoundingClientRect() {
+      if (id === 'messagesCallTrigger') return { left: 950, right: 996, top: 20, bottom: 66 };
+      if (id === 'messagesCallOptions') return { left: 0, right: 244, top: 0, bottom: 142, width: 244, height: 142 };
+      if (id === 'messages-call-menu') return { left: 950, right: 996, top: 20, bottom: 66, width: 46, height: 46 };
+      return { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
+    },
+    querySelector(selector) {
+      if (selector === 'small') return null;
+      if (selector.includes('accept')) return document.elements.get('callAccept');
+      if (selector.includes('hangup')) return document.elements.get('callHangup');
+      if (selector.includes('call-return-button')) return document.elements.get('callReturnButton');
+      if (selector.includes('toggle-microphone')) return document.elements.get('callMicrophone');
+      if (selector.includes('toggle-camera')) return document.elements.get('callCamera');
+      if (selector.includes('data-call-action')) return document.actionButton;
+      return null;
+    },
+    dispatch(name, event = {}) {
+      for (const callback of listeners.get(name) || []) callback({
+        target: this,
+        preventDefault() {},
+        stopPropagation() {},
+        ...event
+      });
+    }
+  };
+}
+
+function createTrack(kind = 'audio') {
+  return {
+    kind,
+    enabled: true,
+    muted: false,
+    readyState: 'live',
+    stopCount: 0,
+    stop() {
+      this.stopCount += 1;
+      this.readyState = 'ended';
+    }
+  };
+}
+
+class FakeMediaStream {
+  constructor(tracks = []) { this.tracks = [...tracks]; }
+  getTracks() { return this.tracks; }
+  getAudioTracks() { return this.tracks.filter(track => track.kind === 'audio'); }
+  addTrack(track) { this.tracks.push(track); }
+}
+
+function createHarness({
+  startResult = 'call-1',
+  mediaPermissionError = null,
+  shortIceTimers = false,
+  turnServers = null
+} = {}) {
+  const userId = 'user-1';
+  const partnerId = 'partner-1';
+  const callId = 'call-1';
+  const session = { user: { id: userId }, access_token: 'test-token' };
+  const calls = new Map();
+  const rpcCalls = [];
+  const channels = [];
+  const removedChannels = [];
+  const consoleErrors = [];
+  const peerConnections = [];
+  const localStreams = [];
+  const mediaDeviceConstraints = [];
+  const windowListeners = new Map();
+  const documentListeners = new Map();
+  const document = {
+    elements: new Map(),
+    activeElement: null,
+    addEventListener(name, callback, options) {
+      const callbacks = documentListeners.get(name) || [];
+      callbacks.push({ callback, options });
+      documentListeners.set(name, callbacks);
+    },
+    getElementById(id) { return this.elements.get(id) || null; },
+    querySelector(selector) { return selector === '.messages-call-menu' ? this.elements.get('messages-call-menu') : null; }
+  };
+  const ids = [
+    'callScreen', 'messages-call-menu', 'messagesCallTrigger', 'messagesCallOptions', 'callStatus',
+    'callDuration', 'callPartnerName', 'callPartnerPhoto', 'callPartnerAvatar', 'callVideoStage',
+    'callControls', 'callIncomingControls', 'callReturnButton', 'callMicrophone', 'callCamera',
+    'callHangup', 'callAccept', 'callRemoteAudio', 'messagesPartnerName', 'messagePartnerAvatar'
+  ];
+  for (const id of ids) document.elements.set(id, makeElement(id, document));
+  const screen = document.elements.get('callScreen');
+  const microphoneLabel = { textContent: 'Micro actif' };
+  document.elements.get('callMicrophone').querySelector = selector => (
+    selector === 'small' ? microphoneLabel : null
+  );
+  screen.querySelector = selector => {
+    if (selector.includes('accept')) return document.elements.get('callAccept');
+    if (selector.includes('hangup')) return document.elements.get('callHangup');
+    if (selector.includes('call-return-button')) return document.elements.get('callReturnButton');
+    if (selector.includes('toggle-microphone')) return document.elements.get('callMicrophone');
+    if (selector.includes('toggle-camera')) return document.elements.get('callCamera');
+    if (selector.includes('data-call-action')) return document.actionButton;
+    return null;
+  };
+  class FakeRTCPeerConnection {
+    constructor(configuration) {
+      this.configuration = configuration;
+      this.signalingState = 'stable';
+      this.connectionState = 'new';
+      this.iceConnectionState = 'new';
+      this.remoteDescription = null;
+      this.localDescription = null;
+      this.closed = false;
+      this.addedTracks = [];
+      this.addedCandidates = [];
+      this.createdOffers = [];
+      this.createdAnswers = 0;
+      this.restartIceCalls = 0;
+      this.closeCalls = 0;
+      peerConnections.push(this);
+    }
+    addTrack(track, stream) { this.addedTracks.push({ track, stream }); }
+    async createOffer(options) {
+      this.createdOffers.push(options || null);
+      return { type: 'offer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' };
+    }
+    async createAnswer() {
+      this.createdAnswers += 1;
+      return { type: 'answer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' };
+    }
+    async setLocalDescription(description) {
+      this.localDescription = {
+        ...description,
+        toJSON() { return { type: this.type, sdp: this.sdp }; }
+      };
+      this.signalingState = description.type === 'offer' ? 'have-local-offer' : 'stable';
+    }
+    async setRemoteDescription(description) {
+      this.remoteDescription = description;
+      this.signalingState = description.type === 'offer' ? 'have-remote-offer' : 'stable';
+    }
+    async addIceCandidate(candidate) { this.addedCandidates.push(candidate); }
+    restartIce() { this.restartIceCalls += 1; }
+    close() {
+      this.closeCalls += 1;
+      this.closed = true;
+      this.connectionState = 'closed';
+    }
+    emitTrack(track = createTrack()) {
+      const stream = new FakeMediaStream([track]);
+      this.ontrack?.({ track, streams: [stream] });
+      return { track, stream };
+    }
+    connect(track = createTrack()) {
+      const result = this.emitTrack(track);
+      this.connectionState = 'connected';
+      this.iceConnectionState = 'connected';
+      this.onconnectionstatechange?.();
+      this.oniceconnectionstatechange?.();
+      return result;
+    }
+    setIceState(state) {
+      this.iceConnectionState = state;
+      this.connectionState = state;
+      this.oniceconnectionstatechange?.();
+      this.onconnectionstatechange?.();
+    }
+  }
+
+  function makeCallChannel(name, options) {
+    const subscriptions = [];
+    const handlers = [];
+    const channel = {
+      name, options, subscriptions, handlers,
+      on(type, filter, callback) { handlers.push({ type, filter, callback }); return this; },
+      subscribe(callback) {
+        subscriptions.push(callback);
+        callback('SUBSCRIBED');
+        return this;
+      },
+      async unsubscribe() { removedChannels.push(name); return 'ok'; },
+      async send(message) {
+        channel.lastSent = message;
+        return 'ok';
+      },
+      emit(type, payload) {
+        for (const handler of handlers) {
+          if (handler.type === type && (!handler.filter?.event || handler.filter.event === '*'
+            || handler.filter.event === payload?.event)) {
+            handler.callback(payload);
+          }
+        }
+      }
+    };
+    channels.push(channel);
+    return channel;
+  }
+
+  function queryBuilder(table) {
+    const filters = [];
+    const query = {
+      select() { return this; },
+      eq(column, value) { filters.push(['eq', column, value]); return this; },
+      in(column, values) { filters.push(['in', column, values]); return this; },
+      async maybeSingle() {
+        if (table === 'couple_members') {
+          if (filters.some(([, column, value]) => column === 'user_id' && value === userId)) {
+            return { data: { couple_id: 'couple-1' }, error: null };
+          }
+          return { data: null, error: null };
+        }
+        const id = filters.find(([, column]) => column === 'id')?.[2];
+        return { data: calls.get(String(id)) || null, error: null };
+      },
+      then(resolve, reject) {
+        let rows = [];
+        if (table === 'couple_members') {
+          rows = [{ user_id: userId }, { user_id: partnerId }];
+        } else if (table === 'calls') {
+          rows = [...calls.values()].filter(row => filters.every(([kind, column, value]) => (
+            kind === 'eq' ? row[column] === value : value.includes(row[column])
+          )));
+        }
+        return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
+      }
+    };
+    return query;
+  }
+
+  let authCallback = null;
+  const client = {
+    auth: {
+      async getSession() { return { data: { session }, error: null }; },
+      async getUser(token) {
+        assert.equal(token, session.access_token);
+        return { data: { user: session.user }, error: null };
+      },
+      onAuthStateChange(callback) {
+        authCallback = callback;
+        return { data: { subscription: { unsubscribe: async () => {} } } };
+      }
+    },
+    from(table) { return queryBuilder(table); },
+    async rpc(name, parameters) {
+      rpcCalls.push({ name, parameters });
+      if (name === 'start_call') {
+        const row = {
+          id: callId, caller_id: userId, callee_id: parameters.p_callee_id,
+          call_type: parameters.p_call_type, status: 'ringing', created_at: new Date().toISOString()
+        };
+        calls.set(callId, row);
+        return { data: startResult, error: null };
+      }
+      const id = parameters.p_call_id;
+      const row = calls.get(id);
+      if (!row) return { data: null, error: new Error('call missing') };
+      row.status = ({
+        accept_call: 'accepted',
+        reject_call: 'rejected',
+        cancel_call: 'cancelled',
+        end_call: 'ended'
+      })[name];
+      return { data: row.status, error: null };
+    },
+    channel: makeCallChannel,
+    async removeChannel(channel) {
+      removedChannels.push(channel.name);
+      return 'ok';
+    }
+  };
+  const window = {
+    supabaseClient: client,
+    CarnetAuth: { isGuestMode: () => false },
+    innerWidth: 1024,
+    innerHeight: 768,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    matchMedia: () => ({ matches: false }),
+    dispatchEvent() {},
+    addEventListener(name, callback) {
+      const callbacks = windowListeners.get(name) || [];
+      callbacks.push(callback);
+      windowListeners.set(name, callbacks);
+    }
+  };
+  window.setTimeout = shortIceTimers
+    ? (callback, delay, ...args) => setTimeout(callback, delay === 12_000 ? 1 : delay, ...args)
+    : setTimeout;
+  window.navigator = {
+    mediaDevices: {
+      async getUserMedia(constraints) {
+        mediaDeviceConstraints.push(constraints);
+        if (mediaPermissionError) throw mediaPermissionError;
+        const stream = new FakeMediaStream([createTrack('audio')]);
+        localStreams.push(stream);
+        return stream;
+      }
+    }
+  };
+  window.RTCPeerConnection = FakeRTCPeerConnection;
+  window.MediaStream = FakeMediaStream;
+  if (turnServers !== null) window.carnetGetCallTurnServers = async () => turnServers;
+  window.CustomEvent = class CustomEvent {
+    constructor(type, options = {}) { this.type = type; this.detail = options.detail; }
+  };
+  const context = {
+    window, document, CustomEvent: window.CustomEvent, console: {
+      error: (...args) => consoleErrors.push(args.map(value => String(value))),
+      warn() {}, log() {}
+    },
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    TypeError, Error, Promise, Set, Map, Date, String, Math
+  };
+  vm.runInNewContext(source, context);
+
+  function clickAction(action) {
+    const button = {
+      dataset: { callAction: action },
+      setAttribute(name, value) { this.attributes ||= {}; this.attributes[name] = value; },
+      attributes: {}
+    };
+    screen.dispatch('click', { target: { closest: selector => selector === 'button[data-call-action]' ? button : null } });
+  }
+
+  return {
+    window, document, client, calls, rpcCalls, channels, removedChannels, consoleErrors,
+    peerConnections, localStreams, mediaDeviceConstraints,
+    microphoneLabel,
+    clickAction, get authCallback() { return authCallback; },
+    userId, partnerId, callId
+  };
+}
+
+async function settle() {
+  await new Promise(resolve => setTimeout(resolve, 10));
+}
+
+function signalChannelFor(harness, callId) {
+  return harness.channels.find(channel => channel.name === `call:${callId}`);
+}
+
+async function establishOutgoingMedia(harness) {
+  await harness.window.CarnetCalls.begin('audio');
+  await settle();
+  const row = harness.calls.get(harness.callId);
+  row.status = 'accepted';
+  const callsChannel = harness.channels.find(channel => channel.name === `calls:${harness.userId}`);
+  callsChannel.emit('postgres_changes', { new: row });
+  await settle();
+  return { row, signalChannel: signalChannelFor(harness, row.id) };
+}
+
+async function establishIncomingMedia(harness, callId = 'incoming-media') {
+  harness.authCallback('INITIAL_SESSION', {
+    user: { id: harness.userId },
+    access_token: 'test-token'
+  });
+  await settle();
+  const row = {
+    id: callId,
+    caller_id: harness.partnerId,
+    callee_id: harness.userId,
+    call_type: 'audio',
+    status: 'ringing',
+    created_at: new Date().toISOString()
+  };
+  harness.calls.set(row.id, row);
+  const callsChannel = harness.channels.find(channel => channel.name === `calls:${harness.userId}`);
+  callsChannel.emit('postgres_changes', { new: row });
+  await settle();
+  harness.clickAction('accept');
+  await settle();
+  return { row, signalChannel: signalChannelFor(harness, row.id) };
+}
+
+function emitSignal(channel, event, callId, senderId, payload = {}) {
+  channel.emit('broadcast', {
+    event,
+    payload: { callId, senderId, ...payload }
+  });
+}
+
+test('le démarrage utilise le partenaire vérifié et les paramètres RPC exacts', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('audio');
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(harness.rpcCalls[0])), {
+    name: 'start_call',
+    parameters: { p_callee_id: harness.partnerId, p_call_type: 'audio' }
+  });
+  assert.equal(harness.window.CarnetCalls.getState().state, 'outgoing');
+  const signalChannel = harness.channels.find(channel => channel.name === `call:${harness.callId}`);
+  assert.deepEqual(JSON.parse(JSON.stringify(signalChannel.options)), { config: { private: true } });
+  assert.ok(harness.channels.some(channel => channel.name === `calls:${harness.userId}`));
+  harness.clickAction('hangup');
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(harness.rpcCalls.at(-1))), {
+    name: 'cancel_call', parameters: { p_call_id: harness.callId }
+  });
+});
+
+test('deux clics rapprochés ne créent qu’un seul appel', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await Promise.all([
+    harness.window.CarnetCalls.begin('audio'),
+    harness.window.CarnetCalls.begin('video', { calleeId: 'untrusted-user' })
+  ]);
+  assert.equal(harness.rpcCalls.filter(call => call.name === 'start_call').length, 1);
+  assert.equal(harness.rpcCalls[0].parameters.p_callee_id, harness.partnerId);
+});
+
+test('la vidéo reste indisponible et ne demande jamais la caméra', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('video');
+  assert.equal(harness.rpcCalls.some(call => call.name === 'start_call'), false);
+  assert.equal(harness.mediaDeviceConstraints.length, 0);
+  assert.equal(harness.window.CarnetCalls.getState().state, 'failed');
+});
+
+test('la signalisation SDP/ICE reste sur le canal privé et n’est pas journalisée', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('audio');
+  await settle();
+  const channel = harness.channels.find(item => item.name === `call:${harness.callId}`);
+  const secret = 'sdp-secret-test';
+  await harness.window.CarnetCalls.sendSignal('sdp', { sdp: secret });
+  assert.equal(channel.lastSent.type, 'broadcast');
+  assert.equal(channel.lastSent.event, 'sdp');
+  assert.deepEqual(channel.lastSent.payload, { sdp: secret });
+  let received = null;
+  harness.window.CarnetCalls.onSignal((event, payload) => { received = { event, payload }; });
+  channel.emit('broadcast', { event: 'ice', payload: { candidate: 'ice-secret-test' } });
+  assert.deepEqual(received, { event: 'ice', payload: { candidate: 'ice-secret-test' } });
+  assert.equal(harness.consoleErrors.flat().join(' ').includes(secret), false);
+  await assert.rejects(harness.window.CarnetCalls.sendSignal('public', {}), /Événement de signalisation inconnu/);
+});
+
+test('un appel entrant est dédupliqué et l’acceptation exige la ligne confirmée', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const session = { user: { id: harness.userId }, access_token: 'test-token' };
+  harness.authCallback('INITIAL_SESSION', session);
+  await settle();
+  const row = {
+    id: 'incoming-1', caller_id: harness.partnerId, callee_id: harness.userId,
+    call_type: 'audio', status: 'ringing', created_at: new Date().toISOString()
+  };
+  harness.calls.set(row.id, row);
+  const channel = harness.channels.find(item => item.name === `calls:${harness.userId}`);
+  assert.ok(channel, JSON.stringify(harness.consoleErrors));
+  channel.emit('postgres_changes', { new: row });
+  channel.emit('postgres_changes', { new: row });
+  assert.equal(harness.window.CarnetCalls.getState().state, 'incoming', JSON.stringify({
+    call: harness.window.CarnetCalls.getState(), errors: harness.consoleErrors,
+    channels: harness.channels.map(item => item.name)
+  }));
+  assert.equal(harness.window.CarnetCalls.getState().callId, row.id);
+  harness.clickAction('accept');
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(harness.rpcCalls.at(-1))), {
+    name: 'accept_call', parameters: { p_call_id: row.id }
+  });
+  assert.equal(harness.window.CarnetCalls.getState().state, 'connecting');
+  await harness.window.CarnetCalls.cleanup();
+  assert.ok(harness.removedChannels.includes(`calls:${harness.userId}`));
+});
+
+test('un appel accepté sur un autre appareil ne déclenche pas le microphone localement', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  harness.authCallback('INITIAL_SESSION', {
+    user: { id: harness.userId },
+    access_token: 'test-token'
+  });
+  await settle();
+  const row = {
+    id: 'incoming-accepted-elsewhere',
+    caller_id: harness.partnerId,
+    callee_id: harness.userId,
+    call_type: 'audio',
+    status: 'ringing',
+    created_at: new Date().toISOString()
+  };
+  harness.calls.set(row.id, row);
+  const channel = harness.channels.find(item => item.name === `calls:${harness.userId}`);
+  channel.emit('postgres_changes', { new: row });
+  row.status = 'accepted';
+  channel.emit('postgres_changes', { new: row });
+  await settle();
+  assert.equal(harness.mediaDeviceConstraints.length, 0);
+  assert.equal(harness.peerConnections.length, 0);
+  assert.match(harness.document.getElementById('callStatus').textContent, /microphone inactif ici/i);
+});
+
+test('refuser et terminer appellent les RPC correspondantes avec un identifiant confirmé', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  harness.authCallback('INITIAL_SESSION', { user: { id: harness.userId }, access_token: 'test-token' });
+  await settle();
+  const incoming = {
+    id: 'incoming-reject', caller_id: harness.partnerId, callee_id: harness.userId,
+    call_type: 'audio', status: 'ringing', created_at: new Date().toISOString()
+  };
+  harness.calls.set(incoming.id, incoming);
+  const channel = harness.channels.find(item => item.name === `calls:${harness.userId}`);
+  channel.emit('postgres_changes', { new: incoming });
+  harness.clickAction('reject');
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(harness.rpcCalls.at(-1))), {
+    name: 'reject_call', parameters: { p_call_id: incoming.id }
+  });
+  assert.equal(harness.window.CarnetCalls.getState().state, 'ended');
+
+  const secondIncoming = {
+    ...incoming, id: 'incoming-end', status: 'ringing', created_at: new Date(Date.now() + 1).toISOString()
+  };
+  harness.calls.set(secondIncoming.id, secondIncoming);
+  channel.emit('postgres_changes', { new: secondIncoming });
+  const accepted = { ...secondIncoming, status: 'accepted' };
+  harness.calls.set(accepted.id, accepted);
+  channel.emit('postgres_changes', { new: accepted });
+  assert.equal(harness.window.CarnetCalls.getState().state, 'connecting');
+  harness.clickAction('hangup');
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(harness.rpcCalls.at(-1))), {
+    name: 'end_call', parameters: { p_call_id: accepted.id }
+  });
+});
+
+test('une réponse RPC seule ne confirme pas l’acceptation sans changement serveur', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  harness.authCallback('INITIAL_SESSION', { user: { id: harness.userId }, access_token: 'test-token' });
+  await settle();
+  const incoming = {
+    id: 'incoming-unconfirmed', caller_id: harness.partnerId, callee_id: harness.userId,
+    call_type: 'audio', status: 'ringing', created_at: new Date().toISOString()
+  };
+  harness.calls.set(incoming.id, incoming);
+  const channel = harness.channels.find(item => item.name === `calls:${harness.userId}`);
+  channel.emit('postgres_changes', { new: incoming });
+  harness.client.rpc = async (name, parameters) => {
+    harness.rpcCalls.push({ name, parameters });
+    return { data: 'accepted', error: null };
+  };
+  harness.clickAction('accept');
+  await settle();
+  assert.equal(harness.window.CarnetCalls.getState().state, 'incoming');
+});
+
+test('un échec RPC reste explicite et ne valide pas un appel', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  harness.client.rpc = async (name, parameters) => {
+    harness.rpcCalls.push({ name, parameters });
+    return { data: null, error: new Error('offline') };
+  };
+  await harness.window.CarnetCalls.begin('audio');
+  assert.equal(harness.window.CarnetCalls.getState().state, 'failed');
+  assert.match(harness.document.getElementById('callStatus').textContent, /Impossible de confirmer/);
+  assert.equal(harness.window.CarnetCalls.getState().callId, null);
+});
+
+test('la déconnexion désabonne les canaux Postgres et Broadcast privés', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  harness.authCallback('INITIAL_SESSION', { user: { id: harness.userId }, access_token: 'test-token' });
+  await settle();
+  await harness.window.CarnetCalls.begin('audio');
+  await settle();
+  harness.authCallback('SIGNED_OUT', null);
+  await settle();
+  assert.ok(harness.removedChannels.includes(`calls:${harness.userId}`));
+  assert.ok(harness.removedChannels.includes(`call:${harness.callId}`));
+  assert.equal(harness.window.CarnetCalls.getState().callId, null);
+});
+
+test('l’appelant crée une offre audio uniquement après la disponibilité du destinataire', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness);
+  assert.equal(harness.peerConnections.length, 1);
+  assert.equal(harness.mediaDeviceConstraints[0].audio, true);
+  assert.equal(harness.mediaDeviceConstraints[0].video, false);
+  assert.equal(harness.peerConnections[0].createdOffers.length, 0);
+
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  const connection = harness.peerConnections[0];
+  assert.equal(connection.createdOffers.length, 1);
+  assert.equal(connection.localDescription.type, 'offer');
+  assert.equal(signalChannel.lastSent.event, 'sdp');
+  assert.equal(signalChannel.lastSent.payload.type, 'offer');
+  assert.equal(harness.window.CarnetCalls.getState().state, 'connecting');
+});
+
+test('la configuration ICE utilise STUN et accepte des identifiants TURN fournis à durée limitée', async t => {
+  const turnServer = {
+    urls: 'turns:turn.example.test:443?transport=tcp',
+    username: 'temporary-user',
+    credential: 'temporary-credential'
+  };
+  const harness = createHarness({ turnServers: [turnServer] });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await establishOutgoingMedia(harness);
+  const iceServers = harness.peerConnections[0].configuration.iceServers;
+  assert.equal(iceServers[0].urls, 'stun:stun.l.google.com:19302');
+  assert.deepEqual(JSON.parse(JSON.stringify(iceServers[1])), turnServer);
+  assert.equal(harness.consoleErrors.flat().join(' ').includes(turnServer.credential), false);
+});
+
+test('le destinataire répond à l’offre et met en attente les candidats ICE reçus avant le SDP', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishIncomingMedia(harness);
+  const candidateBeforeSdp = {
+    candidate: 'candidate:early',
+    sdpMid: '0',
+    sdpMLineIndex: 0
+  };
+  emitSignal(signalChannel, 'ice', row.id, harness.partnerId, { candidate: candidateBeforeSdp });
+  await settle();
+  assert.equal(harness.peerConnections[0].addedCandidates.length, 0);
+
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'offer',
+    description: { type: 'offer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+  });
+  await settle();
+  const connection = harness.peerConnections[0];
+  assert.deepEqual(connection.addedCandidates, [candidateBeforeSdp]);
+  assert.equal(connection.createdAnswers, 1);
+  assert.equal(connection.localDescription.type, 'answer');
+  assert.equal(signalChannel.lastSent.event, 'sdp');
+  assert.equal(signalChannel.lastSent.payload.type, 'answer');
+});
+
+test('la réponse SDP et les candidats ICE ne sont acceptés que pour le bon appel et le partenaire', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness);
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  const connection = harness.peerConnections[0];
+  emitSignal(signalChannel, 'ice', 'other-call', harness.partnerId, {
+    candidate: { candidate: 'candidate:wrong-call' }
+  });
+  emitSignal(signalChannel, 'sdp', row.id, 'stranger', {
+    type: 'answer',
+    description: { type: 'answer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+  });
+  assert.equal(connection.addedCandidates.length, 0);
+  assert.equal(connection.remoteDescription, null);
+
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: { type: 'answer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+  });
+  await settle();
+  const candidateAfterSdp = { candidate: 'candidate:valid', sdpMid: '0', sdpMLineIndex: 0 };
+  emitSignal(signalChannel, 'ice', row.id, harness.partnerId, { candidate: candidateAfterSdp });
+  await settle();
+  assert.equal(connection.remoteDescription.type, 'answer');
+  assert.deepEqual(connection.addedCandidates, [candidateAfterSdp]);
+});
+
+test('le flux audio distant est lu et la durée ne démarre qu’après une connexion WebRTC réelle', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness);
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  const connection = harness.peerConnections[0];
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: { type: 'answer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+  });
+  await settle();
+  assert.equal(harness.window.CarnetCalls.getState().state, 'connecting');
+  const remoteTrack = createTrack('audio');
+  const { stream } = connection.connect(remoteTrack);
+  await settle();
+  assert.equal(harness.document.getElementById('callRemoteAudio').srcObject, stream);
+  assert.equal(harness.document.getElementById('callRemoteAudio').playCount, 1);
+  assert.equal(harness.window.CarnetCalls.getState().state, 'in-progress');
+  assert.equal(harness.document.getElementById('callDuration').hidden, false);
+});
+
+test('la commande microphone coupe et réactive effectivement la piste locale', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness);
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: { type: 'answer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+  });
+  await settle();
+  harness.peerConnections[0].connect();
+  const track = harness.localStreams[0].getAudioTracks()[0];
+
+  harness.clickAction('toggle-microphone');
+  assert.equal(track.enabled, false);
+  assert.equal(harness.document.getElementById('callMicrophone').attributes['aria-pressed'], 'true');
+  assert.equal(harness.microphoneLabel.textContent, 'Micro coupé');
+  harness.clickAction('toggle-microphone');
+  assert.equal(track.enabled, true);
+  assert.equal(harness.document.getElementById('callMicrophone').attributes['aria-pressed'], 'false');
+  assert.equal(harness.microphoneLabel.textContent, 'Micro actif');
+});
+
+test('un refus de permission microphone échoue explicitement et termine l’appel côté serveur', async t => {
+  const permissionError = Object.assign(new Error('permission denied'), { name: 'NotAllowedError' });
+  const harness = createHarness({ mediaPermissionError: permissionError });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row } = await establishIncomingMedia(harness, 'incoming-permission-denied');
+  await settle();
+  assert.equal(harness.window.CarnetCalls.getState().state, 'failed');
+  assert.match(harness.document.getElementById('callStatus').textContent, /accès au microphone a été refusé/i);
+  assert.ok(harness.rpcCalls.some(call => call.name === 'end_call' && call.parameters.p_call_id === row.id));
+});
+
+test('une description vidéo reçue ne lance jamais une négociation média vidéo', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishIncomingMedia(harness, 'incoming-video-description');
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'offer',
+    description: { type: 'offer', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n' }
+  });
+  await settle();
+  assert.equal(harness.peerConnections[0].createdAnswers, 0);
+  assert.equal(harness.window.CarnetCalls.getState().state, 'failed');
+  assert.ok(harness.rpcCalls.some(call => call.name === 'end_call' && call.parameters.p_call_id === row.id));
+});
+
+test('raccrocher ferme la connexion et libère les pistes et le lecteur audio', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness);
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: { type: 'answer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+  });
+  await settle();
+  harness.peerConnections[0].connect();
+  harness.clickAction('hangup');
+  await settle();
+  assert.equal(harness.peerConnections[0].closed, true);
+  assert.equal(harness.peerConnections[0].closeCalls, 1);
+  assert.equal(harness.localStreams[0].getAudioTracks()[0].readyState, 'ended');
+  assert.equal(harness.document.getElementById('callRemoteAudio').srcObject, null);
+  assert.ok(harness.rpcCalls.some(call => call.name === 'end_call' && call.parameters.p_call_id === row.id));
+  assert.equal(harness.window.CarnetCalls.getState().state, 'ended');
+});
+
+test('une déconnexion ICE déclenche un redémarrage borné et le nettoyage ne laisse aucune connexion', async t => {
+  const harness = createHarness({ shortIceTimers: true });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness);
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  const connection = harness.peerConnections[0];
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: { type: 'answer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+  });
+  await settle();
+  connection.connect();
+  connection.setIceState('disconnected');
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(connection.restartIceCalls, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(connection.createdOffers.at(-1))), { iceRestart: true });
+
+  await harness.window.CarnetCalls.cleanup();
+  assert.equal(connection.closed, true);
+  assert.equal(harness.localStreams[0].getAudioTracks()[0].readyState, 'ended');
+  assert.equal(harness.document.getElementById('callRemoteAudio').srcObject, null);
+  assert.ok(harness.removedChannels.includes(`call:${row.id}`));
+  assert.equal(connection.onicecandidate, null);
+  assert.equal(connection.ontrack, null);
+});

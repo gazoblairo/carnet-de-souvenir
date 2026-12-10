@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'css/style.css'), 'utf8');
 const script = fs.readFileSync(path.join(root, 'js/script.js'), 'utf8');
+const calls = fs.readFileSync(path.join(root, 'js/calls.js'), 'utf8');
 const stickers = fs.readFileSync(path.join(root, 'js/stickers.js'), 'utf8');
 const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
 const vercelIgnore = fs.readFileSync(path.join(root, '.vercelignore'), 'utf8');
@@ -689,12 +690,41 @@ test('la progression des barres et du curseur suit la position réelle du lecteu
   assert.equal(barProgress[39], '0%');
 });
 
+test('le menu et l’écran d’appel utilisent WebRTC audio sans activer la caméra', () => {
+  for (const state of ['outgoing', 'incoming', 'connecting', 'in-progress', 'ended']) {
+    assert.ok(calls.includes(`'${state}'`), `js/calls.js doit gérer l’état ${state}`);
+  }
+  for (const [, id] of calls.matchAll(/getElementById\('([^']+)'\)/g)) {
+    assert.ok(html.includes(`id="${id}"`), `index.html doit fournir #${id}`);
+  }
+  for (const className of ['messages-call-menu', 'messages-call-options', 'call-screen', 'call-screen-card', 'call-video-stage', 'call-partner', 'call-controls', 'call-incoming-controls', 'call-return-button']) {
+    assert.match(css, new RegExp(`\\.${className}(?:[^a-zA-Z0-9_-]|$)`), `style.css doit définir .${className}`);
+  }
+  assert.match(script, /closest\('\.messages-chat-avatar, \.messages-settings-menu, \.messages-call-menu,/);
+  assert.equal((calls.match(/event\.stopPropagation\(\)/g) || []).length, 3);
+  assert.match(calls, /event\.key !== 'Escape'/);
+  assert.match(calls, /addEventListener\('resize'/);
+  assert.match(css, /@keyframes messages-call-halo/);
+  assert.match(html, /data-call-type="audio"/);
+  assert.match(html, /data-call-type="video"/);
+  assert.match(html, /id="callScreen"/);
+  assert.match(html, /aria-controls="messagesCallOptions" aria-expanded="false"/);
+  assert.match(html, /id="messagesCallOptions"/);
+  assert.match(css, /\.call-screen/);
+  assert.match(css, /\[data-theme="dark"\].*\.call-screen/);
+  assert.match(calls, /window\.supabaseClient/);
+  assert.match(calls, /getUserMedia\(\{ audio: true, video: false \}\)/);
+  assert.match(calls, /new window\.RTCPeerConnection/);
+  assert.doesNotMatch(calls, /getUserMedia\(\{[^}]*video:\s*true/);
+  assert.match(html, /data-call-type="video" disabled aria-disabled="true"/);
+});
+
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261209p', 'js/script.js?v=20261209t', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261210c', 'js/script.js?v=20261210a', 'js/calls.js?v=20261210d', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v148'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v152'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 

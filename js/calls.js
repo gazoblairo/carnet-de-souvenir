@@ -1,0 +1,1455 @@
+(() => {
+  'use strict';
+
+  const CALL_STATES = new Set(['outgoing', 'incoming', 'connecting', 'in-progress', 'ended', 'failed']);
+  const CALL_TYPES = new Set(['audio', 'video']);
+  const CALL_STATUSES = new Set(['ringing', 'accepted', 'rejected', 'cancelled', 'missed', 'ended', 'failed']);
+  const SIGNAL_EVENTS = new Set(['sdp', 'ice', 'ready']);
+  const CALL_TIMEOUT_MS = 60_000;
+  const SUBSCRIPTION_TIMEOUT_MS = 20_000;
+  const MAX_RECONNECT_ATTEMPTS = 7;
+  const ICE_RECONNECT_GRACE_MS = 12_000;
+  const MAX_ICE_RESTARTS = 2;
+  const MAX_PENDING_ICE_CANDIDATES = 128;
+  const STUN_ICE_SERVERS = Object.freeze([
+    Object.freeze({ urls: 'stun:stun.l.google.com:19302' })
+  ]);
+  const screen = document.getElementById('callScreen');
+  const callMenu = document.querySelector('.messages-call-menu');
+
+  if (!screen || !callMenu) return;
+
+  const callTrigger = document.getElementById('messagesCallTrigger');
+  const callOptions = document.getElementById('messagesCallOptions');
+  const statusElement = document.getElementById('callStatus');
+  const duration = document.getElementById('callDuration');
+  const partnerName = document.getElementById('callPartnerName');
+  const partnerPhoto = document.getElementById('callPartnerPhoto');
+  const partnerAvatar = document.getElementById('callPartnerAvatar');
+  const videoStage = document.getElementById('callVideoStage');
+  const controls = document.getElementById('callControls');
+  const incomingControls = document.getElementById('callIncomingControls');
+  const returnButton = document.getElementById('callReturnButton');
+  const microphoneButton = screen.querySelector('[data-call-action="toggle-microphone"]');
+  const cameraButton = screen.querySelector('[data-call-action="toggle-camera"]');
+  const hangupButton = screen.querySelector('[data-call-action="hangup"]');
+  const acceptButton = screen.querySelector('[data-call-action="accept"]');
+  const remoteAudio = document.getElementById('callRemoteAudio');
+  const callName = document.getElementById('messagesPartnerName');
+  const conversationPhoto = document.getElementById('messagePartnerAvatar');
+
+  let state = 'outgoing';
+  let type = 'audio';
+  let elapsedSeconds = 0;
+  let startedAt = null;
+  let durationTimer = null;
+  let ringingTimer = null;
+  let menuCloseTimer = null;
+  let previousFocus = null;
+  let microphoneMuted = false;
+  let currentUserId = null;
+  let accountGeneration = 0;
+  let callActionInFlight = false;
+  let callsChannel = null;
+  let callsChannelUserId = null;
+  let callsSubscriptionPromise = null;
+  let callsSubscriptionCancel = null;
+  let callsSubscriptionTimeout = null;
+  let callsReconnectTimer = null;
+  let callsReconnectAttempts = 0;
+  let accountReconnectTimer = null;
+  let accountReconnectAttempts = 0;
+  let signalChannel = null;
+  let signalCallId = null;
+  let signalSubscribed = false;
+  let signalSubscriptionPromise = null;
+  let signalSubscriptionCancel = null;
+  let signalSubscribingCallId = null;
+  let signalReconnectTimer = null;
+  let signalReconnectAttempts = 0;
+  let signalHandlers = new Set();
+  let activeCall = null;
+  let localOutboundCallPending = false;
+  let pendingLocalAcceptCallId = null;
+  let locallyAuthorizedCallIds = new Set();
+  let peerConnection = null;
+  let localMediaStream = null;
+  let remoteMediaStream = null;
+  let mediaCallId = null;
+  let mediaSetupPromise = null;
+  let pendingIceCandidates = [];
+  let mediaReady = false;
+  let remoteMediaReady = false;
+  let readyReplySent = false;
+  let initialOfferCreated = false;
+  let iceRestartAttempts = 0;
+  let iceReconnectTimer = null;
+  let mediaFailureEndTimer = null;
+  let mediaFailureMessage = null;
+  let mediaFailureCallId = null;
+  let locallyStoppedCallId = null;
+  let partnerUserId = null;
+  let coupleId = null;
+  let seenIncomingIds = new Set();
+  let authSubscription = null;
+
+  function formatDuration(seconds) {
+    const minutes = Math.floor(seconds / 60);
+    const remainder = seconds % 60;
+    return `${String(minutes).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`;
+  }
+
+  function updateDuration() {
+    if (startedAt !== null) elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
+    duration.textContent = formatDuration(elapsedSeconds);
+  }
+
+  function dispatchAction(action, callId = activeCall?.id || null) {
+    window.dispatchEvent(new CustomEvent('carnet:call-action', {
+      detail: { action, state, type, callId }
+    }));
+  }
+
+  function dispatchStateChange() {
+    window.dispatchEvent(new CustomEvent('carnet:call-statechange', {
+      detail: { state, type, callId: activeCall?.id || null }
+    }));
+  }
+
+  function updatePartner(partner = {}) {
+    const name = partner.name || callName?.textContent?.trim() || 'Votre moitié';
+    const photo = partner.photo || partner.avatar || conversationPhoto?.src || 'assets/images/couple.svg';
+    partnerName.textContent = name;
+    partnerPhoto.src = photo;
+    partnerAvatar.src = photo;
+    partnerPhoto.alt = `Photo de ${name}`;
+  }
+
+  function render() {
+    const typeLabel = type === 'video' ? 'vidéo' : 'audio';
+    const stateLabels = {
+      outgoing: `Appel ${typeLabel} sortant…`,
+      incoming: `Appel ${typeLabel} entrant`,
+      connecting: type === 'audio' ? 'Connexion audio…' : `Connexion ${typeLabel}…`,
+      'in-progress': `Appel ${typeLabel} connecté`,
+      ended: 'Appel terminé',
+      failed: 'L’appel a échoué'
+    };
+
+    screen.dataset.callState = state;
+    screen.dataset.callType = type;
+    statusElement.textContent = stateLabels[state];
+    duration.hidden = state !== 'in-progress' && state !== 'ended';
+    videoStage.hidden = true;
+    controls.hidden = state === 'incoming' || state === 'ended' || state === 'failed';
+    incomingControls.hidden = state !== 'incoming';
+    returnButton.hidden = state !== 'ended' && state !== 'failed';
+    microphoneButton.hidden = state !== 'in-progress';
+    cameraButton.hidden = true;
+    hangupButton.hidden = state === 'incoming';
+    if (acceptButton) acceptButton.hidden = type !== 'audio';
+
+    if (state === 'in-progress' || state === 'ended') updateDuration();
+  }
+
+  function open() {
+    if (screen.hidden) {
+      previousFocus = callMenu.contains(document.activeElement)
+        ? callTrigger
+        : document.activeElement;
+    }
+    screen.hidden = false;
+    screen.querySelector('[data-call-action="accept"]:not([hidden]), [data-call-action="hangup"]:not([hidden]), .call-return-button:not([hidden])')?.focus();
+  }
+
+  function setUiState(nextState, callType = type, message = null) {
+    if (!CALL_STATES.has(nextState)) throw new TypeError(`État d’appel inconnu : ${nextState}`);
+    if (!CALL_TYPES.has(callType)) throw new TypeError(`Type d’appel inconnu : ${callType}`);
+    type = callType;
+    state = nextState;
+    window.clearInterval(durationTimer);
+    durationTimer = null;
+    if (nextState === 'in-progress' && startedAt === null) startedAt = Date.now();
+    if (nextState === 'ended' || nextState === 'failed') startedAt = null;
+    if (nextState === 'in-progress') durationTimer = window.setInterval(updateDuration, 1000);
+    render();
+    if (message) statusElement.textContent = message;
+    open();
+    dispatchStateChange();
+  }
+
+  function showError(message) {
+    setUiState('failed', type, message);
+    console.error('Call operation failed.');
+  }
+
+  function positionCallMenu() {
+    callMenu.classList.remove('opens-upward');
+    const triggerBounds = callTrigger.getBoundingClientRect();
+    const optionsBounds = callOptions.getBoundingClientRect();
+    const menuBounds = callMenu.getBoundingClientRect();
+    const margin = 12;
+    const availableBelow = Math.max(0, window.innerHeight - triggerBounds.bottom - margin);
+    const availableAbove = Math.max(0, triggerBounds.top - margin);
+    const openUpward = availableBelow < optionsBounds.height && availableAbove > availableBelow;
+
+    if (openUpward) callMenu.classList.add('opens-upward');
+    callOptions.style.maxHeight = `${openUpward ? availableAbove : availableBelow}px`;
+    const minLeft = margin - menuBounds.left;
+    const maxLeft = Math.max(minLeft, window.innerWidth - margin - menuBounds.left - optionsBounds.width);
+    const rightAlignedLeft = menuBounds.width - optionsBounds.width;
+    callOptions.style.left = `${Math.min(maxLeft, Math.max(minLeft, rightAlignedLeft))}px`;
+    callOptions.style.right = 'auto';
+  }
+
+  function openCallMenu() {
+    window.clearTimeout(menuCloseTimer);
+    menuCloseTimer = null;
+    callMenu.classList.remove('is-closing');
+    callMenu.open = true;
+    callTrigger.setAttribute('aria-expanded', 'true');
+    positionCallMenu();
+  }
+
+  function closeCallMenu(animate = true) {
+    if (!callMenu.open) return;
+    window.clearTimeout(menuCloseTimer);
+    callTrigger.setAttribute('aria-expanded', 'false');
+    if (!animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      callMenu.open = false;
+      callMenu.classList.remove('is-closing');
+      menuCloseTimer = null;
+      return;
+    }
+    callMenu.classList.add('is-closing');
+    menuCloseTimer = window.setTimeout(() => {
+      callMenu.open = false;
+      callMenu.classList.remove('is-closing', 'opens-upward');
+      menuCloseTimer = null;
+    }, 170);
+  }
+
+  function clearCallTimers() {
+    window.clearTimeout(ringingTimer);
+    ringingTimer = null;
+    window.clearInterval(durationTimer);
+    durationTimer = null;
+  }
+
+  function normalizeCallRow(row) {
+    if (!row || typeof row !== 'object') return null;
+    const id = row.id || row.call_id;
+    if (id === undefined || id === null || !row.caller_id || !row.callee_id
+      || !CALL_TYPES.has(row.call_type) || !CALL_STATUSES.has(row.status)) return null;
+    return {
+      id: String(id),
+      callerId: String(row.caller_id),
+      calleeId: String(row.callee_id),
+      type: row.call_type,
+      status: row.status,
+      createdAt: row.created_at || null
+    };
+  }
+
+  function callIdFromRpcResult(result) {
+    const value = Array.isArray(result) ? result[0] : result;
+    if (typeof value === 'string' || typeof value === 'number') return String(value);
+    if (value && typeof value === 'object') {
+      const id = value.id || value.call_id;
+      if (id !== undefined && id !== null) return String(id);
+    }
+    return null;
+  }
+
+  async function getVerifiedSession(expectedUserId = null) {
+    const client = window.supabaseClient;
+    if (!client?.auth?.getSession || !client?.auth?.getUser) {
+      throw new Error('La connexion Supabase n’est pas disponible.');
+    }
+    const { data: sessionData, error: sessionError } = await client.auth.getSession();
+    if (sessionError) throw sessionError;
+    const session = sessionData?.session;
+    const userId = session?.user?.id;
+    if (!userId || !session.access_token) throw new Error('Connectez-vous pour utiliser les appels.');
+    const { data: verifiedData, error: verifiedError } = await client.auth.getUser(session.access_token);
+    if (verifiedError) throw verifiedError;
+    if (verifiedData?.user?.id !== userId || (expectedUserId && userId !== expectedUserId)) {
+      throw new Error('La session du compte a changé. Réessayez.');
+    }
+    const { data: currentData, error: currentError } = await client.auth.getSession();
+    if (currentError) throw currentError;
+    if (currentData?.session?.user?.id !== userId
+      || currentData?.session?.access_token !== session.access_token) {
+      throw new Error('La session du compte a changé. Réessayez.');
+    }
+    return { client, userId };
+  }
+
+  async function resolvePartner(client, userId, generation = accountGeneration) {
+    const { data: membership, error: membershipError } = await client
+      .from('couple_members')
+      .select('couple_id')
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (membershipError) throw membershipError;
+    if (!membership?.couple_id) throw new Error('Aucun partenaire n’est associé à ce compte.');
+
+    const { data: members, error: membersError } = await client
+      .from('couple_members')
+      .select('user_id')
+      .eq('couple_id', membership.couple_id);
+    if (membersError) throw membersError;
+    if (generation !== accountGeneration || userId !== currentUserId) {
+      throw new Error('Le compte actif a changé. Réessayez.');
+    }
+    const memberIds = [...new Set((members || []).map(member => String(member.user_id)))];
+    if (!memberIds.includes(String(userId))) throw new Error('Le jumelage du compte n’a pas pu être vérifié.');
+    const partners = memberIds.filter(memberId => memberId !== String(userId));
+    if (partners.length !== 1) throw new Error('Le partenaire associé à ce compte n’a pas pu être vérifié.');
+    return { coupleId: String(membership.couple_id), partnerId: partners[0] };
+  }
+
+  function isParticipant(call, userId = currentUserId) {
+    return !!call && !!userId && (call.callerId === userId || call.calleeId === userId);
+  }
+
+  async function fetchCall(client, callId, userId, generation = accountGeneration) {
+    const { data, error } = await client.from('calls').select('*').eq('id', callId).maybeSingle();
+    if (error) throw error;
+    if (generation !== accountGeneration || userId !== currentUserId) {
+      throw new Error('Le compte actif a changé.');
+    }
+    const call = normalizeCallRow(data);
+    if (!call || !isParticipant(call, userId)) {
+      throw new Error('L’appel n’a pas pu être confirmé par le serveur.');
+    }
+    return call;
+  }
+
+  async function removeRealtimeChannel(channel) {
+    if (!channel) return;
+    const client = window.supabaseClient;
+    if (client?.removeChannel) {
+      const result = await client.removeChannel(channel);
+      if (result === 'error') throw new Error('Realtime n’a pas pu fermer le canal d’appel.');
+      return;
+    }
+    await channel.unsubscribe();
+  }
+
+  async function unsubscribeSignal() {
+    const previous = signalChannel;
+    signalSubscriptionCancel?.();
+    signalSubscriptionCancel = null;
+    signalChannel = null;
+    signalCallId = null;
+    signalSubscribed = false;
+    signalSubscriptionPromise = null;
+    signalSubscribingCallId = null;
+    if (signalReconnectTimer !== null) window.clearTimeout(signalReconnectTimer);
+    signalReconnectTimer = null;
+    signalReconnectAttempts = 0;
+    signalHandlers = new Set();
+    if (previous) await removeRealtimeChannel(previous);
+  }
+
+  async function subscribeSignal(call, userId, generation) {
+    await unsubscribeSignal();
+    if (generation !== accountGeneration || userId !== currentUserId || !isParticipant(call, userId)) return false;
+    const client = window.supabaseClient;
+    if (!client?.channel) throw new Error('La signalisation Realtime n’est pas disponible.');
+    let candidate;
+    candidate = client.channel(`call:${call.id}`, { config: { private: true } });
+    candidate
+      .on('broadcast', { event: 'sdp' }, message => {
+        if (signalChannel === candidate && signalSubscribed && accountGeneration === generation) {
+          dispatchSignal('sdp', message?.payload);
+          void handleWebRtcSignal('sdp', message?.payload);
+        }
+      })
+      .on('broadcast', { event: 'ice' }, message => {
+        if (signalChannel === candidate && signalSubscribed && accountGeneration === generation) {
+          dispatchSignal('ice', message?.payload);
+          void handleWebRtcSignal('ice', message?.payload);
+        }
+      })
+      .on('broadcast', { event: 'ready' }, message => {
+        if (signalChannel === candidate && signalSubscribed && accountGeneration === generation) {
+          dispatchSignal('ready', message?.payload);
+          void handleWebRtcSignal('ready', message?.payload);
+        }
+      });
+
+    signalChannel = candidate;
+    signalCallId = call.id;
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const cancel = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        resolve(false);
+      };
+      const timeout = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        signalSubscriptionCancel = null;
+        reject(new Error('La connexion privée de signalisation a expiré.'));
+      }, SUBSCRIPTION_TIMEOUT_MS);
+      signalSubscriptionCancel = cancel;
+      try {
+        candidate.subscribe(subscriptionStatus => {
+          if (signalChannel !== candidate || generation !== accountGeneration) return;
+          if (subscriptionStatus === 'SUBSCRIBED' && !settled) {
+            settled = true;
+            signalSubscriptionCancel = null;
+            signalSubscribed = true;
+            window.clearTimeout(timeout);
+            resolve();
+          } else if (['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(subscriptionStatus)) {
+            signalSubscribed = false;
+            if (signalChannel === candidate) signalChannel = null;
+            if (!settled) {
+              settled = true;
+              signalSubscriptionCancel = null;
+              window.clearTimeout(timeout);
+              reject(new Error('La connexion privée de signalisation a échoué.'));
+            }
+            void removeRealtimeChannel(candidate)
+              .catch(() => console.error('Private call signaling channel cleanup failed.'))
+              .finally(() => scheduleSignalReconnect(call, generation));
+          }
+        });
+      } catch (error) {
+        window.clearTimeout(timeout);
+        settled = true;
+        signalSubscriptionCancel = null;
+        reject(error);
+      }
+    });
+    return signalChannel === candidate && signalSubscribed && generation === accountGeneration;
+  }
+
+  function scheduleSignalReconnect(call, generation) {
+    if (signalReconnectTimer !== null || !activeCall || activeCall.id !== call.id
+      || generation !== accountGeneration) return;
+    if (signalReconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      statusElement.textContent = 'Appel en attente · signalisation privée indisponible';
+      console.error('Private call signaling reconnection stopped after repeated failures.');
+      return;
+    }
+    signalReconnectAttempts += 1;
+    const delay = Math.min(1000 * (2 ** (signalReconnectAttempts - 1)), 30_000);
+    signalReconnectTimer = window.setTimeout(() => {
+      signalReconnectTimer = null;
+      if (activeCall?.id === call.id && generation === accountGeneration) {
+        void ensureSignalChannel(call, generation);
+      }
+    }, delay);
+  }
+
+  async function sendSignal(eventName, payload) {
+    if (!SIGNAL_EVENTS.has(eventName)) throw new TypeError('Événement de signalisation inconnu.');
+    if (!signalChannel || !signalSubscribed || !signalCallId || !activeCall
+      || signalCallId !== activeCall.id || !isParticipant(activeCall)) {
+      throw new Error('Aucun canal privé de signalisation n’est prêt.');
+    }
+    const result = await signalChannel.send({
+      type: 'broadcast',
+      event: eventName,
+      payload
+    });
+    if (result !== 'ok') throw new Error('Le signal n’a pas pu être envoyé au canal privé.');
+  }
+
+  function onSignal(handler) {
+    if (typeof handler !== 'function') throw new TypeError('Le gestionnaire de signalisation doit être une fonction.');
+    signalHandlers.add(handler);
+    return () => signalHandlers.delete(handler);
+  }
+
+  function dispatchSignal(eventName, payload) {
+    for (const handler of signalHandlers) {
+      try {
+        handler(eventName, payload);
+      } catch (error) {
+        console.error('A private call signal handler failed.', error);
+      }
+    }
+  }
+
+  function isCurrentMediaCall(callId, generation = accountGeneration) {
+    return !!activeCall && activeCall.id === callId && mediaCallId === callId
+      && generation === accountGeneration && activeCall.type === 'audio';
+  }
+
+  function remoteParticipantId(call) {
+    if (call.callerId === currentUserId) return call.calleeId;
+    if (call.calleeId === currentUserId) return call.callerId;
+    return null;
+  }
+
+  function matchesRemoteSignal(payload, call) {
+    return !!call && signalCallId === call.id && payload?.callId === call.id
+      && payload?.senderId === remoteParticipantId(call)
+      && payload.senderId !== currentUserId;
+  }
+
+  function localSignalIdentity(callId = mediaCallId) {
+    return { callId, senderId: currentUserId };
+  }
+
+  async function getIceConfiguration(call) {
+    const configuration = { iceServers: [...STUN_ICE_SERVERS] };
+    // TURN credentials must be short-lived and supplied by an authenticated backend.
+    const provideTurnServers = window.carnetGetCallTurnServers;
+    if (typeof provideTurnServers !== 'function') return configuration;
+
+    const turnServers = await provideTurnServers({ callId: call.id });
+    if (!Array.isArray(turnServers)) throw new Error('La configuration TURN fournie est invalide.');
+    for (const server of turnServers) {
+      const urls = Array.isArray(server?.urls) ? server.urls : [server?.urls];
+      if (!urls.length || urls.some(url => typeof url !== 'string' || !/^turns?:/i.test(url))
+        || typeof server.username !== 'string' || !server.username
+        || typeof server.credential !== 'string' || !server.credential) {
+        throw new Error('La configuration TURN fournie est invalide.');
+      }
+    }
+    configuration.iceServers.push(...turnServers);
+    return configuration;
+  }
+
+  function renderMicrophoneState() {
+    microphoneButton.setAttribute('aria-pressed', String(microphoneMuted));
+    microphoneButton.setAttribute('aria-label', microphoneMuted ? 'Activer le microphone' : 'Couper le microphone');
+    const label = microphoneButton.querySelector('small');
+    if (label) label.textContent = microphoneMuted ? 'Micro coupé' : 'Micro actif';
+  }
+
+  function stopWebRtcResources(callId = mediaCallId) {
+    if (callId && mediaCallId && callId !== mediaCallId) return;
+    window.clearTimeout(iceReconnectTimer);
+    iceReconnectTimer = null;
+    remoteMediaStream?.getTracks?.().forEach(track => {
+      track.onunmute = null;
+      track.onended = null;
+    });
+
+    const connection = peerConnection;
+    peerConnection = null;
+    if (connection) {
+      connection.onicecandidate = null;
+      connection.ontrack = null;
+      connection.onconnectionstatechange = null;
+      connection.oniceconnectionstatechange = null;
+      try {
+        connection.close();
+      } catch {
+        console.error('Could not close the WebRTC connection.');
+      }
+    }
+
+    const stream = localMediaStream;
+    localMediaStream = null;
+    stream?.getTracks?.().forEach(track => {
+      track.onended = null;
+      track.stop();
+    });
+    if (remoteAudio) {
+      remoteAudio.pause?.();
+      remoteAudio.srcObject = null;
+    }
+    remoteMediaStream = null;
+    mediaCallId = null;
+    mediaSetupPromise = null;
+    pendingIceCandidates = [];
+    mediaReady = false;
+    remoteMediaReady = false;
+    readyReplySent = false;
+    initialOfferCreated = false;
+    iceRestartAttempts = 0;
+  }
+
+  function finishCallMediaFailure(call, message) {
+    if (!call || activeCall?.id !== call.id) return;
+    mediaFailureCallId = call.id;
+    mediaFailureMessage = message;
+    stopWebRtcResources(call.id);
+    setUiState('failed', call.type, message);
+    requestServerCallEnd(call.id, accountGeneration, 0, 'end_call');
+  }
+
+  function requestServerCallEnd(callId, generation, attempt = 0, functionName = 'end_call') {
+    if (generation !== accountGeneration || activeCall?.id !== callId) return;
+    if (callActionInFlight) {
+      if (attempt < 20) {
+        mediaFailureEndTimer = window.setTimeout(
+          () => requestServerCallEnd(callId, generation, attempt + 1, functionName),
+          250
+        );
+      }
+      return;
+    }
+    void performCallAction(functionName, 'p_call_id', callId).then(() => {
+      if (generation !== accountGeneration || activeCall?.id !== callId) return;
+      if (attempt < 2) {
+        mediaFailureEndTimer = window.setTimeout(
+          () => requestServerCallEnd(callId, generation, attempt + 1, functionName),
+          1000
+        );
+      } else {
+        statusElement.textContent = `${mediaFailureMessage || 'L’appel a été interrompu.'} Fin côté serveur non confirmée.`;
+      }
+    });
+  }
+
+  async function flushPendingIceCandidates(call, connection) {
+    while (pendingIceCandidates.length && peerConnection === connection && activeCall?.id === call.id) {
+      const candidate = pendingIceCandidates.shift();
+      await connection.addIceCandidate(candidate);
+    }
+  }
+
+  function serializeDescription(description) {
+    if (!description) throw new Error('La description SDP locale est absente.');
+    return description.toJSON?.() || { type: description.type, sdp: description.sdp };
+  }
+
+  function maybeMarkAudioConnected(call, connection) {
+    if (!isCurrentMediaCall(call.id) || peerConnection !== connection || connection.connectionState !== 'connected') return;
+    const hasRemoteAudio = remoteMediaStream?.getAudioTracks?.().some(track => track.readyState !== 'ended');
+    if (!hasRemoteAudio) return;
+    window.clearTimeout(iceReconnectTimer);
+    iceReconnectTimer = null;
+    iceRestartAttempts = 0;
+    if (state !== 'in-progress') setUiState('in-progress', 'audio');
+  }
+
+  async function createAndSendOffer(call, restartIce = false) {
+    const connection = peerConnection;
+    if (!connection || !isCurrentMediaCall(call.id) || currentUserId !== call.callerId) return;
+    if (connection.signalingState !== 'stable') return;
+    if (!restartIce && initialOfferCreated) return;
+    if (restartIce) {
+      if (iceRestartAttempts >= MAX_ICE_RESTARTS) {
+        finishCallMediaFailure(call, 'La connexion audio n’a pas pu être rétablie.');
+        return;
+      }
+      iceRestartAttempts += 1;
+      connection.restartIce?.();
+    } else {
+      initialOfferCreated = true;
+    }
+
+    const offer = await connection.createOffer(restartIce ? { iceRestart: true } : undefined);
+    if (!isCurrentMediaCall(call.id) || peerConnection !== connection) return;
+    await connection.setLocalDescription(offer);
+    if (!isCurrentMediaCall(call.id) || peerConnection !== connection) return;
+    await sendSignal('sdp', {
+      ...localSignalIdentity(call.id),
+      type: 'offer',
+      description: serializeDescription(connection.localDescription)
+    });
+  }
+
+  function scheduleIceRecovery(call, connection) {
+    if (iceReconnectTimer !== null || !isCurrentMediaCall(call.id) || peerConnection !== connection) return;
+    statusElement.textContent = 'Connexion interrompue · tentative de rétablissement…';
+    const gracePeriod = currentUserId === call.callerId
+      ? ICE_RECONNECT_GRACE_MS
+      : ICE_RECONNECT_GRACE_MS * 2;
+    iceReconnectTimer = window.setTimeout(() => {
+      iceReconnectTimer = null;
+      if (!isCurrentMediaCall(call.id) || peerConnection !== connection
+        || connection.connectionState === 'connected') return;
+      if (currentUserId !== call.callerId) {
+        finishCallMediaFailure(call, 'La connexion audio a été interrompue.');
+        return;
+      }
+      void createAndSendOffer(call, true).catch(() => {
+        finishCallMediaFailure(call, 'La connexion audio n’a pas pu être rétablie.');
+      });
+    }, gracePeriod);
+  }
+
+  function handleNetworkOffline() {
+    if (activeCall && peerConnection && mediaCallId === activeCall.id) {
+      scheduleIceRecovery(activeCall, peerConnection);
+    }
+  }
+
+  function handlePeerConnectionState(call, connection) {
+    if (!isCurrentMediaCall(call.id) || peerConnection !== connection) return;
+    if (connection.connectionState === 'connected') {
+      maybeMarkAudioConnected(call, connection);
+      return;
+    }
+    if (connection.connectionState === 'disconnected' || connection.connectionState === 'failed'
+      || connection.iceConnectionState === 'disconnected' || connection.iceConnectionState === 'failed') {
+      scheduleIceRecovery(call, connection);
+    }
+  }
+
+  async function setupAudioCall(call, generation) {
+    await ensureSignalChannel(call, generation);
+    if (!isCurrentMediaCall(call.id, generation) || !signalSubscribed || signalCallId !== call.id) {
+      throw new Error('Le canal privé de l’appel n’est pas disponible.');
+    }
+    if (typeof window.RTCPeerConnection !== 'function' || typeof window.MediaStream !== 'function') {
+      throw new Error('WebRTC audio n’est pas pris en charge dans ce navigateur.');
+    }
+    const mediaDevices = window.navigator?.mediaDevices;
+    if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
+      throw new Error('Le microphone est indisponible dans ce navigateur ou ce contexte.');
+    }
+    const stream = await mediaDevices.getUserMedia({ audio: true, video: false });
+    if (!isCurrentMediaCall(call.id, generation) || activeCall.status !== 'accepted') {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    const audioTracks = stream.getAudioTracks();
+    if (!audioTracks.length) {
+      stream.getTracks().forEach(track => track.stop());
+      throw new Error('Aucune piste microphone n’a été fournie.');
+    }
+    localMediaStream = stream;
+    audioTracks.forEach(track => {
+      track.enabled = !microphoneMuted;
+      track.onended = () => {
+        if (isCurrentMediaCall(call.id, generation)) {
+          finishCallMediaFailure(call, 'La piste du microphone a été interrompue.');
+        }
+      };
+    });
+    const configuration = await getIceConfiguration(call);
+    if (!isCurrentMediaCall(call.id, generation)) return;
+
+    const connection = new window.RTCPeerConnection(configuration);
+    peerConnection = connection;
+    remoteMediaStream = new window.MediaStream();
+    connection.onicecandidate = event => {
+      if (!event.candidate || !isCurrentMediaCall(call.id, generation)) return;
+      const candidate = event.candidate.toJSON?.() || event.candidate;
+      if (typeof candidate.candidate !== 'string' || candidate.candidate.length > 4096) return;
+      void sendSignal('ice', { ...localSignalIdentity(call.id), candidate })
+        .catch(() => console.error('A private ICE candidate could not be sent.'));
+    };
+    connection.ontrack = event => {
+      if (!isCurrentMediaCall(call.id, generation) || peerConnection !== connection) return;
+      const incomingStream = event.streams?.[0];
+      const incomingTrack = event.track;
+      if (incomingTrack?.kind !== 'audio') {
+        finishCallMediaFailure(call, 'Seul le son est pris en charge pour cet appel.');
+        return;
+      }
+      if (incomingStream) {
+        remoteMediaStream = incomingStream;
+      } else if (incomingTrack && !remoteMediaStream.getTracks().includes(incomingTrack)) {
+        remoteMediaStream.addTrack(incomingTrack);
+      }
+      if (!remoteAudio) {
+        finishCallMediaFailure(call, 'Le lecteur audio distant est indisponible.');
+        return;
+      }
+      remoteAudio.srcObject = remoteMediaStream;
+      if (incomingTrack) {
+        incomingTrack.onunmute = () => maybeMarkAudioConnected(call, connection);
+        incomingTrack.onended = () => {
+          if (isCurrentMediaCall(call.id, generation)) {
+            finishCallMediaFailure(call, 'Le flux audio du partenaire a été interrompu.');
+          }
+        };
+      }
+      const playback = remoteAudio.play?.();
+      void playback?.catch(() => {
+        if (isCurrentMediaCall(call.id, generation)) {
+          statusElement.textContent = 'Touchez l’écran pour activer le son entrant.';
+        }
+      });
+      maybeMarkAudioConnected(call, connection);
+    };
+    connection.onconnectionstatechange = () => handlePeerConnectionState(call, connection);
+    connection.oniceconnectionstatechange = () => handlePeerConnectionState(call, connection);
+    localMediaStream.getAudioTracks().forEach(track => connection.addTrack(track, localMediaStream));
+
+    mediaReady = true;
+    await sendSignal('ready', localSignalIdentity(call.id));
+    if (remoteMediaReady && currentUserId === call.callerId) {
+      await createAndSendOffer(call);
+    }
+  }
+
+  function startAudioCall(call, generation = accountGeneration) {
+    if (call.type !== 'audio' || call.status !== 'accepted' || mediaFailureCallId === call.id
+      || locallyStoppedCallId === call.id) return;
+    if (mediaCallId === call.id) return mediaSetupPromise || Promise.resolve();
+    stopWebRtcResources();
+    mediaCallId = call.id;
+    remoteMediaReady = false;
+    readyReplySent = false;
+    initialOfferCreated = false;
+    mediaFailureMessage = null;
+    mediaFailureCallId = null;
+    locallyStoppedCallId = null;
+    const setup = setupAudioCall(call, generation).catch(error => {
+      if (!isCurrentMediaCall(call.id, generation)) return;
+      const message = error?.name === 'NotAllowedError' || error?.name === 'PermissionDeniedError'
+        ? 'L’accès au microphone a été refusé.'
+        : error?.name === 'NotFoundError'
+          ? 'Aucun microphone n’a été détecté.'
+          : error?.name === 'NotReadableError'
+            ? 'Le microphone est déjà utilisé par une autre application.'
+            : 'La connexion audio n’a pas pu être préparée.';
+      finishCallMediaFailure(call, message);
+      console.error('Audio call setup failed.');
+    }).finally(() => {
+      if (mediaSetupPromise === setup) mediaSetupPromise = null;
+    });
+    mediaSetupPromise = setup;
+    return setup;
+  }
+
+  async function handleWebRtcSignal(eventName, payload) {
+    const call = activeCall;
+    if (!call || call.type !== 'audio' || !isCurrentMediaCall(call.id)
+      || !matchesRemoteSignal(payload, call)) return;
+    const connection = peerConnection;
+    try {
+      if (eventName === 'ready') {
+        remoteMediaReady = true;
+        if (mediaReady && !readyReplySent) {
+          readyReplySent = true;
+          await sendSignal('ready', localSignalIdentity(call.id));
+        }
+        if (currentUserId === call.callerId && mediaReady) await createAndSendOffer(call);
+        return;
+      }
+      if (!connection || !mediaReady) return;
+
+      if (eventName === 'ice') {
+        const candidate = payload.candidate;
+        if (!candidate || typeof candidate !== 'object' || typeof candidate.candidate !== 'string') return;
+        if (connection.remoteDescription) {
+          await connection.addIceCandidate(candidate);
+        } else {
+          if (pendingIceCandidates.length >= MAX_PENDING_ICE_CANDIDATES) {
+            throw new Error('Trop de candidats ICE en attente.');
+          }
+          pendingIceCandidates.push(candidate);
+        }
+        return;
+      }
+
+      if (eventName !== 'sdp' || !payload.description
+        || !['offer', 'answer'].includes(payload.type)
+        || payload.description.type !== payload.type
+        || typeof payload.description.sdp !== 'string'
+        || payload.description.sdp.length === 0
+        || payload.description.sdp.length > 512_000) return;
+      if (/^\s*m=video/im.test(payload.description.sdp)) {
+        throw new Error('Un appel audio ne peut pas négocier de flux vidéo.');
+      }
+      if (payload.type === 'offer' && currentUserId === call.calleeId
+        && connection.signalingState === 'stable') {
+        window.clearTimeout(iceReconnectTimer);
+        iceReconnectTimer = null;
+        await connection.setRemoteDescription(payload.description);
+        await flushPendingIceCandidates(call, connection);
+        const answer = await connection.createAnswer();
+        if (!isCurrentMediaCall(call.id) || peerConnection !== connection) return;
+        await connection.setLocalDescription(answer);
+        await sendSignal('sdp', {
+          ...localSignalIdentity(call.id),
+          type: 'answer',
+          description: serializeDescription(connection.localDescription)
+        });
+      } else if (payload.type === 'answer' && currentUserId === call.callerId
+        && connection.signalingState === 'have-local-offer') {
+        await connection.setRemoteDescription(payload.description);
+        await flushPendingIceCandidates(call, connection);
+      }
+    } catch {
+      finishCallMediaFailure(call, 'La négociation audio a échoué.');
+      console.error('Private WebRTC signaling failed.');
+    }
+  }
+
+  async function toggleMicrophone() {
+    if (state !== 'in-progress' || !localMediaStream || !activeCall
+      || !localMediaStream.getAudioTracks().some(track => track.readyState !== 'ended')) return;
+    microphoneMuted = !microphoneMuted;
+    localMediaStream.getAudioTracks().forEach(track => { track.enabled = !microphoneMuted; });
+    renderMicrophoneState();
+    dispatchAction('toggle-microphone');
+  }
+
+  async function hangupActiveCall() {
+    if (!activeCall || callActionInFlight) return;
+    const call = activeCall;
+    const functionName = call.status === 'ringing' && call.callerId === currentUserId
+      ? 'cancel_call'
+      : 'end_call';
+    locallyStoppedCallId = call.id;
+    stopWebRtcResources(call.id);
+    window.clearTimeout(ringingTimer);
+    ringingTimer = null;
+    statusElement.textContent = 'Raccrochage…';
+    await performCallAction(functionName, 'p_call_id', call.id);
+    if (activeCall?.id === call.id) {
+      mediaFailureCallId = call.id;
+      mediaFailureMessage = 'Appel interrompu localement.';
+      setUiState('failed', call.type, 'Fin côté serveur non confirmée. Réessayez lorsque le réseau sera rétabli.');
+      requestServerCallEnd(call.id, accountGeneration, 0, functionName);
+    }
+  }
+
+  function setCallFromServer(call, generation = accountGeneration) {
+    if (generation !== accountGeneration || !isParticipant(call)) return;
+    if (activeCall?.id === call.id && activeCall.status === 'accepted' && call.status === 'ringing') return;
+    const isIncoming = call.calleeId === currentUserId;
+    const isOutgoing = call.callerId === currentUserId;
+    if (!isIncoming && !isOutgoing) return;
+    if (activeCall && activeCall.id !== call.id) return;
+    const remoteUserId = isIncoming ? call.callerId : call.calleeId;
+    if (partnerUserId && remoteUserId !== partnerUserId) return;
+
+    if (activeCall?.id !== call.id) {
+      microphoneMuted = false;
+      renderMicrophoneState();
+    }
+    activeCall = call;
+    type = call.type;
+    if (call.status === 'ringing') {
+      const stateMessage = call.type === 'audio' ? null : 'Les appels vidéo ne sont pas encore disponibles.';
+      setUiState(isIncoming ? 'incoming' : 'outgoing', call.type, stateMessage);
+      window.clearTimeout(ringingTimer);
+      ringingTimer = window.setTimeout(() => {
+        if (activeCall?.id !== call.id || activeCall.status !== 'ringing') return;
+        if (callActionInFlight) {
+          ringingTimer = window.setTimeout(() => {
+            if (activeCall?.id === call.id && activeCall.status === 'ringing') {
+              if (activeCall.callerId === currentUserId) void performCallAction('cancel_call', 'p_call_id', call.id);
+              else finishCall('missed', call.type);
+            }
+          }, 1000);
+          return;
+        }
+        if (activeCall.callerId === currentUserId) void performCallAction('cancel_call', 'p_call_id', call.id);
+        else finishCall('missed', call.type);
+      }, CALL_TIMEOUT_MS);
+      if (isIncoming && !seenIncomingIds.has(call.id)) {
+        seenIncomingIds.add(call.id);
+        dispatchAction('incoming', call.id);
+      }
+      if (call.type === 'audio') void ensureSignalChannel(call, generation);
+    } else if (call.status === 'accepted') {
+      window.clearTimeout(ringingTimer);
+      ringingTimer = null;
+      if (call.type !== 'audio') {
+        finishCallMediaFailure(call, 'Les appels vidéo ne sont pas encore disponibles.');
+        return;
+      }
+      if (!locallyAuthorizedCallIds.has(call.id)) {
+        setUiState('connecting', call.type, 'Appel accepté sur un autre appareil · microphone inactif ici.');
+        void unsubscribeSignal().catch(() => console.error('Could not close the unused call signaling channel.'));
+        return;
+      }
+      if (state !== 'in-progress') setUiState('connecting', call.type);
+      if (mediaFailureCallId !== call.id && locallyStoppedCallId !== call.id) {
+        void startAudioCall(call, generation);
+      }
+    } else {
+      finishCall(call.status, call.type);
+    }
+  }
+
+  async function ensureSignalChannel(call, generation = accountGeneration) {
+    if (signalCallId === call.id && signalSubscribed) return;
+    if (signalSubscriptionPromise && signalSubscribingCallId === call.id) return signalSubscriptionPromise;
+    const subscription = subscribeSignal(call, currentUserId, generation);
+    signalSubscriptionPromise = subscription;
+    signalSubscribingCallId = call.id;
+    try {
+      await subscription;
+      signalReconnectAttempts = 0;
+    } catch (error) {
+      if (generation !== accountGeneration || activeCall?.id !== call.id) return;
+      console.error('Private call signaling channel could not be established.', error);
+      statusElement.textContent = 'Appel en attente · signalisation privée indisponible';
+      scheduleSignalReconnect(call, generation);
+    } finally {
+      if (signalSubscriptionPromise === subscription) {
+        signalSubscriptionPromise = null;
+        signalSubscribingCallId = null;
+      }
+    }
+  }
+
+  async function handleCallChange(payload, userId, generation) {
+    if (generation !== accountGeneration || userId !== currentUserId) return;
+    const row = payload?.new || payload?.old;
+    const call = normalizeCallRow(row);
+    if (!call || !isParticipant(call, userId)) return;
+    if ((call.callerId === userId && localOutboundCallPending
+      && call.calleeId === partnerUserId && call.type === 'audio')
+      || (call.calleeId === userId && pendingLocalAcceptCallId === call.id)) {
+      locallyAuthorizedCallIds.add(call.id);
+    }
+    if (activeCall?.id === call.id
+      || (call.status === 'ringing' && (call.calleeId === userId || call.callerId === userId))) {
+      setCallFromServer(call, generation);
+    }
+  }
+
+  async function processExistingCalls(client, userId, generation) {
+    const [incomingResult, outgoingResult] = await Promise.all([
+      client.from('calls').select('*').eq('callee_id', userId).in('status', ['ringing', 'accepted']),
+      client.from('calls').select('*').eq('caller_id', userId).in('status', ['ringing', 'accepted'])
+    ]);
+    if (incomingResult.error) throw incomingResult.error;
+    if (outgoingResult.error) throw outgoingResult.error;
+    if (generation !== accountGeneration || userId !== currentUserId || activeCall) return;
+    const rows = [...(incomingResult.data || []), ...(outgoingResult.data || [])]
+      .map(normalizeCallRow)
+      .filter(call => call && isParticipant(call, userId))
+      .sort((left, right) => String(right.createdAt || '').localeCompare(String(left.createdAt || '')));
+    if (rows[0]) setCallFromServer(rows[0], generation);
+  }
+
+  function scheduleCallsReconnect(userId, generation) {
+    if (callsReconnectTimer !== null || generation !== accountGeneration) return;
+    if (callsReconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      console.error('Call Realtime reconnection stopped after repeated failures.');
+      return;
+    }
+    callsReconnectAttempts += 1;
+    const delay = Math.min(1000 * (2 ** (callsReconnectAttempts - 1)), 30_000);
+    callsReconnectTimer = window.setTimeout(() => {
+      callsReconnectTimer = null;
+      if (userId === currentUserId && generation === accountGeneration) void subscribeToCalls(userId, generation);
+    }, delay);
+  }
+
+  async function subscribeToCalls(userId, generation = accountGeneration) {
+    if (callsChannel && callsChannelUserId === userId) return callsSubscriptionPromise || true;
+    if (callsSubscriptionPromise && callsChannelUserId === userId) return callsSubscriptionPromise;
+    const client = window.supabaseClient;
+    if (!client?.channel || generation !== accountGeneration || userId !== currentUserId) return false;
+
+    let cancelSubscription = null;
+    const subscribePromise = new Promise((resolve, reject) => {
+      let settled = false;
+      let candidate;
+      const cancel = () => {
+        if (settled) return;
+        settled = true;
+        if (callsSubscriptionTimeout !== null) window.clearTimeout(callsSubscriptionTimeout);
+        callsSubscriptionTimeout = null;
+        resolve(false);
+      };
+      cancelSubscription = cancel;
+      callsSubscriptionCancel = cancelSubscription;
+      try {
+        candidate = client.channel(`calls:${userId}`)
+          .on('postgres_changes', {
+            event: '*',
+            schema: 'public',
+            table: 'calls'
+          }, payload => {
+            void handleCallChange(payload, userId, generation);
+          });
+        callsChannel = candidate;
+        callsChannelUserId = userId;
+        callsSubscriptionTimeout = window.setTimeout(() => {
+          if (callsChannel !== candidate || settled) return;
+          settled = true;
+          callsSubscriptionCancel = null;
+          callsSubscriptionTimeout = null;
+          callsChannel = null;
+          callsChannelUserId = null;
+          void removeRealtimeChannel(candidate).finally(() => {
+            reject(new Error('L’abonnement Realtime des appels a expiré.'));
+            scheduleCallsReconnect(userId, generation);
+          });
+        }, SUBSCRIPTION_TIMEOUT_MS);
+        candidate.subscribe(subscriptionStatus => {
+          if (callsChannel !== candidate || generation !== accountGeneration) return;
+          if (subscriptionStatus === 'SUBSCRIBED') {
+            callsReconnectAttempts = 0;
+            if (callsSubscriptionTimeout !== null) window.clearTimeout(callsSubscriptionTimeout);
+            callsSubscriptionTimeout = null;
+            if (!settled) {
+              settled = true;
+              callsSubscriptionCancel = null;
+              resolve(true);
+              void processExistingCalls(client, userId, generation).catch(error => {
+                if (generation === accountGeneration) console.error('Could not restore pending calls.', error);
+              });
+            }
+          } else if (['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(subscriptionStatus)) {
+            if (callsSubscriptionTimeout !== null) window.clearTimeout(callsSubscriptionTimeout);
+            callsSubscriptionTimeout = null;
+            callsChannel = null;
+            callsChannelUserId = null;
+            void removeRealtimeChannel(candidate).finally(() => {
+              if (!settled) {
+                settled = true;
+                callsSubscriptionCancel = null;
+                reject(new Error('L’abonnement Realtime des appels a échoué.'));
+              }
+              scheduleCallsReconnect(userId, generation);
+            });
+          }
+        });
+      } catch (error) {
+        if (candidate) void removeRealtimeChannel(candidate);
+        callsSubscriptionCancel = null;
+        reject(error);
+      }
+    });
+    callsSubscriptionPromise = subscribePromise;
+    try {
+      return await subscribePromise;
+    } finally {
+      if (callsSubscriptionPromise === subscribePromise) callsSubscriptionPromise = null;
+      if (callsSubscriptionCancel === cancelSubscription) callsSubscriptionCancel = null;
+    }
+  }
+
+  async function cleanupAccountState() {
+    accountGeneration += 1;
+    window.clearTimeout(mediaFailureEndTimer);
+    mediaFailureEndTimer = null;
+    stopWebRtcResources();
+    const oldCallsChannel = callsChannel;
+    callsChannel = null;
+    callsChannelUserId = null;
+    callsSubscriptionCancel?.();
+    callsSubscriptionCancel = null;
+    callsSubscriptionPromise = null;
+    if (callsSubscriptionTimeout !== null) window.clearTimeout(callsSubscriptionTimeout);
+    if (callsReconnectTimer !== null) window.clearTimeout(callsReconnectTimer);
+    if (accountReconnectTimer !== null) window.clearTimeout(accountReconnectTimer);
+    callsSubscriptionTimeout = null;
+    callsReconnectTimer = null;
+    accountReconnectTimer = null;
+    callsReconnectAttempts = 0;
+    accountReconnectAttempts = 0;
+    window.clearTimeout(ringingTimer);
+    ringingTimer = null;
+    try {
+      await unsubscribeSignal();
+    } catch (error) {
+      console.error('Private call channel cleanup failed during account transition.', error);
+    }
+    if (oldCallsChannel) {
+      try {
+        await removeRealtimeChannel(oldCallsChannel);
+      } catch (error) {
+        console.error('Call updates channel cleanup failed during account transition.', error);
+      }
+    }
+    currentUserId = null;
+    partnerUserId = null;
+    coupleId = null;
+    activeCall = null;
+    locallyAuthorizedCallIds.clear();
+    localOutboundCallPending = false;
+    pendingLocalAcceptCallId = null;
+    mediaFailureCallId = null;
+    mediaFailureMessage = null;
+    locallyStoppedCallId = null;
+    seenIncomingIds = new Set();
+    callActionInFlight = false;
+    window.clearInterval(durationTimer);
+    durationTimer = null;
+    if (!screen.hidden) screen.hidden = true;
+  }
+
+  async function connectAccount(session) {
+    const sessionUserId = session?.user?.id;
+    if (!sessionUserId || window.CarnetAuth?.isGuestMode?.()) {
+      await cleanupAccountState();
+      return;
+    }
+    if (currentUserId && currentUserId !== sessionUserId) await cleanupAccountState();
+    if (currentUserId === sessionUserId && callsChannelUserId === sessionUserId) return;
+    const generation = accountGeneration;
+    try {
+      const verified = await getVerifiedSession(sessionUserId);
+      if (generation !== accountGeneration) return;
+      currentUserId = verified.userId;
+      const resolved = await resolvePartner(verified.client, verified.userId, generation);
+      if (generation !== accountGeneration) return;
+      partnerUserId = resolved.partnerId;
+      coupleId = resolved.coupleId;
+      await subscribeToCalls(verified.userId, generation);
+      accountReconnectAttempts = 0;
+      if (accountReconnectTimer !== null) window.clearTimeout(accountReconnectTimer);
+      accountReconnectTimer = null;
+    } catch (error) {
+      if (generation !== accountGeneration) return;
+      console.error('Call services could not initialize.', error);
+      if (callsChannelUserId === sessionUserId) {
+        const previous = callsChannel;
+        callsChannel = null;
+        callsChannelUserId = null;
+        if (previous) await removeRealtimeChannel(previous);
+      }
+      if (currentUserId === sessionUserId && accountReconnectTimer === null
+        && accountReconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
+        accountReconnectAttempts += 1;
+        const delay = Math.min(1000 * (2 ** (accountReconnectAttempts - 1)), 30_000);
+        accountReconnectTimer = window.setTimeout(() => {
+          accountReconnectTimer = null;
+          if (currentUserId === sessionUserId && generation === accountGeneration) void connectAccount(session);
+        }, delay);
+      }
+    }
+  }
+
+  function finishCall(callStatus, callType = type) {
+    const finishedCallId = activeCall?.id || null;
+    const callFailure = finishedCallId && mediaFailureCallId === finishedCallId
+      ? mediaFailureMessage
+      : null;
+    window.clearTimeout(ringingTimer);
+    ringingTimer = null;
+    window.clearTimeout(mediaFailureEndTimer);
+    mediaFailureEndTimer = null;
+    if (startedAt !== null) updateDuration();
+    clearCallTimers();
+    stopWebRtcResources(finishedCallId);
+    if (finishedCallId) locallyAuthorizedCallIds.delete(finishedCallId);
+    const terminalLabels = {
+      rejected: 'Appel refusé',
+      cancelled: 'Appel annulé',
+      missed: 'Appel manqué',
+      ended: 'Appel terminé',
+      failed: 'L’appel a échoué'
+    };
+    const nextState = callStatus === 'failed' || callFailure ? 'failed' : 'ended';
+    setUiState(nextState, callType, callFailure || terminalLabels[callStatus] || 'Appel terminé');
+    void unsubscribeSignal().catch(error => console.error('Could not close the private call channel.', error));
+    activeCall = null;
+  }
+
+  async function invokeCallRpc(functionName, parameters, userId, generation) {
+    const client = window.supabaseClient;
+    const { data, error } = await client.rpc(functionName, parameters);
+    if (error) throw error;
+    if (generation !== accountGeneration || userId !== currentUserId) {
+      throw new Error('Le compte actif a changé.');
+    }
+    return data;
+  }
+
+  async function startCall(callType) {
+    if (callActionInFlight || activeCall) return;
+    callActionInFlight = true;
+    let callId = null;
+    let operationGeneration = accountGeneration;
+    try {
+      if (callType !== 'audio') throw new TypeError('Seuls les appels audio sont disponibles pour le moment.');
+      microphoneMuted = false;
+      renderMicrophoneState();
+      mediaFailureCallId = null;
+      mediaFailureMessage = null;
+      locallyStoppedCallId = null;
+      const { client, userId } = await getVerifiedSession();
+      if (currentUserId && currentUserId !== userId) await cleanupAccountState();
+      if (!currentUserId) currentUserId = userId;
+      const generation = accountGeneration;
+      operationGeneration = generation;
+      const resolved = await resolvePartner(client, userId, generation);
+      if (generation !== accountGeneration || userId !== currentUserId) throw new Error('Le compte actif a changé.');
+      partnerUserId = resolved.partnerId;
+      coupleId = resolved.coupleId;
+      await subscribeToCalls(userId, generation);
+      if (generation !== accountGeneration || userId !== currentUserId) throw new Error('Le compte actif a changé.');
+
+      type = callType;
+      elapsedSeconds = 0;
+      startedAt = null;
+      setUiState('outgoing', callType);
+      localOutboundCallPending = true;
+      const result = await invokeCallRpc('start_call', {
+        p_callee_id: resolved.partnerId,
+        p_call_type: callType
+      }, userId, generation);
+      callId = callIdFromRpcResult(result);
+      if (!callId) throw new Error('Le serveur n’a pas renvoyé l’identifiant de l’appel.');
+      const call = await fetchCall(client, callId, userId, generation);
+      if (call.callerId !== userId || call.calleeId !== resolved.partnerId) {
+        throw new Error('Le serveur a renvoyé un appel qui ne correspond pas au partenaire associé.');
+      }
+      locallyAuthorizedCallIds.add(call.id);
+      setCallFromServer(call, generation);
+      dispatchAction('start', call.id);
+    } catch (error) {
+      if (operationGeneration !== accountGeneration) return;
+      let cancellationConfirmed = false;
+      if (callId && currentUserId) {
+        try {
+          await invokeCallRpc('cancel_call', { p_call_id: callId }, currentUserId, accountGeneration);
+          const cancelledCall = await fetchCall(window.supabaseClient, callId, currentUserId, accountGeneration);
+          if (cancelledCall.status === 'cancelled') {
+            finishCall('cancelled', cancelledCall.type);
+            cancellationConfirmed = true;
+          }
+        } catch (cancelError) {
+          console.error('The unconfirmed call could not be cancelled.', cancelError);
+        }
+      }
+      if (!cancellationConfirmed && activeCall?.callerId === currentUserId && activeCall.status === 'ringing') {
+        statusElement.textContent = 'Appel envoyé · confirmation serveur en attente';
+        console.error('The outgoing call response could not be confirmed.');
+      } else if (!cancellationConfirmed) {
+        showError('Impossible de confirmer le démarrage de l’appel. Vérifiez votre connexion puis réessayez.');
+      }
+    } finally {
+      localOutboundCallPending = false;
+      callActionInFlight = false;
+    }
+  }
+
+  async function performCallAction(functionName, parameterName, callId = activeCall?.id) {
+    if (!callId || callActionInFlight || !activeCall || activeCall.id !== callId) return;
+    if (functionName === 'accept_call' && activeCall.type !== 'audio') return;
+    callActionInFlight = true;
+    const generation = accountGeneration;
+    const userId = currentUserId;
+    if (functionName === 'accept_call') pendingLocalAcceptCallId = callId;
+    try {
+      const { client, userId: verifiedUserId } = await getVerifiedSession(userId);
+      if (verifiedUserId !== userId) throw new Error('La session du compte a changé.');
+      await invokeCallRpc(functionName, { [parameterName]: callId }, userId, generation);
+      const confirmed = await fetchCall(client, callId, userId, generation);
+      if (activeCall?.id !== callId || generation !== accountGeneration) return;
+      if (functionName === 'accept_call' && confirmed.status === 'accepted'
+        && confirmed.calleeId === userId) {
+        locallyAuthorizedCallIds.add(callId);
+      }
+      setCallFromServer(confirmed, generation);
+      if (confirmed.status === 'accepted') {
+        dispatchAction('accepted', callId);
+      } else if (['rejected', 'cancelled', 'missed', 'ended', 'failed'].includes(confirmed.status)) {
+        dispatchAction(confirmed.status, callId);
+      }
+    } catch (error) {
+      if (generation === accountGeneration && activeCall?.id === callId) {
+        statusElement.textContent = 'La mise à jour de l’appel n’a pas été confirmée. Vérifiez votre connexion.';
+        console.error(`Call RPC ${functionName} failed.`);
+      }
+    } finally {
+      if (pendingLocalAcceptCallId === callId) pendingLocalAcceptCallId = null;
+      if (generation === accountGeneration) callActionInFlight = false;
+    }
+  }
+
+  async function updateCurrentCallFromServer() {
+    if (!activeCall || !currentUserId) return;
+    const call = await fetchCall(window.supabaseClient, activeCall.id, currentUserId);
+    setCallFromServer(call);
+  }
+
+  async function closeScreen() {
+    clearCallTimers();
+    screen.hidden = true;
+    previousFocus?.focus?.();
+    previousFocus = null;
+  }
+
+  callMenu.addEventListener('click', event => {
+    const summary = event.target.closest('summary');
+    if (summary === callTrigger) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (callMenu.open && !callMenu.classList.contains('is-closing')) closeCallMenu();
+      else openCallMenu();
+      return;
+    }
+    const button = event.target.closest('button[data-call-type]');
+    if (button) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeCallMenu();
+      void startCall(button.dataset.callType);
+    }
+  });
+
+  screen.addEventListener('click', event => {
+    if (state === 'in-progress' && remoteAudio?.paused && remoteAudio.srcObject) {
+      const playback = remoteAudio.play?.();
+      void playback?.catch(() => {
+        statusElement.textContent = 'Le son entrant est bloqué par le navigateur.';
+      });
+    }
+    const button = event.target.closest('button[data-call-action]');
+    if (!button) return;
+    switch (button.dataset.callAction) {
+      case 'accept':
+        void performCallAction('accept_call', 'p_call_id');
+        break;
+      case 'reject':
+        void performCallAction('reject_call', 'p_call_id');
+        break;
+      case 'hangup': {
+        void hangupActiveCall();
+        break;
+      }
+      case 'toggle-microphone':
+        void toggleMicrophone();
+        break;
+      default:
+        break;
+    }
+  });
+
+  returnButton.addEventListener('click', () => { void closeScreen(); });
+  document.addEventListener('click', event => {
+    if (!callMenu.contains(event.target)) closeCallMenu();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !callMenu.open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeCallMenu();
+    callTrigger.focus();
+  }, true);
+  const repositionCallMenu = () => {
+    if (callMenu.open && !callMenu.classList.contains('is-closing')) positionCallMenu();
+  };
+  window.addEventListener('resize', repositionCallMenu);
+  window.addEventListener('offline', handleNetworkOffline);
+  document.addEventListener('scroll', repositionCallMenu, true);
+
+  window.addEventListener('carnet:supabase-authenticated', event => {
+    void connectAccount(event.detail?.session);
+  });
+  authSubscription = window.supabaseClient?.auth?.onAuthStateChange?.((event, session) => {
+    if (event === 'SIGNED_OUT' || !session?.user?.id) {
+      void cleanupAccountState();
+      return;
+    }
+    if (currentUserId && session.user.id !== currentUserId) void cleanupAccountState();
+    if (['SIGNED_IN', 'INITIAL_SESSION', 'TOKEN_REFRESHED', 'USER_UPDATED'].includes(event)) {
+      if (currentUserId === session.user.id && callsChannelUserId === session.user.id) return;
+      window.setTimeout(() => { void connectAccount(session); }, 0);
+    }
+  });
+
+  window.CarnetCalls = Object.freeze({
+    begin: startCall,
+    close: closeScreen,
+    refresh: updateCurrentCallFromServer,
+    sendSignal,
+    onSignal,
+    getState: () => ({ state, type, callId: activeCall?.id || null }),
+    async cleanup() {
+      if (authSubscription?.subscription) await authSubscription.subscription.unsubscribe();
+      window.removeEventListener?.('offline', handleNetworkOffline);
+      await cleanupAccountState();
+    }
+  });
+})();

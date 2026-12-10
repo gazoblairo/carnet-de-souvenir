@@ -14715,3 +14715,502 @@ html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
     font-size: .67rem;
   }
 }
+
+/* Call interface */
+#messages .messages-call-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+#messages .messages-call-menu > summary {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  width: 46px;
+  height: 46px;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--primary) 48%, var(--border));
+  border-radius: 50%;
+  background: linear-gradient(145deg,
+    color-mix(in srgb, var(--bg-card) 84%, #fff 16%),
+    color-mix(in srgb, var(--primary) 18%, var(--bg-card)));
+  color: var(--primary-dark);
+  cursor: pointer;
+  list-style: none;
+  box-shadow:
+    0 5px 13px color-mix(in srgb, var(--primary) 20%, transparent),
+    0 2px 4px rgba(20, 12, 28, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    color 180ms ease, background 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+#messages .messages-call-menu > summary::after {
+  position: absolute;
+  z-index: -1;
+  border: 1px solid color-mix(in srgb, var(--primary) 40%, transparent);
+  border-radius: inherit;
+  content: "";
+  inset: -4px;
+  pointer-events: none;
+  animation: messages-call-halo 3.8s ease-out infinite;
+}
+
+#messages .messages-call-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+#messages .messages-call-menu > summary svg {
+  width: 21px;
+  height: 21px;
+  filter: drop-shadow(0 1px 1px rgba(255, 255, 255, 0.48));
+  transition: transform 180ms ease;
+}
+
+#messages .messages-call-menu > summary:hover,
+#messages .messages-call-menu[open] > summary {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--primary) 68%, var(--border));
+  background: linear-gradient(145deg,
+    color-mix(in srgb, var(--primary-light) 38%, var(--bg-card)),
+    color-mix(in srgb, var(--primary) 28%, var(--bg-card)));
+  color: var(--primary-dark);
+  box-shadow:
+    0 8px 18px color-mix(in srgb, var(--primary) 27%, transparent),
+    0 3px 6px rgba(20, 12, 28, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.84);
+}
+
+#messages .messages-call-menu > summary:hover svg,
+#messages .messages-call-menu[open] > summary svg {
+  transform: rotate(-8deg) scale(1.04);
+}
+
+#messages .messages-call-menu > summary:active {
+  transform: translateY(0) scale(0.95);
+  box-shadow: 0 2px 7px color-mix(in srgb, var(--primary) 20%, transparent), inset 0 1px 2px rgba(20, 12, 28, 0.12);
+}
+
+#messages .messages-call-menu > summary:focus-visible,
+.messages-call-options button:focus-visible,
+.call-control:focus-visible,
+.call-return-button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--primary) 58%, transparent);
+  outline-offset: 3px;
+}
+
+#messages .messages-call-options {
+  position: absolute;
+  z-index: 8;
+  top: calc(100% + 0.65rem);
+  right: 0;
+  display: grid;
+  width: min(244px, calc(100vw - 1.25rem));
+  gap: 0.32rem;
+  padding: 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--primary) 21%, var(--border));
+  border-radius: 19px;
+  background: color-mix(in srgb, var(--bg-card) 90%, transparent);
+  box-shadow: 0 18px 42px rgba(28, 18, 38, 0.2), 0 4px 12px rgba(28, 18, 38, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.54);
+  -webkit-backdrop-filter: blur(20px) saturate(1.25);
+  backdrop-filter: blur(20px) saturate(1.25);
+  opacity: 0;
+  transform: translateY(-7px) scale(0.97);
+  transform-origin: top right;
+  transition: opacity 160ms ease, transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s linear 180ms;
+  visibility: hidden;
+}
+
+#messages .messages-call-menu[open] > .messages-call-options {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition-delay: 0s;
+  visibility: visible;
+}
+
+#messages .messages-call-menu.is-closing > .messages-call-options {
+  opacity: 0;
+  transform: translateY(-5px) scale(0.98);
+  transition: opacity 140ms ease, transform 150ms ease, visibility 0s linear 150ms;
+  visibility: visible;
+}
+
+#messages .messages-call-menu.opens-upward > .messages-call-options {
+  top: auto;
+  right: 0;
+  bottom: calc(100% + 0.65rem);
+  transform-origin: bottom right;
+}
+
+#messages .messages-call-options button {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 0.72rem;
+  min-height: 60px;
+  padding: 0.55rem 0.62rem;
+  border: 0;
+  border-radius: 13px;
+  background: linear-gradient(100deg, transparent, color-mix(in srgb, var(--primary) 3%, transparent));
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  transition: transform 160ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+
+#messages .messages-call-options button:hover {
+  transform: translateX(2px);
+  background: linear-gradient(100deg, color-mix(in srgb, var(--primary) 12%, transparent), color-mix(in srgb, var(--secondary) 8%, transparent));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+
+#messages .messages-call-options button:active {
+  transform: scale(0.98);
+}
+
+#messages .messages-call-options button:disabled,
+#messages .messages-call-options button:disabled:hover {
+  transform: none;
+  background: transparent;
+  box-shadow: none;
+  cursor: not-allowed;
+  opacity: 0.56;
+}
+
+#messages .messages-call-option-icon {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--primary) 21%, var(--border));
+  border-radius: 13px;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--primary) 17%, var(--bg-card)), color-mix(in srgb, var(--secondary) 9%, var(--bg-card)));
+  color: var(--primary-dark);
+  box-shadow: 0 3px 8px color-mix(in srgb, var(--primary) 12%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+#messages .messages-call-option-icon--video {
+  border-color: color-mix(in srgb, var(--secondary) 25%, var(--border));
+  background: linear-gradient(145deg, color-mix(in srgb, var(--secondary) 18%, var(--bg-card)), color-mix(in srgb, var(--primary) 10%, var(--bg-card)));
+  color: var(--secondary);
+}
+
+#messages .messages-call-option-icon svg {
+  width: 21px;
+  height: 21px;
+}
+
+#messages .messages-call-option-copy {
+  display: grid;
+  gap: 0.12rem;
+}
+
+#messages .messages-call-option-copy strong {
+  font-size: 0.88rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+#messages .messages-call-option-copy small {
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  line-height: 1.25;
+}
+
+.call-screen[hidden],
+.call-video-stage[hidden],
+.call-controls[hidden],
+.call-incoming-controls[hidden],
+.call-return-button[hidden],
+.call-control[hidden],
+.call-duration[hidden] {
+  display: none;
+}
+
+.call-screen {
+  position: fixed;
+  z-index: 1200;
+  inset: 0;
+  display: grid;
+  overflow: auto;
+  place-items: center;
+  padding: max(1.25rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right)) max(1.25rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+  background: rgba(25, 16, 31, 0.76);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+
+.call-screen-card {
+  display: flex;
+  width: min(100%, 520px);
+  min-height: min(650px, calc(100dvh - 2.5rem));
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2rem;
+  overflow: hidden;
+  padding: clamp(1.5rem, 5vw, 3rem);
+  border: 1px solid var(--border);
+  border-radius: 30px;
+  background: var(--bg-card);
+  box-shadow: var(--shadow-lg);
+  color: var(--text);
+  text-align: center;
+}
+
+.call-partner {
+  display: grid;
+  justify-items: center;
+  gap: 0.65rem;
+}
+
+.call-partner > img {
+  width: 104px;
+  height: 104px;
+  margin-bottom: 0.5rem;
+  border: 3px solid color-mix(in srgb, var(--primary) 44%, transparent);
+  border-radius: 50%;
+  object-fit: cover;
+  box-shadow: 0 0 0 8px color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+.call-partner h1 {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: clamp(1.4rem, 5vw, 2rem);
+}
+
+.call-partner > p {
+  color: var(--text-muted);
+}
+
+.call-partner #callStatus {
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.call-partner .call-duration {
+  color: var(--text);
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+.call-remote-audio {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.call-controls,
+.call-incoming-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(0.75rem, 4vw, 1.25rem);
+}
+
+.call-control {
+  display: grid;
+  width: 68px;
+  height: 68px;
+  flex: 0 0 auto;
+  place-items: center;
+  align-content: center;
+  gap: 0.15rem;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--bg-card) 90%, var(--primary) 10%);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.call-control > span {
+  font-size: 1.35rem;
+}
+
+.call-control small {
+  font-size: 0.62rem;
+  line-height: 1;
+}
+
+.call-control[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 20%, var(--bg-card));
+}
+
+.call-control--hangup {
+  border-color: #df3f58;
+  background: #df3f58;
+  color: #fff;
+}
+
+.call-control--answer {
+  border-color: #25885f;
+  background: #25885f;
+  color: #fff;
+}
+
+.call-return-button {
+  min-height: 44px;
+  padding: 0.7rem 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 14%, var(--bg-card));
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+}
+
+.call-video-stage {
+  position: relative;
+  width: 100%;
+  min-height: 220px;
+  flex: 1 1 280px;
+  overflow: hidden;
+  border-radius: 22px;
+  background: #17131d;
+}
+
+.call-remote-video,
+.call-remote-video img,
+.call-remote-video video {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+}
+
+.call-remote-video img,
+.call-remote-video video {
+  object-fit: cover;
+}
+
+.call-remote-video img {
+  opacity: 0.42;
+}
+
+.call-remote-video video:not([hidden]) {
+  z-index: 1;
+}
+
+.call-video-placeholder {
+  position: absolute;
+  z-index: 2;
+  inset: auto 0 0;
+  padding: 2rem 1rem 1rem;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.76));
+  color: #fff;
+  font-size: 0.8rem;
+}
+
+.call-local-video {
+  position: absolute;
+  z-index: 3;
+  right: 0.8rem;
+  bottom: 0.8rem;
+  display: grid;
+  width: clamp(88px, 26%, 132px);
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 14px;
+  background: #302a38;
+  color: #fff;
+  font-size: 0.72rem;
+}
+
+.call-local-video video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+[data-theme="dark"] #messages .messages-call-options {
+  border-color: rgba(255, 143, 177, 0.22);
+  background: rgba(31, 24, 42, 0.94);
+  box-shadow: 0 20px 46px rgba(0, 0, 0, 0.4), 0 4px 12px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+[data-theme="dark"] #messages .messages-call-menu > summary {
+  border-color: rgba(255, 143, 177, 0.45);
+  background: linear-gradient(145deg, rgba(255, 143, 177, 0.2), rgba(182, 146, 255, 0.14));
+  color: #ffaec8;
+  box-shadow: 0 6px 16px rgba(255, 94, 138, 0.17), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+[data-theme="dark"] #messages .messages-call-menu > summary:hover,
+[data-theme="dark"] #messages .messages-call-menu[open] > summary {
+  background: linear-gradient(145deg, rgba(255, 143, 177, 0.31), rgba(182, 146, 255, 0.22));
+  color: #ffd2e0;
+}
+
+[data-theme="dark"] #messages .messages-call-option-icon {
+  border-color: rgba(255, 143, 177, 0.2);
+  background: linear-gradient(145deg, rgba(255, 143, 177, 0.16), rgba(182, 146, 255, 0.12));
+  color: #ffaec8;
+}
+
+[data-theme="dark"] #messages .messages-call-option-icon--video {
+  border-color: rgba(182, 146, 255, 0.25);
+  background: linear-gradient(145deg, rgba(182, 146, 255, 0.2), rgba(255, 143, 177, 0.1));
+  color: #cbb0ff;
+}
+
+[data-theme="dark"] .call-screen-card {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: linear-gradient(145deg, #211a2b, #17131f);
+}
+
+@media (max-width: 560px) {
+  #messages .messages-call-menu > summary {
+    width: 42px;
+    height: 42px;
+  }
+
+  .call-screen {
+    padding: max(0.5rem, env(safe-area-inset-top)) max(0.5rem, env(safe-area-inset-right)) max(0.5rem, env(safe-area-inset-bottom)) max(0.5rem, env(safe-area-inset-left));
+  }
+
+  .call-screen-card {
+    width: 100%;
+    min-height: calc(100dvh - 1rem);
+    gap: 1.5rem;
+    padding: 1.25rem;
+    border-radius: 24px;
+  }
+
+  .call-video-stage {
+    min-height: 180px;
+  }
+}
+
+@media (max-width: 360px) {
+  .call-control {
+    width: 60px;
+    height: 60px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #messages .messages-call-menu > summary,
+  #messages .messages-call-menu > summary::after,
+  #messages .messages-call-menu > summary svg,
+  #messages .messages-call-options,
+  #messages .messages-call-options button {
+    animation: none;
+    transition: none;
+  }
+}
+
+@keyframes messages-call-halo {
+  0% { opacity: 0; transform: scale(0.94); }
+  18% { opacity: 0.46; }
+  72%, 100% { opacity: 0; transform: scale(1.13); }
+}
