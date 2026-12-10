@@ -21,6 +21,8 @@ function makeElement(id, document) {
     dataset: {},
     style: {},
     attributes: {},
+    children: [],
+    parent: null,
     listeners,
     classList: {
       add: (...names) => names.forEach(name => classes.add(name)),
@@ -34,6 +36,21 @@ function makeElement(id, document) {
     },
     setAttribute(name, value) { this.attributes[name] = String(value); },
     getAttribute(name) { return this.attributes[name] ?? null; },
+    appendChild(child) { this.children.push(child); child.parent = this; return child; },
+    insertBefore(child, reference) {
+      const index = this.children.indexOf(reference);
+      if (index === -1) return this.appendChild(child);
+      this.children.splice(index, 0, child);
+      child.parent = this;
+      return child;
+    },
+    get parentNode() { return this.parent; },
+    remove() {
+      if (!this.parent) return;
+      this.parent.children = this.parent.children.filter(child => child !== this);
+      this.parent = null;
+    },
+    select() {},
     play() {
       this.playCount += 1;
       this.paused = false;
@@ -116,11 +133,20 @@ function createHarness({
   const peerConnections = [];
   const localStreams = [];
   const mediaDeviceConstraints = [];
+  const clipboardWrites = [];
   const windowListeners = new Map();
   const documentListeners = new Map();
+  const createdElements = [];
   const document = {
     elements: new Map(),
     activeElement: null,
+    createElement(tagName) {
+      const element = makeElement(`created-${createdElements.length + 1}`, this);
+      element.tagName = tagName.toUpperCase();
+      element.value = '';
+      createdElements.push(element);
+      return element;
+    },
     addEventListener(name, callback, options) {
       const callbacks = documentListeners.get(name) || [];
       callbacks.push({ callback, options });
@@ -133,15 +159,24 @@ function createHarness({
     'callScreen', 'messages-call-menu', 'messagesCallTrigger', 'messagesCallOptions', 'callStatus',
     'callDuration', 'callPartnerName', 'callPartnerPhoto', 'callPartnerAvatar', 'callVideoStage',
     'callControls', 'callIncomingControls', 'callReturnButton', 'callMicrophone', 'callCamera',
-    'callHangup', 'callAccept', 'callRemoteAudio', 'messagesPartnerName', 'messagePartnerAvatar'
+    'callHangup', 'callAccept', 'callRemoteAudio', 'messagesPartnerName', 'messagePartnerAvatar',
+    'call-screen-card', 'call-partner'
   ];
   for (const id of ids) document.elements.set(id, makeElement(id, document));
   const screen = document.elements.get('callScreen');
+  const card = document.elements.get('call-screen-card');
+  const callPartner = document.elements.get('call-partner');
+  screen.appendChild(card);
+  card.appendChild(callPartner);
+  for (const id of ['callPartnerPhoto', 'callPartnerName', 'callStatus', 'callDuration']) {
+    callPartner.appendChild(document.elements.get(id));
+  }
   const microphoneLabel = { textContent: 'Micro actif' };
   document.elements.get('callMicrophone').querySelector = selector => (
     selector === 'small' ? microphoneLabel : null
   );
   screen.querySelector = selector => {
+    if (selector === '.call-screen-card') return document.elements.get('call-screen-card');
     if (selector.includes('accept')) return document.elements.get('callAccept');
     if (selector.includes('hangup')) return document.elements.get('callHangup');
     if (selector.includes('call-return-button')) return document.elements.get('callReturnButton');
@@ -355,7 +390,8 @@ function createHarness({
         localStreams.push(stream);
         return stream;
       }
-    }
+    },
+    clipboard: { async writeText(text) { clipboardWrites.push(text); } }
   };
   window.RTCPeerConnection = FakeRTCPeerConnection;
   window.MediaStream = FakeMediaStream;
@@ -391,7 +427,7 @@ function createHarness({
   return {
     window, document, client, calls, rpcCalls, channels, removedChannels, consoleErrors,
     callStartDiagnostics, callsSubscriptionDiagnostics,
-    peerConnections, localStreams, mediaDeviceConstraints,
+    peerConnections, localStreams, mediaDeviceConstraints, createdElements, clipboardWrites,
     microphoneLabel,
     get callRowReadCount() { return callRowReadCount; },
     clickAction, get authCallback() { return authCallback; },
@@ -498,6 +534,42 @@ test('les échecs de souscription Postgres Changes gardent leur statut et empêc
   }
 });
 
+test('le diagnostic visible et copié contient uniquement les quatre champs d’erreur réels', async t => {
+  const privateMessage = 'private row detail and access_token=do-not-copy';
+  const harness = createHarness({
+    callsSubscriptionStatuses: ['CHANNEL_ERROR'],
+    callsSubscriptionError: Object.assign(new Error(privateMessage), { code: '42501' })
+  });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('audio');
+
+  const panel = harness.createdElements.find(element => element.id === 'callRealtimeDiagnostic');
+  const fields = harness.createdElements.find(element => element.id === 'callRealtimeDiagnosticFields');
+  const copyButton = harness.createdElements.find(element => element.id === 'callRealtimeDiagnosticCopy');
+  assert.ok(panel && !panel.hidden);
+  const callPartner = harness.document.elements.get('call-partner');
+  assert.equal(harness.document.getElementById('callScreen').hidden, false);
+  assert.equal(panel.parent, callPartner);
+  assert.equal(callPartner.children.indexOf(panel), callPartner.children.indexOf(harness.document.getElementById('callDuration')) - 1);
+  assert.equal(panel.open, true);
+  const diagnostic = JSON.parse(fields.textContent);
+  assert.deepEqual(Object.keys(diagnostic), ['status', 'code', 'errorName', 'category']);
+  assert.deepEqual(diagnostic, {
+    status: 'CHANNEL_ERROR',
+    code: '42501',
+    errorName: 'Error',
+    category: 'permission_denied'
+  });
+  assert.equal(fields.textContent.includes(privateMessage), false);
+
+  await copyButton.listeners.get('click')[0]();
+  assert.equal(harness.clipboardWrites.length, 1);
+  assert.equal(harness.clipboardWrites[0], fields.textContent);
+  assert.deepEqual(Object.keys(JSON.parse(harness.clipboardWrites[0])), [
+    'status', 'code', 'errorName', 'category'
+  ]);
+});
+
 test('le timeout local de confirmation est distinct de TIMED_OUT et ne lance pas start_call', async t => {
   const harness = createHarness({
     callsSubscriptionStatuses: [],
@@ -509,6 +581,10 @@ test('le timeout local de confirmation est distinct de TIMED_OUT et ne lance pas
   assert.equal(harness.callStartDiagnostics[0].realtimeStatus, 'LOCAL_TIMEOUT');
   assert.equal(harness.callsSubscriptionDiagnostics[0].status, 'LOCAL_TIMEOUT');
   assert.match(harness.document.getElementById('callStatus').textContent, /20 secondes/);
+  const fields = harness.createdElements.find(element => element.id === 'callRealtimeDiagnosticFields');
+  assert.deepEqual(JSON.parse(fields.textContent), {
+    status: null, code: null, errorName: null, category: null
+  });
 });
 
 test('un refus de binding Postgres Changes est distingué d’une absence de changements de lignes', async t => {

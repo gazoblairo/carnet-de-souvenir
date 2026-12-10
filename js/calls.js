@@ -37,6 +37,9 @@
   const remoteAudio = document.getElementById('callRemoteAudio');
   const callName = document.getElementById('messagesPartnerName');
   const conversationPhoto = document.getElementById('messagePartnerAvatar');
+  let callsDiagnosticPanel = null;
+  let callsDiagnosticFields = null;
+  let callsDiagnosticCopyButton = null;
 
   let state = 'outgoing';
   let type = 'audio';
@@ -283,6 +286,133 @@
     return 'unclassified';
   }
 
+  function callsRealtimeErrorCategory(error) {
+    const message = typeof error?.message === 'string' ? error.message.toLowerCase() : '';
+    if (message.includes('mismatch between server and client bindings for postgres changes')) {
+      return 'postgres_binding_mismatch';
+    }
+    return error ? safeCallErrorCategory(error) : null;
+  }
+
+  function realtimeDiagnosticCode(error) {
+    const code = error?.code;
+    if (typeof code === 'number' && Number.isFinite(code)) return code;
+    return typeof code === 'string' && /^[A-Za-z0-9_.-]{1,32}$/.test(code) ? code : null;
+  }
+
+  function realtimeDiagnostic(status, error) {
+    const code = realtimeDiagnosticCode(error);
+    const errorName = typeof error?.name === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(error.name)
+      ? error.name
+      : null;
+    return {
+      status: ['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status) ? status : null,
+      code,
+      errorName,
+      category: callsRealtimeErrorCategory(error)
+    };
+  }
+
+  function createCallsDiagnosticPanel() {
+    const statusContainer = statusElement.parentNode;
+    if (!statusContainer?.insertBefore || typeof document.createElement !== 'function') return false;
+
+    callsDiagnosticPanel = document.createElement('details');
+    callsDiagnosticPanel.id = 'callRealtimeDiagnostic';
+    callsDiagnosticPanel.className = 'call-realtime-diagnostic';
+    callsDiagnosticPanel.setAttribute('role', 'region');
+    callsDiagnosticPanel.setAttribute('aria-label', 'Diagnostic de souscription Realtime');
+    Object.assign(callsDiagnosticPanel.style, {
+      width: '100%',
+      margin: '0.35rem 0 0',
+      padding: '0.85rem',
+      border: '1px solid var(--border-color, rgba(150, 150, 150, 0.35))',
+      borderRadius: '0.85rem',
+      background: 'var(--surface-color, rgba(120, 120, 120, 0.12))',
+      color: 'var(--text-color, inherit)',
+      textAlign: 'left'
+    });
+
+    const summary = document.createElement('summary');
+    summary.textContent = 'Diagnostic Realtime';
+    summary.style.cursor = 'pointer';
+    callsDiagnosticPanel.appendChild(summary);
+
+    callsDiagnosticFields = document.createElement('pre');
+    callsDiagnosticFields.id = 'callRealtimeDiagnosticFields';
+    callsDiagnosticFields.setAttribute('aria-live', 'polite');
+    Object.assign(callsDiagnosticFields.style, {
+      margin: '0.75rem 0',
+      maxWidth: '100%',
+      overflowX: 'auto',
+      whiteSpace: 'pre-wrap',
+      overflowWrap: 'anywhere',
+      fontSize: '0.8rem'
+    });
+    callsDiagnosticPanel.appendChild(callsDiagnosticFields);
+
+    callsDiagnosticCopyButton = document.createElement('button');
+    callsDiagnosticCopyButton.id = 'callRealtimeDiagnosticCopy';
+    callsDiagnosticCopyButton.type = 'button';
+    callsDiagnosticCopyButton.textContent = 'Copier les quatre champs';
+    callsDiagnosticCopyButton.addEventListener('click', async () => {
+      const text = callsDiagnosticFields.textContent;
+      try {
+        if (window.navigator?.clipboard?.writeText) {
+          try {
+            await window.navigator.clipboard.writeText(text);
+          } catch {
+            if (!copyDiagnosticFallback(text)) throw new Error('Clipboard unavailable.');
+          }
+        } else if (!copyDiagnosticFallback(text)) {
+          throw new Error('Clipboard unavailable.');
+        }
+        callsDiagnosticCopyButton.textContent = 'Diagnostic copié';
+      } catch {
+        callsDiagnosticCopyButton.textContent = 'Copie indisponible';
+      }
+    });
+
+    callsDiagnosticPanel.appendChild(callsDiagnosticCopyButton);
+    statusContainer.insertBefore(callsDiagnosticPanel, duration);
+    return true;
+  }
+
+  function copyDiagnosticFallback(text) {
+    if (typeof document.execCommand !== 'function') return false;
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    Object.assign(textarea.style, { position: 'fixed', opacity: '0', pointerEvents: 'none' });
+    const card = screen.querySelector('.call-screen-card');
+    if (!card?.appendChild) return false;
+    card.appendChild(textarea);
+    try {
+      textarea.select();
+      return document.execCommand('copy');
+    } finally {
+      textarea.remove();
+    }
+  }
+
+  function showCallsSubscriptionDiagnostic(diagnostic) {
+    if (!diagnostic) return;
+    if (!callsDiagnosticPanel && !createCallsDiagnosticPanel()) return;
+    callsDiagnosticFields.textContent = JSON.stringify({
+      status: diagnostic.status,
+      code: diagnostic.code,
+      errorName: diagnostic.errorName,
+      category: diagnostic.category
+    }, null, 2);
+    callsDiagnosticCopyButton.textContent = 'Copier les quatre champs';
+    callsDiagnosticPanel.open = true;
+    callsDiagnosticPanel.hidden = false;
+  }
+
+  function hideCallsSubscriptionDiagnostic() {
+    if (callsDiagnosticPanel) callsDiagnosticPanel.hidden = true;
+  }
+
   function callStartStageLabel(stage) {
     return ({
       'session validation': 'la vérification de session',
@@ -326,10 +456,8 @@
     error.realtimeErrorName = ['Error', 'TypeError', 'PostgrestError'].includes(cause?.name)
       ? cause.name
       : null;
-    error.realtimeCategory = typeof cause?.message === 'string'
-      && cause.message.toLowerCase().includes('mismatch between server and client bindings for postgres changes')
-      ? 'postgres_binding_mismatch'
-      : safeCallErrorCategory(cause);
+    error.realtimeCategory = callsRealtimeErrorCategory(cause);
+    error.realtimeDiagnostic = realtimeDiagnostic(status, cause);
     return error;
   }
 
@@ -340,6 +468,7 @@
       errorName: error?.realtimeErrorName || null,
       category: error?.realtimeCategory || safeCallErrorCategory(error)
     });
+    showCallsSubscriptionDiagnostic(error?.realtimeDiagnostic);
   }
 
   function callStartFailureMessage(stage, error) {
@@ -1423,6 +1552,7 @@
   async function startCall(callType) {
     if (callActionInFlight || activeCall) return;
     callActionInFlight = true;
+    hideCallsSubscriptionDiagnostic();
     let callId = null;
     let rpcResult = null;
     let stage = 'session validation';
@@ -1477,6 +1607,9 @@
       const diagnostic = stage === 'RPC response validation'
         ? { responseShape: rpcResultShape(rpcResult) }
         : {};
+      if (stage === 'Realtime subscription') {
+        showCallsSubscriptionDiagnostic(error?.realtimeDiagnostic);
+      }
       logCallStartFailure(stage, error, diagnostic);
       let cancellationConfirmed = false;
       if (callId && currentUserId) {
