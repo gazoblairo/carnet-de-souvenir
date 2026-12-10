@@ -1784,8 +1784,8 @@
       cancelSubscription = cancel;
       callsSubscriptionCancel = cancelSubscription;
       try {
-        // Postgres Changes uses the table publication/RLS, unlike the private call:<id> Broadcast channel.
-        candidate = client.channel(`calls:${userId}`)
+        // The channel is private for project policy; Postgres Changes still uses the table publication/RLS.
+        candidate = client.channel(`calls:${userId}`, { config: { private: true } })
           .on('postgres_changes', {
             event: '*',
             schema: 'public',

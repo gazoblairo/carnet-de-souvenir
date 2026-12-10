@@ -492,7 +492,7 @@ function emitSignal(channel, event, callId, senderId, payload = {}) {
   });
 }
 
-test('le démarrage utilise le partenaire vérifié et les paramètres RPC exacts', async t => {
+test('le démarrage utilise un canal calls privé, le partenaire vérifié et les paramètres exacts', async t => {
   const harness = createHarness();
   t.after(() => harness.window.CarnetCalls.cleanup());
   await harness.window.CarnetCalls.begin('audio');
@@ -506,7 +506,7 @@ test('le démarrage utilise le partenaire vérifié et les paramètres RPC exact
   assert.deepEqual(JSON.parse(JSON.stringify(signalChannel.options)), { config: { private: true } });
   const callsChannel = harness.channels.find(channel => channel.name === `calls:${harness.userId}`);
   assert.ok(callsChannel);
-  assert.equal(callsChannel.options, undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(callsChannel.options)), { config: { private: true } });
   assert.equal(callsChannel.handlers[0].type, 'postgres_changes');
   assert.deepEqual(JSON.parse(JSON.stringify(callsChannel.handlers[0].filter)), {
     event: '*', schema: 'public', table: 'calls'
@@ -843,6 +843,7 @@ test('un appel entrant est dédupliqué et l’acceptation exige la ligne confir
   harness.calls.set(row.id, row);
   const channel = harness.channels.find(item => item.name === `calls:${harness.userId}`);
   assert.ok(channel, JSON.stringify(harness.consoleErrors));
+  assert.deepEqual(JSON.parse(JSON.stringify(channel.options)), { config: { private: true } });
   channel.emit('postgres_changes', { new: row });
   channel.emit('postgres_changes', { new: row });
   assert.equal(harness.window.CarnetCalls.getState().state, 'incoming', JSON.stringify({
