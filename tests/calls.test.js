@@ -94,6 +94,10 @@ function createHarness({
   startResult = 'call-1',
   mediaPermissionError = null,
   shortIceTimers = false,
+  shortCallsSubscriptionTimeout = false,
+  callsSubscriptionStatuses = ['SUBSCRIBED'],
+  callsSubscriptionError = null,
+  callsSubscribeError = null,
   turnServers = null,
   callReadError = null
 } = {}) {
@@ -107,6 +111,7 @@ function createHarness({
   const removedChannels = [];
   const consoleErrors = [];
   const callStartDiagnostics = [];
+  const callsSubscriptionDiagnostics = [];
   let callRowReadCount = 0;
   const peerConnections = [];
   const localStreams = [];
@@ -218,7 +223,13 @@ function createHarness({
       on(type, filter, callback) { handlers.push({ type, filter, callback }); return this; },
       subscribe(callback) {
         subscriptions.push(callback);
-        callback('SUBSCRIBED');
+        if (name.startsWith('calls:') && callsSubscribeError) throw callsSubscribeError;
+        const statuses = name.startsWith('calls:')
+          ? callsSubscriptionStatuses
+          : ['SUBSCRIBED'];
+        for (const status of statuses) {
+          callback(status, status === 'CHANNEL_ERROR' ? callsSubscriptionError : undefined);
+        }
         return this;
       },
       async unsubscribe() { removedChannels.push(name); return 'ok'; },
@@ -330,9 +341,11 @@ function createHarness({
       windowListeners.set(name, callbacks);
     }
   };
-  window.setTimeout = shortIceTimers
-    ? (callback, delay, ...args) => setTimeout(callback, delay === 12_000 ? 1 : delay, ...args)
-    : setTimeout;
+  window.setTimeout = (callback, delay, ...args) => {
+    const shouldShorten = (shortIceTimers && delay === 12_000)
+      || (shortCallsSubscriptionTimeout && delay === 20_000);
+    return setTimeout(callback, shouldShorten ? 1 : delay, ...args);
+  };
   window.navigator = {
     mediaDevices: {
       async getUserMedia(constraints) {
@@ -355,6 +368,9 @@ function createHarness({
       error: (...args) => {
         consoleErrors.push(args.map(value => String(value)));
         if (args[0] === 'Call startup failed.') callStartDiagnostics.push(args[1]);
+        if (args[0] === 'Calls Postgres Changes subscription failed.') {
+          callsSubscriptionDiagnostics.push(args[1]);
+        }
       },
       warn() {}, log() {}
     },
@@ -374,7 +390,7 @@ function createHarness({
 
   return {
     window, document, client, calls, rpcCalls, channels, removedChannels, consoleErrors,
-    callStartDiagnostics,
+    callStartDiagnostics, callsSubscriptionDiagnostics,
     peerConnections, localStreams, mediaDeviceConstraints,
     microphoneLabel,
     get callRowReadCount() { return callRowReadCount; },
@@ -444,12 +460,80 @@ test('le démarrage utilise le partenaire vérifié et les paramètres RPC exact
   assert.equal(harness.window.CarnetCalls.getState().state, 'outgoing');
   const signalChannel = harness.channels.find(channel => channel.name === `call:${harness.callId}`);
   assert.deepEqual(JSON.parse(JSON.stringify(signalChannel.options)), { config: { private: true } });
-  assert.ok(harness.channels.some(channel => channel.name === `calls:${harness.userId}`));
+  const callsChannel = harness.channels.find(channel => channel.name === `calls:${harness.userId}`);
+  assert.ok(callsChannel);
+  assert.equal(callsChannel.options, undefined);
+  assert.equal(callsChannel.handlers[0].type, 'postgres_changes');
+  assert.deepEqual(JSON.parse(JSON.stringify(callsChannel.handlers[0].filter)), {
+    event: '*', schema: 'public', table: 'calls'
+  });
   harness.clickAction('hangup');
   await settle();
   assert.deepEqual(JSON.parse(JSON.stringify(harness.rpcCalls.at(-1))), {
     name: 'cancel_call', parameters: { p_call_id: harness.callId }
   });
+});
+
+test('les échecs de souscription Postgres Changes gardent leur statut et empêchent start_call', async t => {
+  for (const status of ['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED']) {
+    await t.test(status, async testContext => {
+      const error = status === 'CHANNEL_ERROR'
+        ? Object.assign(new Error('détail serveur non journalisable'), { code: '42501' })
+        : null;
+      const harness = createHarness({
+        callsSubscriptionStatuses: [status],
+        callsSubscriptionError: error
+      });
+      testContext.after(() => harness.window.CarnetCalls.cleanup());
+      await harness.window.CarnetCalls.begin('audio');
+      assert.equal(harness.rpcCalls.some(call => call.name === 'start_call'), false);
+      assert.equal(harness.callStartDiagnostics[0].realtimeStatus, status);
+      assert.equal(harness.callsSubscriptionDiagnostics[0].status, status);
+      assert.match(harness.document.getElementById('callStatus').textContent, new RegExp(status));
+      if (status === 'CHANNEL_ERROR') {
+        assert.match(harness.document.getElementById('callStatus').textContent, /42501/);
+        assert.equal(harness.consoleErrors.flat().join(' ').includes('détail serveur non journalisable'), false);
+      }
+    });
+  }
+});
+
+test('le timeout local de confirmation est distinct de TIMED_OUT et ne lance pas start_call', async t => {
+  const harness = createHarness({
+    callsSubscriptionStatuses: [],
+    shortCallsSubscriptionTimeout: true
+  });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('audio');
+  assert.equal(harness.rpcCalls.some(call => call.name === 'start_call'), false);
+  assert.equal(harness.callStartDiagnostics[0].realtimeStatus, 'LOCAL_TIMEOUT');
+  assert.equal(harness.callsSubscriptionDiagnostics[0].status, 'LOCAL_TIMEOUT');
+  assert.match(harness.document.getElementById('callStatus').textContent, /20 secondes/);
+});
+
+test('un refus de binding Postgres Changes est distingué d’une absence de changements de lignes', async t => {
+  const harness = createHarness({
+    callsSubscriptionStatuses: ['CHANNEL_ERROR'],
+    callsSubscriptionError: new Error('mismatch between server and client bindings for postgres changes')
+  });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('audio');
+  assert.equal(harness.rpcCalls.some(call => call.name === 'start_call'), false);
+  assert.equal(harness.callsSubscriptionDiagnostics[0].category, 'postgres_binding_mismatch');
+  assert.match(harness.document.getElementById('callStatus').textContent, /binding Postgres Changes/);
+});
+
+test('une exception du SDK pendant subscribe est diagnostiquée sans laisser le canal actif', async t => {
+  const harness = createHarness({
+    callsSubscriptionStatuses: [],
+    callsSubscribeError: Object.assign(new TypeError('secret SDK detail'), { code: 'SDK_ERROR' })
+  });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('audio');
+  assert.equal(harness.rpcCalls.some(call => call.name === 'start_call'), false);
+  assert.equal(harness.callStartDiagnostics[0].realtimeStatus, 'SUBSCRIBE_THROWN');
+  assert.equal(harness.callsSubscriptionDiagnostics[0].status, 'SUBSCRIBE_THROWN');
+  assert.equal(harness.consoleErrors.flat().join(' ').includes('secret SDK detail'), false);
 });
 
 test('une ligne complète retournée par start_call confirme l’appel sans dépendre d’un SELECT séparé', async t => {

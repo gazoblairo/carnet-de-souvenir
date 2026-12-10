@@ -312,9 +312,34 @@
       errorName: knownErrorNames.has(error?.name) ? error.name : 'Error',
       code: safeCallErrorCode(error),
       category: safeCallErrorCategory(error),
+      realtimeStatus: error?.realtimeStatus || null,
       ...extra
     };
     console.error('Call startup failed.', details);
+  }
+
+  function makeCallsSubscriptionError(status, cause = null) {
+    const error = new Error(`Postgres Changes subscription status: ${status}`);
+    error.name = 'RealtimeSubscriptionError';
+    error.realtimeStatus = status;
+    error.code = safeCallErrorCode(cause);
+    error.realtimeErrorName = ['Error', 'TypeError', 'PostgrestError'].includes(cause?.name)
+      ? cause.name
+      : null;
+    error.realtimeCategory = typeof cause?.message === 'string'
+      && cause.message.toLowerCase().includes('mismatch between server and client bindings for postgres changes')
+      ? 'postgres_binding_mismatch'
+      : safeCallErrorCategory(cause);
+    return error;
+  }
+
+  function logCallsSubscriptionFailure(status, error) {
+    console.error('Calls Postgres Changes subscription failed.', {
+      status,
+      code: safeCallErrorCode(error),
+      errorName: error?.realtimeErrorName || null,
+      category: error?.realtimeCategory || safeCallErrorCategory(error)
+    });
   }
 
   function callStartFailureMessage(stage, error) {
@@ -344,7 +369,26 @@
       return 'L’appel reçu du serveur ne correspond pas au partenaire associé à ce compte.';
     }
     if (stage === 'Realtime subscription') {
-      return 'L’abonnement Realtime des appels n’a pas été confirmé avant le démarrage.';
+      const codeHint = error?.code ? ` · code ${error.code}` : '';
+      switch (error?.realtimeStatus) {
+        case 'CHANNEL_ERROR':
+          if (error?.realtimeCategory === 'postgres_binding_mismatch') {
+            return `Le serveur Realtime a refusé le binding Postgres Changes de public.calls${codeHint}. Vérifiez la publication de la table et la correspondance des filtres.`;
+          }
+          return `Supabase a renvoyé CHANNEL_ERROR pour public.calls${codeHint}. Vérifiez la publication Realtime, les droits SELECT/RLS et l’état du service.`;
+        case 'TIMED_OUT':
+          return `Supabase n’a pas répondu à temps à la souscription public.calls (TIMED_OUT)${codeHint}.`;
+        case 'CLOSED':
+          return `Le canal Postgres Changes public.calls s’est fermé avant SUBSCRIBED (CLOSED)${codeHint}.`;
+        case 'LOCAL_TIMEOUT':
+          return `Aucune confirmation SUBSCRIBED pour public.calls après 20 secondes${codeHint}.`;
+        case 'NOT_CONFIRMED':
+          return `Le canal Postgres Changes public.calls n’est pas actif ; start_call n’a pas été lancé${codeHint}.`;
+        case 'SUBSCRIBE_THROWN':
+          return `Le SDK a levé une erreur en enregistrant Postgres Changes sur public.calls${codeHint}.`;
+        default:
+          return `L’abonnement Postgres Changes à public.calls a échoué${codeHint}. Consultez le diagnostic sécurisé dans la console.`;
+      }
     }
     const codeHint = code ? ` · code ${code}` : '';
     const categoryHint = ({
@@ -1122,8 +1166,24 @@
     const delay = Math.min(1000 * (2 ** (callsReconnectAttempts - 1)), 30_000);
     callsReconnectTimer = window.setTimeout(() => {
       callsReconnectTimer = null;
-      if (userId === currentUserId && generation === accountGeneration) void subscribeToCalls(userId, generation);
+      if (userId === currentUserId && generation === accountGeneration) {
+        void requireCallsSubscription(userId, generation).catch(error => {
+          if (generation !== accountGeneration) return;
+          logCallsSubscriptionFailure(error?.realtimeStatus || 'RETRY_FAILED', error);
+          scheduleCallsReconnect(userId, generation);
+        });
+      }
     }, delay);
+  }
+
+  async function requireCallsSubscription(userId, generation) {
+    const subscribed = await subscribeToCalls(userId, generation);
+    if (generation !== accountGeneration || userId !== currentUserId) {
+      throw new Error('Le compte actif a changé.');
+    }
+    if (subscribed !== true || !callsChannel || callsChannelUserId !== userId) {
+      throw makeCallsSubscriptionError('NOT_CONFIRMED');
+    }
   }
 
   async function subscribeToCalls(userId, generation = accountGeneration) {
@@ -1146,6 +1206,7 @@
       cancelSubscription = cancel;
       callsSubscriptionCancel = cancelSubscription;
       try {
+        // Postgres Changes uses the table publication/RLS, unlike the private call:<id> Broadcast channel.
         candidate = client.channel(`calls:${userId}`)
           .on('postgres_changes', {
             event: '*',
@@ -1163,12 +1224,15 @@
           callsSubscriptionTimeout = null;
           callsChannel = null;
           callsChannelUserId = null;
-          void removeRealtimeChannel(candidate).finally(() => {
-            reject(new Error('L’abonnement Realtime des appels a expiré.'));
-            scheduleCallsReconnect(userId, generation);
+          const error = makeCallsSubscriptionError('LOCAL_TIMEOUT');
+          logCallsSubscriptionFailure('LOCAL_TIMEOUT', error);
+          reject(error);
+          void removeRealtimeChannel(candidate).catch(() => {
+            console.error('Could not remove the failed calls Postgres Changes channel.');
           });
+          scheduleCallsReconnect(userId, generation);
         }, SUBSCRIPTION_TIMEOUT_MS);
-        candidate.subscribe(subscriptionStatus => {
+        candidate.subscribe((subscriptionStatus, subscriptionError) => {
           if (callsChannel !== candidate || generation !== accountGeneration) return;
           if (subscriptionStatus === 'SUBSCRIBED') {
             callsReconnectAttempts = 0;
@@ -1187,20 +1251,36 @@
             callsSubscriptionTimeout = null;
             callsChannel = null;
             callsChannelUserId = null;
-            void removeRealtimeChannel(candidate).finally(() => {
-              if (!settled) {
-                settled = true;
-                callsSubscriptionCancel = null;
-                reject(new Error('L’abonnement Realtime des appels a échoué.'));
-              }
-              scheduleCallsReconnect(userId, generation);
+            const error = makeCallsSubscriptionError(subscriptionStatus, subscriptionError);
+            logCallsSubscriptionFailure(subscriptionStatus, error);
+            if (!settled) {
+              settled = true;
+              callsSubscriptionCancel = null;
+              reject(error);
+            }
+            void removeRealtimeChannel(candidate).catch(() => {
+              console.error('Could not remove the failed calls Postgres Changes channel.');
             });
+            scheduleCallsReconnect(userId, generation);
           }
         });
       } catch (error) {
-        if (candidate) void removeRealtimeChannel(candidate);
+        if (callsSubscriptionTimeout !== null) window.clearTimeout(callsSubscriptionTimeout);
+        callsSubscriptionTimeout = null;
+        if (callsChannel === candidate) {
+          callsChannel = null;
+          callsChannelUserId = null;
+        }
         callsSubscriptionCancel = null;
-        reject(error);
+        const subscriptionError = makeCallsSubscriptionError('SUBSCRIBE_THROWN', error);
+        logCallsSubscriptionFailure('SUBSCRIBE_THROWN', subscriptionError);
+        if (candidate) {
+          void removeRealtimeChannel(candidate).catch(() => {
+            console.error('Could not remove the failed calls Postgres Changes channel.');
+          });
+        }
+        reject(subscriptionError);
+        scheduleCallsReconnect(userId, generation);
       }
     });
     callsSubscriptionPromise = subscribePromise;
@@ -1279,7 +1359,7 @@
       if (generation !== accountGeneration) return;
       partnerUserId = resolved.partnerId;
       coupleId = resolved.coupleId;
-      await subscribeToCalls(verified.userId, generation);
+      await requireCallsSubscription(verified.userId, generation);
       accountReconnectAttempts = 0;
       if (accountReconnectTimer !== null) window.clearTimeout(accountReconnectTimer);
       accountReconnectTimer = null;
@@ -1365,7 +1445,7 @@
       partnerUserId = resolved.partnerId;
       coupleId = resolved.coupleId;
       stage = 'Realtime subscription';
-      await subscribeToCalls(userId, generation);
+      await requireCallsSubscription(userId, generation);
       if (generation !== accountGeneration || userId !== currentUserId) throw new Error('Le compte actif a changé.');
 
       type = callType;
