@@ -720,11 +720,11 @@ test('le menu et l’écran d’appel utilisent WebRTC audio sans activer la cam
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261210c', 'js/script.js?v=20261210a', 'js/calls.js?v=20261210d', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261210e', 'js/script.js?v=20261210a', 'js/calls.js?v=20261210f', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v152'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v153'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 

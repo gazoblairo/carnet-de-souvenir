@@ -29,7 +29,7 @@ function loadWorker({ cachedResponses = new Map(), fetchImpl } = {}) {
     console,
     caches: {
       async open(name) {
-        assert.equal(name, 'carnet-v152');
+        assert.equal(name, 'carnet-v153');
         return cache;
       },
       async keys() { return []; },
@@ -72,7 +72,7 @@ async function runFetch(fetchHandler, { url, mode = 'cors', method = 'GET' }) {
 }
 
 test('a cached resource is returned as a Response', async () => {
-  const cachedUrl = 'https://notrecarnet.example/css/style.css?v=20261210c';
+  const cachedUrl = 'https://notrecarnet.example/css/style.css?v=20261210e';
   const { fetchHandler } = loadWorker({
     cachedResponses: new Map([[cachedUrl, new Response('cached-css', { status: 200 })]]),
     fetchImpl: async () => new Response('fresh-css', { status: 200 })

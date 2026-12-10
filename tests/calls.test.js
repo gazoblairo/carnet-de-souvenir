@@ -37,6 +37,12 @@ function makeElement(id, document) {
     setAttribute(name, value) { this.attributes[name] = String(value); },
     getAttribute(name) { return this.attributes[name] ?? null; },
     appendChild(child) { this.children.push(child); child.parent = this; return child; },
+    append(...children) { children.forEach(child => this.appendChild(child)); },
+    replaceChildren(...children) {
+      this.children.forEach(child => { child.parent = null; });
+      this.children = [];
+      children.forEach(child => this.appendChild(child));
+    },
     insertBefore(child, reference) {
       const index = this.children.indexOf(reference);
       if (index === -1) return this.appendChild(child);
@@ -160,7 +166,8 @@ function createHarness({
     'callDuration', 'callPartnerName', 'callPartnerPhoto', 'callPartnerAvatar', 'callVideoStage',
     'callControls', 'callIncomingControls', 'callReturnButton', 'callMicrophone', 'callCamera',
     'callHangup', 'callAccept', 'callRemoteAudio', 'messagesPartnerName', 'messagePartnerAvatar',
-    'call-screen-card', 'call-partner'
+    'call-screen-card', 'call-partner', 'callsRealtimeDiagnosticRun',
+    'callsRealtimeDiagnosticMode', 'callsRealtimeDiagnosticSteps'
   ];
   for (const id of ids) document.elements.set(id, makeElement(id, document));
   const screen = document.elements.get('callScreen');
@@ -361,6 +368,7 @@ function createHarness({
   };
   const window = {
     supabaseClient: client,
+    carnetSupabaseClientIsLive: false,
     CarnetAuth: { isGuestMode: () => false },
     innerWidth: 1024,
     innerHeight: 768,
@@ -534,7 +542,7 @@ test('les échecs de souscription Postgres Changes gardent leur statut et empêc
   }
 });
 
-test('le diagnostic visible et copié contient uniquement les quatre champs d’erreur réels', async t => {
+test('le diagnostic visible et copié expose les détails filtrés de l’erreur Realtime', async t => {
   const privateMessage = 'private row detail and access_token=do-not-copy';
   const harness = createHarness({
     callsSubscriptionStatuses: ['CHANNEL_ERROR'],
@@ -553,21 +561,134 @@ test('le diagnostic visible et copié contient uniquement les quatre champs d’
   assert.equal(callPartner.children.indexOf(panel), callPartner.children.indexOf(harness.document.getElementById('callDuration')) - 1);
   assert.equal(panel.open, true);
   const diagnostic = JSON.parse(fields.textContent);
-  assert.deepEqual(Object.keys(diagnostic), ['status', 'code', 'errorName', 'category']);
-  assert.deepEqual(diagnostic, {
-    status: 'CHANNEL_ERROR',
-    code: '42501',
-    errorName: 'Error',
-    category: 'permission_denied'
-  });
-  assert.equal(fields.textContent.includes(privateMessage), false);
+  assert.deepEqual(Object.keys(diagnostic).slice(0, 4), ['status', 'code', 'errorName', 'category']);
+  assert.equal(diagnostic.status, 'CHANNEL_ERROR');
+  assert.equal(diagnostic.code, '42501');
+  assert.equal(diagnostic.errorName, 'Error');
+  assert.equal(diagnostic.category, 'authorization');
+  assert.equal(diagnostic.message, 'private row detail and access_token=[masqué]');
 
   await copyButton.listeners.get('click')[0]();
   assert.equal(harness.clipboardWrites.length, 1);
   assert.equal(harness.clipboardWrites[0], fields.textContent);
-  assert.deepEqual(Object.keys(JSON.parse(harness.clipboardWrites[0])), [
-    'status', 'code', 'errorName', 'category'
-  ]);
+  assert.deepEqual(JSON.parse(harness.clipboardWrites[0]), diagnostic);
+  assert.equal(harness.clipboardWrites[0].includes('do-not-copy'), false);
+});
+
+test('le diagnostic inspecte cause et context puis masque UUID, jetons, téléphone et ICE', async t => {
+  const personalId = '123e4567-e89b-12d3-a456-426614174000';
+  const token = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature';
+  const phone = '+1 555 123 4567';
+  const error = new Error('channel error: transport failure', {
+    cause: {
+      code: 403,
+      reason: `Unauthorized for ${personalId}; access_token=${token}; contact ${phone}; endpoint wss://rt.example.test/socket; sb_secret_example_key`,
+      details: 'candidate:1 1 UDP 12345 192.0.2.1 5000 typ host'
+    }
+  });
+  error.context = { status: 403, statusText: 'Forbidden', url: 'https://private.example.test/path' };
+  const harness = createHarness({
+    callsSubscriptionStatuses: ['CHANNEL_ERROR'],
+    callsSubscriptionError: error
+  });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('audio');
+
+  const fields = harness.createdElements.find(element => element.id === 'callRealtimeDiagnosticFields');
+  const diagnostic = JSON.parse(fields.textContent);
+  assert.equal(diagnostic.code, 403);
+  assert.equal(diagnostic.category, 'authorization');
+  assert.match(diagnostic.reason, /\[identifiant masqué\]/);
+  assert.match(diagnostic.reason, /access_token=\[masqué\]/);
+  assert.match(diagnostic.reason, /\[numéro masqué\]/);
+  assert.match(diagnostic.reason, /\[URL masquée\]/);
+  assert.match(diagnostic.reason, /\[clé masquée\]/);
+  assert.equal(diagnostic.details, '[données SDP/ICE masquées]');
+  assert.deepEqual(diagnostic.context, {
+    status: 403,
+    statusText: 'Forbidden',
+    properties: ['status', 'statusText']
+  });
+  for (const secret of [personalId, token, phone, 'candidate:', '192.0.2.1', 'private.example.test', 'sb_secret_example_key']) {
+    assert.equal(fields.textContent.includes(secret), false);
+  }
+});
+
+test('le diagnostic identifie une fermeture WebSocket et signale une erreur sans détail exploitable', async t => {
+  const harness = createHarness({
+    callsSubscriptionStatuses: ['CHANNEL_ERROR'],
+    callsSubscriptionError: Object.assign(new Error('socket closed: 1006 (abnormal closure)'), {
+      cause: { code: 1006, reason: 'abnormal closure' }
+    })
+  });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('audio');
+  let diagnostic = JSON.parse(harness.createdElements
+    .find(element => element.id === 'callRealtimeDiagnosticFields').textContent);
+  assert.equal(diagnostic.code, 1006);
+  assert.equal(diagnostic.category, 'websocket');
+
+  await harness.window.CarnetCalls.cleanup();
+  const emptyErrorHarness = createHarness({
+    callsSubscriptionStatuses: ['CHANNEL_ERROR'],
+    callsSubscriptionError: new Error('')
+  });
+  t.after(() => emptyErrorHarness.window.CarnetCalls.cleanup());
+  await emptyErrorHarness.window.CarnetCalls.begin('audio');
+  diagnostic = JSON.parse(emptyErrorHarness.createdElements
+    .find(element => element.id === 'callRealtimeDiagnosticFields').textContent);
+  assert.equal(diagnostic.category, 'unclassified');
+  assert.equal(diagnostic.message, null);
+  assert.match(diagnostic.detailNote, /aucun détail exploitable/i);
+});
+
+test('le diagnostic distingue configuration Realtime, connexion et autre erreur identifiable', async t => {
+  const cases = [
+    {
+      error: new Error('public.calls is not enabled in the supabase_realtime publication'),
+      category: 'realtime_configuration'
+    },
+    { error: Object.assign(new Error('socket setup failed'), { cause: { code: 'ECONNREFUSED' } }), category: 'connection' },
+    { error: new Error('server returned an unknown protocol fault'), category: 'other_identified' }
+  ];
+
+  for (const { error, category } of cases) {
+    const harness = createHarness({
+      callsSubscriptionStatuses: ['CHANNEL_ERROR'],
+      callsSubscriptionError: error
+    });
+    try {
+      await harness.window.CarnetCalls.begin('audio');
+      const diagnostic = JSON.parse(harness.createdElements
+        .find(element => element.id === 'callRealtimeDiagnosticFields').textContent);
+      assert.equal(diagnostic.category, category);
+      assert.equal(diagnostic.message, error.message);
+    } finally {
+      await harness.window.CarnetCalls.cleanup();
+    }
+  }
+});
+
+test('le diagnostic automatisé indique explicitement le mode simulé et ne prétend pas avoir testé Supabase', async () => {
+  const harness = createHarness();
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  for (const id of [
+    'callsRealtimeDiagnosticRun',
+    'callsRealtimeDiagnosticMode',
+    'callsRealtimeDiagnosticSteps'
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  const runButton = harness.document.getElementById('callsRealtimeDiagnosticRun');
+  runButton.dispatch('click');
+  await settle();
+  const result = await harness.window.CarnetCalls.runRealtimeDiagnostic();
+  assert.equal(result.execution, 'simulated');
+  assert.equal(result.status, 'not-run');
+  assert.equal(result.steps.every(step => step.status === 'not-run'), true);
+  assert.match(harness.document.getElementById('callsRealtimeDiagnosticMode').textContent, /simulé\/non réel/i);
+  assert.equal(harness.channels.length, 0);
+  assert.equal(harness.document.getElementById('callsRealtimeDiagnosticRun').disabled, false);
 });
 
 test('le timeout local de confirmation est distinct de TIMED_OUT et ne lance pas start_call', async t => {
@@ -582,9 +703,12 @@ test('le timeout local de confirmation est distinct de TIMED_OUT et ne lance pas
   assert.equal(harness.callsSubscriptionDiagnostics[0].status, 'LOCAL_TIMEOUT');
   assert.match(harness.document.getElementById('callStatus').textContent, /20 secondes/);
   const fields = harness.createdElements.find(element => element.id === 'callRealtimeDiagnosticFields');
-  assert.deepEqual(JSON.parse(fields.textContent), {
-    status: null, code: null, errorName: null, category: null
-  });
+  const diagnostic = JSON.parse(fields.textContent);
+  assert.deepEqual(
+    { status: diagnostic.status, code: diagnostic.code, errorName: diagnostic.errorName, category: diagnostic.category },
+    { status: null, code: null, errorName: null, category: null }
+  );
+  assert.match(diagnostic.detailNote, /aucun détail exploitable/i);
 });
 
 test('un refus de binding Postgres Changes est distingué d’une absence de changements de lignes', async t => {

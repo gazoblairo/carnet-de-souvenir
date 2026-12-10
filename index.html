@@ -59,7 +59,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261210c">
+  <link rel="stylesheet" href="css/style.css?v=20261210e">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -1692,6 +1692,13 @@
                   <strong id="appServiceWorkerStatus" role="status" aria-live="polite"></strong>
                   <p data-i18n="settingsHub.workerHelp">Le cache hors ligne nécessite un navigateur compatible et un site servi en HTTPS ou sur localhost.</p>
                 </article>
+                <article class="app-status-card app-realtime-diagnostic" aria-labelledby="callsRealtimeDiagnosticTitle">
+                  <h4 id="callsRealtimeDiagnosticTitle">Diagnostic des appels Realtime</h4>
+                  <p>Pour un test réel, utilisez une origine HTTPS ou localhost et connectez-vous au compte concerné. Le diagnostic utilise la session active, ne crée aucun appel et ne modifie aucune donnée.</p>
+                  <button class="storage-action-button" id="callsRealtimeDiagnosticRun" type="button">Lancer le diagnostic</button>
+                  <strong id="callsRealtimeDiagnosticMode" data-state="unavailable" role="status" aria-live="polite">Aucun test lancé</strong>
+                  <ol class="realtime-diagnostic-steps" id="callsRealtimeDiagnosticSteps" aria-live="polite"></ol>
+                </article>
               </div>
             </section>
             <section id="backup" class="content-panel plus-backup-panel">
@@ -2211,6 +2218,6 @@
   </section>
 
   <script src="js/script.js?v=20261210a"></script>
-  <script src="js/calls.js?v=20261210d"></script>
+  <script src="js/calls.js?v=20261210f"></script>
 </body>
 </html>

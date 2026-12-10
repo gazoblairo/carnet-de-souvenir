@@ -4,10 +4,12 @@ window.carnetSupabaseConfig = Object.freeze({ url: SUPABASE_URL, publishableKey:
 
 if (window.supabase && typeof window.supabase.createClient === 'function') {
   window.supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  window.carnetSupabaseClientIsLive = true;
   window.supabaseScriptLoaded = true;
   console.log("✅ Supabase connecté !");
 } else {
   window.supabaseClient = null;
+  window.carnetSupabaseClientIsLive = false;
   window.supabaseScriptLoaded = false;
   console.warn('Supabase script chargé, mais la bibliothèque Supabase n\'est pas disponible.');
 }

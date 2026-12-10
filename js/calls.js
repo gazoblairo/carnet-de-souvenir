@@ -37,9 +37,13 @@
   const remoteAudio = document.getElementById('callRemoteAudio');
   const callName = document.getElementById('messagesPartnerName');
   const conversationPhoto = document.getElementById('messagePartnerAvatar');
+  const realtimeDiagnosticRunButton = document.getElementById('callsRealtimeDiagnosticRun');
+  const realtimeDiagnosticMode = document.getElementById('callsRealtimeDiagnosticMode');
+  const realtimeDiagnosticSteps = document.getElementById('callsRealtimeDiagnosticSteps');
   let callsDiagnosticPanel = null;
   let callsDiagnosticFields = null;
   let callsDiagnosticCopyButton = null;
+  let realtimeDiagnosticRunning = false;
 
   let state = 'outgoing';
   let type = 'audio';
@@ -286,31 +290,482 @@
     return 'unclassified';
   }
 
-  function callsRealtimeErrorCategory(error) {
-    const message = typeof error?.message === 'string' ? error.message.toLowerCase() : '';
-    if (message.includes('mismatch between server and client bindings for postgres changes')) {
-      return 'postgres_binding_mismatch';
+  const realtimeErrorValueKeys = [
+    'name', 'message', 'code', 'reason', 'status', 'statusCode', 'statusText', 'details', 'hint'
+  ];
+  const realtimeErrorNestedKeys = ['cause', 'context', 'details'];
+  const realtimeErrorPropertyKeys = new Set([
+    ...realtimeErrorValueKeys, ...realtimeErrorNestedKeys
+  ]);
+
+  function readRealtimeProperty(value, key) {
+    try {
+      return value?.[key];
+    } catch {
+      return undefined;
     }
-    return error ? safeCallErrorCategory(error) : null;
   }
 
-  function realtimeDiagnosticCode(error) {
-    const code = error?.code;
-    if (typeof code === 'number' && Number.isFinite(code)) return code;
-    return typeof code === 'string' && /^[A-Za-z0-9_.-]{1,32}$/.test(code) ? code : null;
+  function collectRealtimeErrorSources(error) {
+    if (!error || typeof error !== 'object') return [];
+    const sources = [];
+    const pending = [{ value: error, path: 'error', depth: 0 }];
+    const seen = new Set();
+    while (pending.length) {
+      const source = pending.shift();
+      if (!source.value || typeof source.value !== 'object' || seen.has(source.value)) continue;
+      seen.add(source.value);
+      sources.push(source);
+      if (source.depth >= 3) continue;
+      for (const key of realtimeErrorNestedKeys) {
+        const nested = readRealtimeProperty(source.value, key);
+        if (nested && typeof nested === 'object' && !seen.has(nested)) {
+          pending.push({ value: nested, path: `${source.path}.${key}`, depth: source.depth + 1 });
+        }
+      }
+    }
+    return sources;
+  }
+
+  function sanitizeRealtimeText(value) {
+    if (typeof value !== 'string' || !value.trim()) return null;
+    let text = value.slice(0, 1200);
+    if (/(?:^|\s)(?:v=0|o=-\s|m=(?:audio|video)|a=(?:candidate|ice-ufrag|ice-pwd|fingerprint):|candidate:)/im.test(text)) {
+      return '[données SDP/ICE masquées]';
+    }
+    text = text
+      .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [masqué]')
+      .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[jeton masqué]')
+      .replace(/\b(access_token|refresh_token|authorization|token|apikey|api_key|secret|password)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^,\s;&]+)/gi, '$1=[masqué]')
+      .replace(/\bsb_(?:publishable|secret)_[A-Za-z0-9_-]+\b/gi, '[clé masquée]')
+      .replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/gi, '[identifiant masqué]')
+      .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[adresse masquée]')
+      .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[adresse réseau masquée]')
+      .replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, '[URL masquée]')
+      .replace(/\+?\d(?:[\s().-]*\d){7,}/g, '[numéro masqué]');
+    return text.slice(0, 600);
+  }
+
+  function safeRealtimeErrorNode(value, depth = 0, seen = new Set()) {
+    if (value === null || value === undefined) return null;
+    if (typeof value === 'string') return sanitizeRealtimeText(value);
+    if (typeof value === 'number' || typeof value === 'boolean') return value;
+    if (typeof value !== 'object' || depth >= 3 || seen.has(value)) return null;
+    seen.add(value);
+
+    const safeNode = {};
+    for (const key of realtimeErrorValueKeys) {
+      const property = readRealtimeProperty(value, key);
+      if (typeof property === 'string') {
+        safeNode[key] = key === 'name'
+          ? (/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(property) ? property : null)
+          : sanitizeRealtimeText(property);
+      } else if ((typeof property === 'number' && Number.isFinite(property)) || typeof property === 'boolean') {
+        safeNode[key] = property;
+      }
+    }
+    for (const key of realtimeErrorNestedKeys) {
+      const property = readRealtimeProperty(value, key);
+      if (property && typeof property === 'object') {
+        safeNode[key] = safeRealtimeErrorNode(property, depth + 1, seen);
+      } else if (typeof property === 'string') {
+        safeNode[key] = sanitizeRealtimeText(property);
+      }
+    }
+
+    let propertyNames = [];
+    try {
+      propertyNames = Object.getOwnPropertyNames(value)
+        .filter(key => realtimeErrorPropertyKeys.has(key));
+    } catch {
+      propertyNames = [];
+    }
+    if (propertyNames.length) safeNode.properties = propertyNames;
+    return Object.keys(safeNode).length ? safeNode : null;
+  }
+
+  function firstRealtimeErrorValue(sources, key) {
+    for (const { value } of sources) {
+      const candidate = readRealtimeProperty(value, key);
+      if (candidate !== null && candidate !== undefined && candidate !== '') return candidate;
+    }
+    return null;
+  }
+
+  function realtimeDiagnosticCode(sources) {
+    for (const { value } of sources) {
+      const code = readRealtimeProperty(value, 'code');
+      if (typeof code === 'number' && Number.isFinite(code)) return code;
+      if (typeof code === 'string' && /^[A-Za-z0-9_.-]{1,32}$/.test(code)) return code;
+    }
+    return null;
+  }
+
+  function callsRealtimeErrorCategory(error, sources = collectRealtimeErrorSources(error)) {
+    if (!sources.length) return null;
+    const codes = sources.map(({ value }) => readRealtimeProperty(value, 'code'));
+    const stringCodes = codes.filter(code => typeof code === 'string').map(code => code.toLowerCase());
+    const diagnosticText = sources
+      .flatMap(({ value }) => ['message', 'reason', 'details', 'hint', 'statusText']
+        .map(key => readRealtimeProperty(value, key)))
+      .filter(value => typeof value === 'string')
+      .join(' ')
+      .toLowerCase();
+
+    if (codes.some(code => ['42501', 401, 403, '401', '403'].includes(code))
+      || /\b(unauthori[sz]ed|forbidden|permission denied|access denied|row-level security)\b/.test(diagnosticText)) {
+      return 'authorization';
+    }
+    if (diagnosticText.includes('mismatch between server and client bindings for postgres changes')) {
+      return 'postgres_binding_mismatch';
+    }
+    if (codes.some(code => typeof code === 'number' && code >= 1000 && code <= 4999)
+      || /websocket|socket closed|transport failure/.test(diagnosticText)) {
+      return 'websocket';
+    }
+    if (/publication|not enabled|not configured|unknown (?:schema|table)|invalid (?:schema|table)|realtime configuration/.test(diagnosticText)) {
+      return 'realtime_configuration';
+    }
+    if (stringCodes.some(code => /^(?:econn|enet|ehost|enotfound|etimedout|network)/.test(code))
+      || /network|connection lost|fetch failed|connection refused|connection error/.test(diagnosticText)) {
+      return 'connection';
+    }
+    if (diagnosticText || codes.some(code => code !== null && code !== undefined)) return 'other_identified';
+    return 'unclassified';
+  }
+
+  function realtimeDiagnosticProperties(sources) {
+    return sources.map(({ value, path }) => {
+      let keys = [];
+      try {
+        keys = Object.getOwnPropertyNames(value).filter(key => realtimeErrorPropertyKeys.has(key));
+      } catch {
+        keys = [];
+      }
+      return keys.length ? { source: path, keys } : null;
+    }).filter(Boolean);
   }
 
   function realtimeDiagnostic(status, error) {
-    const code = realtimeDiagnosticCode(error);
-    const errorName = typeof error?.name === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(error.name)
-      ? error.name
+    const sources = collectRealtimeErrorSources(error);
+    const rawName = firstRealtimeErrorValue(sources, 'name');
+    const errorName = typeof rawName === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(rawName)
+      ? rawName
       : null;
-    return {
+    const diagnostic = {
       status: ['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status) ? status : null,
-      code,
+      code: realtimeDiagnosticCode(sources),
       errorName,
-      category: callsRealtimeErrorCategory(error)
+      category: callsRealtimeErrorCategory(error, sources),
+      message: sanitizeRealtimeText(firstRealtimeErrorValue(sources, 'message')),
+      reason: sanitizeRealtimeText(firstRealtimeErrorValue(sources, 'reason')),
+      details: safeRealtimeErrorNode(firstRealtimeErrorValue(sources, 'details')),
+      hint: sanitizeRealtimeText(firstRealtimeErrorValue(sources, 'hint')),
+      context: safeRealtimeErrorNode(readRealtimeProperty(error, 'context')),
+      cause: safeRealtimeErrorNode(readRealtimeProperty(error, 'cause')),
+      properties: realtimeDiagnosticProperties(sources)
     };
+    const hasDetail = [
+      diagnostic.code,
+      diagnostic.message,
+      diagnostic.reason,
+      diagnostic.details,
+      diagnostic.hint,
+      diagnostic.context,
+      diagnostic.cause
+    ].some(value => value !== null);
+    diagnostic.detailNote = hasDetail
+      ? null
+      : 'Le SDK n’a fourni aucun détail exploitable au-delà du statut.';
+    return diagnostic;
+  }
+
+  function diagnosticNow() {
+    return typeof window.performance?.now === 'function' ? window.performance.now() : Date.now();
+  }
+
+  function integrationErrorDetails(error) {
+    const source = error?.realtimeDiagnostic || realtimeDiagnostic(
+      ['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(error?.realtimeStatus)
+        ? error.realtimeStatus
+        : null,
+      error
+    );
+    const status = source?.status || (
+      ['LOCAL_TIMEOUT', 'NOT_CONFIRMED', 'SUBSCRIBE_THROWN'].includes(error?.realtimeStatus)
+        ? error.realtimeStatus
+        : null
+    );
+    const keys = [
+      'code', 'errorName', 'category', 'message', 'reason', 'details',
+      'hint', 'context', 'cause', 'properties', 'detailNote'
+    ];
+    return {
+      status,
+      detailSource: ['supabase_sdk', 'application', 'local_observation'].includes(error?.diagnosticSource)
+        ? error.diagnosticSource
+        : error?.name === 'RealtimeSubscriptionError' && source?.detailNote
+          ? 'application'
+          : 'supabase_sdk',
+      ...Object.fromEntries(keys.map(key => [key, source?.[key] ?? null]))
+    };
+  }
+
+  function renderRealtimeIntegrationDiagnostic(result) {
+    if (!realtimeDiagnosticMode || !realtimeDiagnosticSteps) return;
+    const modeMessages = {
+      real: result.status === 'confirmed'
+        ? 'Test réel confirmé : session, WebSocket Realtime et abonnement public.calls.'
+        : result.status === 'failed'
+          ? 'Test réel échoué : consultez les étapes et les détails filtrés.'
+          : 'Client réel détecté, mais le test Realtime n’a pas pu être exécuté jusqu’au bout.',
+      simulated: 'Mode simulé/non réel : aucune connexion Supabase n’a été tentée.',
+      unavailable: 'Client Supabase indisponible : aucun test réseau n’a été exécuté.'
+    };
+    realtimeDiagnosticMode.textContent = modeMessages[result.execution] || modeMessages.unavailable;
+    realtimeDiagnosticMode.dataset.state = result.status === 'confirmed'
+      ? 'confirmed'
+      : result.status === 'failed'
+        ? 'failed'
+        : 'unavailable';
+    realtimeDiagnosticSteps.replaceChildren();
+
+    for (const step of result.steps) {
+      const item = document.createElement('li');
+      item.className = 'realtime-diagnostic-step';
+      item.dataset.state = step.status;
+
+      const heading = document.createElement('div');
+      heading.className = 'realtime-diagnostic-step-heading';
+      const name = document.createElement('strong');
+      name.textContent = step.name;
+      const status = document.createElement('span');
+      status.textContent = `${({
+        confirmed: 'Confirmé',
+        failed: 'Échec',
+        'not-run': 'Non exécuté'
+      })[step.status] || 'Non exécuté'} · ${step.durationMs} ms`;
+      heading.append(name, status);
+      item.appendChild(heading);
+
+      if (step.message) {
+        const message = document.createElement('p');
+        message.textContent = step.message;
+        item.appendChild(message);
+      }
+      if (step.diagnostic) {
+        const details = document.createElement('pre');
+        details.textContent = JSON.stringify(step.diagnostic, null, 2);
+        item.appendChild(details);
+      }
+      realtimeDiagnosticSteps.appendChild(item);
+    }
+  }
+
+  function createIntegrationStep(name, status, startedAt, message = null, diagnostic = null) {
+    return {
+      name,
+      status,
+      durationMs: Math.max(0, Math.round(diagnosticNow() - startedAt)),
+      ...(message ? { message } : {}),
+      ...(diagnostic ? { diagnostic } : {})
+    };
+  }
+
+  function notRunIntegrationStep(name) {
+    return { name, status: 'not-run', durationMs: 0, message: 'Étape non exécutée.' };
+  }
+
+  async function waitForRealtimeSocket(realtime, generation, timeoutMs = 15_000) {
+    const startedAt = diagnosticNow();
+    while (diagnosticNow() - startedAt < timeoutMs) {
+      if (generation !== accountGeneration || window.supabaseClient !== realtimeDiagnosticClient) {
+        throw new Error('La session ou le client a changé pendant le diagnostic.');
+      }
+      if (realtime.isConnected()) return true;
+      await new Promise(resolve => window.setTimeout(resolve, 100));
+    }
+    return realtime.isConnected();
+  }
+
+  let realtimeDiagnosticClient = null;
+  async function runRealtimeDiagnostic() {
+    if (realtimeDiagnosticRunning) return null;
+    realtimeDiagnosticRunning = true;
+    if (realtimeDiagnosticRunButton) realtimeDiagnosticRunButton.disabled = true;
+
+    const client = window.supabaseClient;
+    const isLiveClient = window.carnetSupabaseClientIsLive === true && !!client;
+    const result = {
+      execution: !client ? 'unavailable' : isLiveClient ? 'real' : 'simulated',
+      status: 'not-run',
+      steps: []
+    };
+
+    if (!isLiveClient) {
+      result.steps.push(createIntegrationStep(
+        'Origine du client Supabase',
+        'not-run',
+        diagnosticNow(),
+        client
+          ? 'Le client présent n’est pas celui initialisé par supabase.js ; il est traité comme simulé.'
+          : 'Aucun client Supabase n’est initialisé.'
+      ));
+      result.steps.push(notRunIntegrationStep('Session réellement authentifiée'));
+      result.steps.push(notRunIntegrationStep('Connexion WebSocket Realtime'));
+      result.steps.push(notRunIntegrationStep('Abonnement Postgres Changes à public.calls'));
+      renderRealtimeIntegrationDiagnostic(result);
+      realtimeDiagnosticRunning = false;
+      if (realtimeDiagnosticRunButton) realtimeDiagnosticRunButton.disabled = false;
+      return result;
+    }
+
+    const runGeneration = accountGeneration;
+    realtimeDiagnosticClient = client;
+    result.steps.push(createIntegrationStep(
+      'Origine du client Supabase',
+      'confirmed',
+      diagnosticNow(),
+      'Client créé par supabase.js ; aucune clé ni identité de compte n’est affichée.'
+    ));
+
+    let userId;
+    let stepStartedAt = diagnosticNow();
+    try {
+      const verified = await getVerifiedSession(currentUserId || null);
+      if (runGeneration !== accountGeneration || window.supabaseClient !== client
+        || (currentUserId && currentUserId !== verified.userId)) {
+        throw new Error('La session ou le client a changé pendant le diagnostic.');
+      }
+      userId = verified.userId;
+      result.steps.push(createIntegrationStep(
+        'Session réellement authentifiée',
+        'confirmed',
+        stepStartedAt,
+        'Session validée via le client Supabase de l’application ; identifiant masqué.'
+      ));
+    } catch (error) {
+      result.steps.push(createIntegrationStep(
+        'Session réellement authentifiée',
+        'failed',
+        stepStartedAt,
+        'La session n’a pas pu être vérifiée ; aucun test Realtime ne sera déclaré réussi.',
+        integrationErrorDetails(error)
+      ));
+      result.steps.push(notRunIntegrationStep('Connexion WebSocket Realtime'));
+      result.steps.push(notRunIntegrationStep('Abonnement Postgres Changes à public.calls'));
+      result.status = 'not-run';
+      renderRealtimeIntegrationDiagnostic(result);
+      realtimeDiagnosticClient = null;
+      realtimeDiagnosticRunning = false;
+      if (realtimeDiagnosticRunButton) realtimeDiagnosticRunButton.disabled = false;
+      return result;
+    }
+
+    const realtime = client.realtime;
+    stepStartedAt = diagnosticNow();
+    try {
+      if (typeof realtime?.isConnected !== 'function' || typeof realtime?.connect !== 'function') {
+        throw new Error('Le client Supabase ne fournit pas les méthodes du socket Realtime.');
+      }
+      const wasConnected = realtime.isConnected();
+      if (!wasConnected) realtime.connect();
+      const connected = wasConnected || await waitForRealtimeSocket(realtime, runGeneration);
+      if (!connected) {
+        const state = typeof realtime.connectionState === 'function'
+          ? realtime.connectionState()
+          : 'unknown';
+        const safeState = ['connecting', 'open', 'closing', 'closed'].includes(state) ? state : 'unknown';
+        const error = new Error('Socket Realtime non confirmé ouvert.');
+        error.diagnosticSource = 'local_observation';
+        error.realtimeDiagnostic = {
+          status: null,
+          code: null,
+          errorName: null,
+          category: null,
+          message: null,
+          reason: null,
+          details: null,
+          hint: null,
+          context: null,
+          cause: null,
+          properties: [],
+          detailNote: `Le SDK n’a fourni aucun détail d’erreur ; état observé du socket : ${safeState}.`
+        };
+        throw error;
+      }
+      result.steps.push(createIntegrationStep(
+        'Connexion WebSocket Realtime',
+        'confirmed',
+        stepStartedAt,
+        wasConnected
+          ? 'Socket déjà ouvert sur le client partagé ; état vérifié.'
+          : 'Ouverture du socket Realtime confirmée sur le client partagé.'
+      ));
+    } catch (error) {
+      result.steps.push(createIntegrationStep(
+        'Connexion WebSocket Realtime',
+        'failed',
+        stepStartedAt,
+        'Le socket Realtime n’a pas été confirmé ouvert.',
+        integrationErrorDetails(error)
+      ));
+      result.steps.push(notRunIntegrationStep('Abonnement Postgres Changes à public.calls'));
+      result.status = 'failed';
+      renderRealtimeIntegrationDiagnostic(result);
+      realtimeDiagnosticClient = null;
+      realtimeDiagnosticRunning = false;
+      if (realtimeDiagnosticRunButton) realtimeDiagnosticRunButton.disabled = false;
+      return result;
+    }
+
+    stepStartedAt = diagnosticNow();
+    try {
+      await getVerifiedSession(userId);
+      if (runGeneration !== accountGeneration || window.supabaseClient !== client
+        || (currentUserId && currentUserId !== userId)) {
+        throw new Error('La session ou le client a changé avant l’abonnement.');
+      }
+
+      const reusedApplicationChannel = callsChannel?.state === 'joined'
+        && callsChannelUserId === userId;
+      let subscribed = reusedApplicationChannel;
+      if (!subscribed) subscribed = await subscribeToCalls(userId, runGeneration);
+      if (!subscribed || !callsChannel || callsChannelUserId !== userId
+        || callsChannel.state !== 'joined'
+        || runGeneration !== accountGeneration || window.supabaseClient !== client) {
+        throw makeCallsSubscriptionError('NOT_CONFIRMED');
+      }
+      await getVerifiedSession(userId);
+      if (runGeneration !== accountGeneration || window.supabaseClient !== client
+        || (currentUserId && currentUserId !== userId)) {
+        throw new Error('La session ou le client a changé avant la confirmation finale.');
+      }
+      result.steps.push(createIntegrationStep(
+        'Abonnement Postgres Changes à public.calls',
+        'confirmed',
+        stepStartedAt,
+        reusedApplicationChannel
+          ? 'Abonnement applicatif déjà confirmé et réutilisé ; aucune souscription en double.'
+          : 'SUBSCRIBED reçu via le flux normal de l’application : event *, schema public, table calls.'
+      ));
+      result.status = 'confirmed';
+    } catch (error) {
+      result.steps.push(createIntegrationStep(
+        'Abonnement Postgres Changes à public.calls',
+        'failed',
+        stepStartedAt,
+        'L’abonnement réel n’a pas reçu de confirmation fiable SUBSCRIBED.',
+        integrationErrorDetails(error)
+      ));
+      result.status = 'failed';
+    }
+
+    renderRealtimeIntegrationDiagnostic(result);
+    realtimeDiagnosticClient = null;
+    realtimeDiagnosticRunning = false;
+    if (realtimeDiagnosticRunButton) realtimeDiagnosticRunButton.disabled = false;
+    return result;
   }
 
   function createCallsDiagnosticPanel() {
@@ -354,7 +809,7 @@
     callsDiagnosticCopyButton = document.createElement('button');
     callsDiagnosticCopyButton.id = 'callRealtimeDiagnosticCopy';
     callsDiagnosticCopyButton.type = 'button';
-    callsDiagnosticCopyButton.textContent = 'Copier les quatre champs';
+    callsDiagnosticCopyButton.textContent = 'Copier le diagnostic';
     callsDiagnosticCopyButton.addEventListener('click', async () => {
       const text = callsDiagnosticFields.textContent;
       try {
@@ -398,13 +853,8 @@
   function showCallsSubscriptionDiagnostic(diagnostic) {
     if (!diagnostic) return;
     if (!callsDiagnosticPanel && !createCallsDiagnosticPanel()) return;
-    callsDiagnosticFields.textContent = JSON.stringify({
-      status: diagnostic.status,
-      code: diagnostic.code,
-      errorName: diagnostic.errorName,
-      category: diagnostic.category
-    }, null, 2);
-    callsDiagnosticCopyButton.textContent = 'Copier les quatre champs';
+    callsDiagnosticFields.textContent = JSON.stringify(diagnostic, null, 2);
+    callsDiagnosticCopyButton.textContent = 'Copier le diagnostic';
     callsDiagnosticPanel.open = true;
     callsDiagnosticPanel.hidden = false;
   }
@@ -452,23 +902,22 @@
     const error = new Error(`Postgres Changes subscription status: ${status}`);
     error.name = 'RealtimeSubscriptionError';
     error.realtimeStatus = status;
-    error.code = safeCallErrorCode(cause);
-    error.realtimeErrorName = ['Error', 'TypeError', 'PostgrestError'].includes(cause?.name)
-      ? cause.name
-      : null;
-    error.realtimeCategory = callsRealtimeErrorCategory(cause);
     error.realtimeDiagnostic = realtimeDiagnostic(status, cause);
+    error.code = error.realtimeDiagnostic.code;
+    error.realtimeErrorName = error.realtimeDiagnostic.errorName;
+    error.realtimeCategory = error.realtimeDiagnostic.category;
     return error;
   }
 
   function logCallsSubscriptionFailure(status, error) {
+    const diagnostic = error?.realtimeDiagnostic;
     console.error('Calls Postgres Changes subscription failed.', {
       status,
-      code: safeCallErrorCode(error),
-      errorName: error?.realtimeErrorName || null,
-      category: error?.realtimeCategory || safeCallErrorCategory(error)
+      code: diagnostic?.code ?? safeCallErrorCode(error),
+      errorName: diagnostic?.errorName || error?.realtimeErrorName || null,
+      category: diagnostic?.category || error?.realtimeCategory || safeCallErrorCategory(error)
     });
-    showCallsSubscriptionDiagnostic(error?.realtimeDiagnostic);
+    showCallsSubscriptionDiagnostic(diagnostic);
   }
 
   function callStartFailureMessage(stage, error) {
@@ -1682,6 +2131,10 @@
     previousFocus = null;
   }
 
+  realtimeDiagnosticRunButton?.addEventListener('click', () => {
+    void runRealtimeDiagnostic();
+  });
+
   callMenu.addEventListener('click', event => {
     const summary = event.target.closest('summary');
     if (summary === callTrigger) {
@@ -1765,6 +2218,7 @@
     begin: startCall,
     close: closeScreen,
     refresh: updateCurrentCallFromServer,
+    runRealtimeDiagnostic,
     sendSignal,
     onSignal,
     getState: () => ({ state, type, callId: activeCall?.id || null }),

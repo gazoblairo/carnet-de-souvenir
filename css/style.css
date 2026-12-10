@@ -11628,10 +11628,86 @@ html[data-accessibility-targets="large"] input[type="checkbox"] {
   color: var(--text-muted);
 }
 
+#plus .app-status-card strong[data-state="failed"] {
+  color: #bd3344;
+}
+
+[data-theme="dark"] #plus .app-status-card strong[data-state="failed"] {
+  color: #ff9aa7;
+}
+
 #plus .app-status-card p {
   color: var(--text-muted);
   font-size: 0.8rem;
   line-height: 1.5;
+}
+
+#plus .app-realtime-diagnostic {
+  grid-column: 1 / -1;
+}
+
+#plus .app-realtime-diagnostic .storage-action-button {
+  justify-self: start;
+  min-height: 42px;
+}
+
+#plus .realtime-diagnostic-steps {
+  display: grid;
+  gap: 0.65rem;
+  padding: 0;
+  list-style: none;
+}
+
+#plus .realtime-diagnostic-step {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-card) 96%, var(--primary) 4%);
+}
+
+#plus .realtime-diagnostic-step-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.35rem 0.75rem;
+}
+
+#plus .realtime-diagnostic-step-heading strong {
+  color: var(--text);
+}
+
+#plus .realtime-diagnostic-step-heading span {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+#plus .realtime-diagnostic-step[data-state="confirmed"] .realtime-diagnostic-step-heading span {
+  color: #26834a;
+}
+
+[data-theme="dark"] #plus .realtime-diagnostic-step[data-state="confirmed"] .realtime-diagnostic-step-heading span {
+  color: #85d8a1;
+}
+
+#plus .realtime-diagnostic-step[data-state="failed"] .realtime-diagnostic-step-heading span {
+  color: #bd3344;
+}
+
+[data-theme="dark"] #plus .realtime-diagnostic-step[data-state="failed"] .realtime-diagnostic-step-heading span {
+  color: #ff9aa7;
+}
+
+#plus .realtime-diagnostic-step pre {
+  max-width: 100%;
+  margin: 0;
+  overflow: auto;
+  color: var(--text-muted);
+  font: 0.76rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 980px) {
