@@ -178,11 +178,6 @@
     dispatchStateChange();
   }
 
-  function showError(message) {
-    setUiState('failed', type, message);
-    console.error('Call operation failed.');
-  }
-
   function positionCallMenu() {
     callMenu.classList.remove('opens-upward');
     const triggerBounds = callTrigger.getBoundingClientRect();
@@ -252,6 +247,7 @@
   }
 
   function callIdFromRpcResult(result) {
+    if (Array.isArray(result) && result.length !== 1) return null;
     const value = Array.isArray(result) ? result[0] : result;
     if (typeof value === 'string' || typeof value === 'number') return String(value);
     if (value && typeof value === 'object') {
@@ -259,6 +255,106 @@
       if (id !== undefined && id !== null) return String(id);
     }
     return null;
+  }
+
+  function callRowFromRpcResult(result) {
+    if (Array.isArray(result) && result.length !== 1) return null;
+    const value = Array.isArray(result) ? result[0] : result;
+    return normalizeCallRow(value);
+  }
+
+  function safeCallErrorCode(error) {
+    return typeof error?.code === 'string' && /^(?:[0-9A-Z]{5}|PGRST\d{3})$/i.test(error.code)
+      ? error.code.toUpperCase()
+      : null;
+  }
+
+  function safeCallErrorCategory(error) {
+    const code = safeCallErrorCode(error);
+    if (code === '42501') return 'permission_denied';
+    if (code === '23505') return 'constraint_conflict';
+    if (code === 'PGRST202' || code === '42883') return 'rpc_not_found';
+
+    const message = typeof error?.message === 'string' ? error.message.toLowerCase() : '';
+    if (message.includes('row-level security') || message.includes('permission denied')) return 'permission_denied';
+    if (message.includes('fetch') || message.includes('network') || message.includes('connection')) return 'network_error';
+    if (message.includes('timeout') || message.includes('timed out')) return 'timeout';
+    if (message.includes('jwt') || message.includes('token')) return 'authentication_error';
+    return 'unclassified';
+  }
+
+  function callStartStageLabel(stage) {
+    return ({
+      'session validation': 'la vérification de session',
+      'partner resolution': 'la vérification du partenaire',
+      'Realtime subscription': 'l’abonnement Realtime',
+      'start_call RPC': 'la RPC start_call',
+      'RPC response validation': 'la validation de sa réponse',
+      'call row confirmation': 'la confirmation de la ligne calls',
+      'partner verification': 'la vérification du partenaire retourné',
+      'cancel_call confirmation': 'la confirmation de l’annulation'
+    })[stage] || 'le démarrage de l’appel';
+  }
+
+  function rpcResultShape(result) {
+    const value = Array.isArray(result) ? result[0] : result;
+    if (Array.isArray(result)) return { type: 'array', length: result.length, firstType: typeof value };
+    if (value && typeof value === 'object') {
+      return { type: 'object', keys: Object.keys(value).slice(0, 12) };
+    }
+    return { type: typeof value };
+  }
+
+  function logCallStartFailure(stage, error, extra = {}) {
+    const knownErrorNames = new Set(['Error', 'TypeError', 'PostgrestError', 'AuthApiError', 'FunctionsHttpError']);
+    const details = {
+      stage,
+      errorName: knownErrorNames.has(error?.name) ? error.name : 'Error',
+      code: safeCallErrorCode(error),
+      category: safeCallErrorCategory(error),
+      ...extra
+    };
+    console.error('Call startup failed.', details);
+  }
+
+  function callStartFailureMessage(stage, error) {
+    const code = safeCallErrorCode(error);
+    const category = safeCallErrorCategory(error);
+    if (stage === 'start_call RPC' && category === 'permission_denied') {
+      const codeHint = code ? ` (${code})` : '';
+      return `Supabase a refusé la RPC start_call${codeHint}. Vérifiez ses droits EXECUTE et les règles RLS appliquées par la fonction.`;
+    }
+    if (stage === 'start_call RPC' && category === 'rpc_not_found') {
+      return 'La RPC start_call est introuvable ou sa signature ne correspond pas à l’appel du client.';
+    }
+    if (stage === 'RPC response validation') {
+      return 'La RPC start_call a répondu sans renvoyer un identifiant d’appel reconnu.';
+    }
+    if (stage === 'call row confirmation' && category === 'permission_denied') {
+      return 'start_call a répondu, mais la lecture de la ligne calls est refusée par les droits SELECT/RLS.';
+    }
+    if (stage === 'call row confirmation') {
+      return 'start_call a répondu, mais la ligne créée n’a pas pu être confirmée. Vérifiez le retour RPC, le schéma de calls et les règles SELECT/RLS.';
+    }
+    if (stage === 'partner resolution' && category === 'permission_denied') {
+      const codeHint = code ? ` (${code})` : '';
+      return `Supabase a refusé la lecture du jumelage${codeHint}. Vérifiez les règles SELECT/RLS de couple_members.`;
+    }
+    if (stage === 'partner verification') {
+      return 'L’appel reçu du serveur ne correspond pas au partenaire associé à ce compte.';
+    }
+    if (stage === 'Realtime subscription') {
+      return 'L’abonnement Realtime des appels n’a pas été confirmé avant le démarrage.';
+    }
+    const codeHint = code ? ` · code ${code}` : '';
+    const categoryHint = ({
+      network_error: ' (erreur réseau)',
+      timeout: ' (délai d’attente dépassé)',
+      authentication_error: ' (échec de validation de session)',
+      constraint_conflict: ' (conflit de contrainte serveur)',
+      permission_denied: ' (permissions/RLS refusées)'
+    })[category] || '';
+    return `Échec pendant ${callStartStageLabel(stage)}${categoryHint}${codeHint}. Consultez le diagnostic sécurisé dans la console.`;
   }
 
   async function getVerifiedSession(expectedUserId = null) {
@@ -1248,6 +1344,8 @@
     if (callActionInFlight || activeCall) return;
     callActionInFlight = true;
     let callId = null;
+    let rpcResult = null;
+    let stage = 'session validation';
     let operationGeneration = accountGeneration;
     try {
       if (callType !== 'audio') throw new TypeError('Seuls les appels audio sont disponibles pour le moment.');
@@ -1261,10 +1359,12 @@
       if (!currentUserId) currentUserId = userId;
       const generation = accountGeneration;
       operationGeneration = generation;
+      stage = 'partner resolution';
       const resolved = await resolvePartner(client, userId, generation);
       if (generation !== accountGeneration || userId !== currentUserId) throw new Error('Le compte actif a changé.');
       partnerUserId = resolved.partnerId;
       coupleId = resolved.coupleId;
+      stage = 'Realtime subscription';
       await subscribeToCalls(userId, generation);
       if (generation !== accountGeneration || userId !== currentUserId) throw new Error('Le compte actif a changé.');
 
@@ -1273,13 +1373,19 @@
       startedAt = null;
       setUiState('outgoing', callType);
       localOutboundCallPending = true;
-      const result = await invokeCallRpc('start_call', {
+      stage = 'start_call RPC';
+      rpcResult = await invokeCallRpc('start_call', {
         p_callee_id: resolved.partnerId,
         p_call_type: callType
       }, userId, generation);
-      callId = callIdFromRpcResult(result);
-      if (!callId) throw new Error('Le serveur n’a pas renvoyé l’identifiant de l’appel.');
-      const call = await fetchCall(client, callId, userId, generation);
+      stage = 'RPC response validation';
+      callId = callIdFromRpcResult(rpcResult);
+      if (!callId) throw new Error('La RPC start_call n’a pas renvoyé d’identifiant reconnu.');
+      const rpcCall = callRowFromRpcResult(rpcResult);
+      if (rpcCall && rpcCall.id !== callId) throw new Error('La ligne RPC et son identifiant ne correspondent pas.');
+      stage = 'call row confirmation';
+      const call = rpcCall || await fetchCall(client, callId, userId, generation);
+      stage = 'partner verification';
       if (call.callerId !== userId || call.calleeId !== resolved.partnerId) {
         throw new Error('Le serveur a renvoyé un appel qui ne correspond pas au partenaire associé.');
       }
@@ -1288,6 +1394,10 @@
       dispatchAction('start', call.id);
     } catch (error) {
       if (operationGeneration !== accountGeneration) return;
+      const diagnostic = stage === 'RPC response validation'
+        ? { responseShape: rpcResultShape(rpcResult) }
+        : {};
+      logCallStartFailure(stage, error, diagnostic);
       let cancellationConfirmed = false;
       if (callId && currentUserId) {
         try {
@@ -1298,14 +1408,13 @@
             cancellationConfirmed = true;
           }
         } catch (cancelError) {
-          console.error('The unconfirmed call could not be cancelled.', cancelError);
+          logCallStartFailure('cancel_call confirmation', cancelError);
         }
       }
       if (!cancellationConfirmed && activeCall?.callerId === currentUserId && activeCall.status === 'ringing') {
         statusElement.textContent = 'Appel envoyé · confirmation serveur en attente';
-        console.error('The outgoing call response could not be confirmed.');
       } else if (!cancellationConfirmed) {
-        showError('Impossible de confirmer le démarrage de l’appel. Vérifiez votre connexion puis réessayez.');
+        setUiState('failed', type, callStartFailureMessage(stage, error));
       }
     } finally {
       localOutboundCallPending = false;

@@ -94,7 +94,8 @@ function createHarness({
   startResult = 'call-1',
   mediaPermissionError = null,
   shortIceTimers = false,
-  turnServers = null
+  turnServers = null,
+  callReadError = null
 } = {}) {
   const userId = 'user-1';
   const partnerId = 'partner-1';
@@ -105,6 +106,8 @@ function createHarness({
   const channels = [];
   const removedChannels = [];
   const consoleErrors = [];
+  const callStartDiagnostics = [];
+  let callRowReadCount = 0;
   const peerConnections = [];
   const localStreams = [];
   const mediaDeviceConstraints = [];
@@ -249,6 +252,8 @@ function createHarness({
           }
           return { data: null, error: null };
         }
+        callRowReadCount += 1;
+        if (callReadError) return { data: null, error: callReadError };
         const id = filters.find(([, column]) => column === 'id')?.[2];
         return { data: calls.get(String(id)) || null, error: null };
       },
@@ -289,7 +294,7 @@ function createHarness({
           call_type: parameters.p_call_type, status: 'ringing', created_at: new Date().toISOString()
         };
         calls.set(callId, row);
-        return { data: startResult, error: null };
+        return { data: typeof startResult === 'function' ? startResult(row) : startResult, error: null };
       }
       const id = parameters.p_call_id;
       const row = calls.get(id);
@@ -347,7 +352,10 @@ function createHarness({
   };
   const context = {
     window, document, CustomEvent: window.CustomEvent, console: {
-      error: (...args) => consoleErrors.push(args.map(value => String(value))),
+      error: (...args) => {
+        consoleErrors.push(args.map(value => String(value)));
+        if (args[0] === 'Call startup failed.') callStartDiagnostics.push(args[1]);
+      },
       warn() {}, log() {}
     },
     setTimeout, clearTimeout, setInterval, clearInterval,
@@ -366,8 +374,10 @@ function createHarness({
 
   return {
     window, document, client, calls, rpcCalls, channels, removedChannels, consoleErrors,
+    callStartDiagnostics,
     peerConnections, localStreams, mediaDeviceConstraints,
     microphoneLabel,
+    get callRowReadCount() { return callRowReadCount; },
     clickAction, get authCallback() { return authCallback; },
     userId, partnerId, callId
   };
@@ -440,6 +450,61 @@ test('le démarrage utilise le partenaire vérifié et les paramètres RPC exact
   assert.deepEqual(JSON.parse(JSON.stringify(harness.rpcCalls.at(-1))), {
     name: 'cancel_call', parameters: { p_call_id: harness.callId }
   });
+});
+
+test('une ligne complète retournée par start_call confirme l’appel sans dépendre d’un SELECT séparé', async t => {
+  const harness = createHarness({
+    startResult: row => [row],
+    callReadError: Object.assign(new Error('RLS denied'), { code: '42501' })
+  });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('audio');
+  assert.equal(harness.callRowReadCount, 0);
+  assert.equal(harness.window.CarnetCalls.getState().state, 'outgoing');
+  assert.equal(harness.window.CarnetCalls.getState().callId, harness.callId);
+});
+
+test('un refus RLS de start_call expose le stade et le code sans journaliser le message serveur', async t => {
+  const privateMessage = 'Sensitive row and access_token=do-not-log';
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const rpcError = Object.assign(new Error(privateMessage), { code: '42501' });
+  harness.client.rpc = async (name, parameters) => {
+    harness.rpcCalls.push({ name, parameters });
+    return { data: null, error: rpcError };
+  };
+  await harness.window.CarnetCalls.begin('audio');
+  assert.match(harness.document.getElementById('callStatus').textContent, /start_call \(42501\)/);
+  assert.equal(harness.callStartDiagnostics[0].stage, 'start_call RPC');
+  assert.equal(harness.callStartDiagnostics[0].code, '42501');
+  assert.equal(harness.consoleErrors.flat().join(' ').includes(privateMessage), false);
+  assert.equal(harness.window.CarnetCalls.getState().callId, null);
+});
+
+test('une réponse RPC sans identifiant reconnu indique sa forme sans démarrer l’appel', async t => {
+  const harness = createHarness({ startResult: { accepted: true } });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('audio');
+  const status = harness.document.getElementById('callStatus').textContent;
+  assert.match(status, /sans renvoyer un identifiant d’appel reconnu/i);
+  assert.equal(harness.callStartDiagnostics[0].stage, 'RPC response validation');
+  assert.deepEqual(JSON.parse(JSON.stringify(harness.callStartDiagnostics[0].responseShape)), {
+    type: 'object',
+    keys: ['accepted']
+  });
+  assert.equal(harness.window.CarnetCalls.getState().callId, null);
+});
+
+test('un refus SELECT/RLS après start_call est diagnostiqué et ne confirme pas l’appel', async t => {
+  const harness = createHarness({
+    callReadError: Object.assign(new Error('Sensitive row detail'), { code: '42501' })
+  });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('audio');
+  assert.match(harness.document.getElementById('callStatus').textContent, /start_call a répondu.*SELECT\/RLS/i);
+  assert.equal(harness.callStartDiagnostics[0].stage, 'call row confirmation');
+  assert.ok(harness.rpcCalls.some(call => call.name === 'cancel_call'));
+  assert.equal(harness.window.CarnetCalls.getState().callId, null);
 });
 
 test('deux clics rapprochés ne créent qu’un seul appel', async t => {
@@ -603,7 +668,7 @@ test('un échec RPC reste explicite et ne valide pas un appel', async t => {
   };
   await harness.window.CarnetCalls.begin('audio');
   assert.equal(harness.window.CarnetCalls.getState().state, 'failed');
-  assert.match(harness.document.getElementById('callStatus').textContent, /Impossible de confirmer/);
+  assert.match(harness.document.getElementById('callStatus').textContent, /Échec pendant la RPC start_call/);
   assert.equal(harness.window.CarnetCalls.getState().callId, null);
 });
 
