@@ -77,6 +77,8 @@ function makeElement(id, document) {
       if (selector.includes('hangup')) return document.elements.get('callHangup');
       if (selector.includes('call-return-button')) return document.elements.get('callReturnButton');
       if (selector.includes('toggle-microphone')) return document.elements.get('callMicrophone');
+      if (selector.includes('toggle-speaker')) return document.elements.get('callSpeakerButton');
+      if (selector.includes('toggle-speaker')) return document.elements.get('callSpeakerButton');
       if (selector.includes('toggle-camera')) return document.elements.get('callCamera');
       if (selector.includes('data-call-action')) return document.actionButton;
       return null;
@@ -167,6 +169,9 @@ function createHarness({
     'callDuration', 'callPartnerName', 'callPartnerPhoto', 'callPartnerAvatar', 'callVideoStage',
     'callControls', 'callIncomingControls', 'callReturnButton', 'callMicrophone', 'callCamera',
     'callHangup', 'callAccept', 'callRemoteAudio', 'messagesPartnerName', 'messagePartnerAvatar',
+    'callBackgroundPhoto', 'callPartnerInitials', 'callConnectionQuality', 'callMinimizeButton',
+    'callMini', 'callMiniPhoto', 'callMiniInitials', 'callMiniName', 'callMiniStatus',
+    'callMiniDuration', 'callMiniRestore', 'callMiniHangup', 'callSpeakerButton',
     'call-screen-card', 'call-partner', 'callsRealtimeDiagnosticRun',
     'callsRealtimeDiagnosticMode', 'callsRealtimeDiagnosticSteps'
   ];
@@ -1272,4 +1277,59 @@ test('le retour réseau déclenche une reprise WebRTC côté appelant', async t 
   await settle();
   assert.equal(connection.restartIceCalls, 1);
   assert.match(harness.document.getElementById('callStatus').textContent, /réseau rétabli|connexion/i);
+});
+
+test('réduire puis restaurer l’écran conserve la connexion audio active', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness);
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: { type: 'answer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+  });
+  await settle();
+  harness.peerConnections[0].connect();
+
+  const minimize = harness.document.getElementById('callMinimizeButton');
+  minimize.dispatch('click');
+  assert.equal(harness.document.getElementById('callScreen').hidden, true);
+  assert.equal(harness.document.getElementById('callMini').hidden, false);
+  assert.equal(harness.peerConnections[0].closed, false);
+  assert.equal(harness.localStreams[0].getAudioTracks()[0].readyState, 'live');
+
+  const restore = harness.document.getElementById('callMiniRestore');
+  restore.dispatch('click');
+  assert.equal(harness.document.getElementById('callScreen').hidden, false);
+  assert.equal(harness.document.getElementById('callMini').hidden, true);
+  assert.equal(harness.peerConnections[0].closed, false);
+  assert.equal(harness.window.CarnetCalls.getState().state, 'in-progress');
+});
+
+test('l’écran affiche la photo et le nom du partenaire, jamais ceux du propriétaire', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  harness.authCallback('INITIAL_SESSION', {
+    user: { id: harness.userId },
+    access_token: 'test-token'
+  });
+  await settle();
+  const row = {
+    id: 'incoming-profile',
+    caller_id: harness.partnerId,
+    callee_id: harness.userId,
+    call_type: 'audio',
+    status: 'ringing',
+    created_at: new Date().toISOString()
+  };
+  harness.calls.set(row.id, row);
+  const callsChannel = harness.channels.find(item => item.name === `calls:${harness.userId}`);
+  callsChannel.emit('postgres_changes', { new: row });
+  await settle();
+
+  assert.equal(harness.document.getElementById('callPartnerName').textContent, 'Camille');
+  assert.equal(harness.document.getElementById('callPartnerPhoto').src, 'partner-photo.jpg');
+  assert.equal(harness.document.getElementById('callMiniName').textContent, 'Camille');
+  assert.equal(harness.document.getElementById('callMiniPhoto').src, 'partner-photo.jpg');
 });

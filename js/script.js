@@ -10984,6 +10984,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     initGallery();
     await initMessages();
     window.NotificationCenter?.initialize(window.MessageModule);
+    void window.CarnetSounds?.initialize();
     refreshSettingsCategoryIndicators();
     initDates();
     initGoals();

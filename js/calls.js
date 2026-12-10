@@ -26,6 +26,9 @@
   const partnerName = document.getElementById('callPartnerName');
   const partnerPhoto = document.getElementById('callPartnerPhoto');
   const partnerAvatar = document.getElementById('callPartnerAvatar');
+  const backgroundPhoto = document.getElementById('callBackgroundPhoto');
+  const partnerInitials = document.getElementById('callPartnerInitials');
+  const connectionQuality = document.getElementById('callConnectionQuality');
   const videoStage = document.getElementById('callVideoStage');
   const controls = document.getElementById('callControls');
   const incomingControls = document.getElementById('callIncomingControls');
@@ -37,6 +40,16 @@
   const remoteAudio = document.getElementById('callRemoteAudio');
   const callName = document.getElementById('messagesPartnerName');
   const conversationPhoto = document.getElementById('messagePartnerAvatar');
+  const minimizeButton = document.getElementById('callMinimizeButton');
+  const mini = document.getElementById('callMini');
+  const miniPhoto = document.getElementById('callMiniPhoto');
+  const miniInitials = document.getElementById('callMiniInitials');
+  const miniName = document.getElementById('callMiniName');
+  const miniStatus = document.getElementById('callMiniStatus');
+  const miniDuration = document.getElementById('callMiniDuration');
+  const miniRestore = document.getElementById('callMiniRestore');
+  const miniHangup = document.getElementById('callMiniHangup');
+  const speakerButton = document.getElementById('callSpeakerButton');
   const realtimeDiagnosticRunButton = document.getElementById('callsRealtimeDiagnosticRun');
   const realtimeDiagnosticMode = document.getElementById('callsRealtimeDiagnosticMode');
   const realtimeDiagnosticSteps = document.getElementById('callsRealtimeDiagnosticSteps');
@@ -54,6 +67,8 @@
   let menuCloseTimer = null;
   let previousFocus = null;
   let microphoneMuted = false;
+  let speakerEnabled = false;
+  let callMinimized = false;
   let currentUserId = null;
   let accountGeneration = 0;
   let callActionInFlight = false;
@@ -110,6 +125,7 @@
   function updateDuration() {
     if (startedAt !== null) elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
     duration.textContent = formatDuration(elapsedSeconds);
+    if (miniDuration) miniDuration.textContent = formatDuration(elapsedSeconds);
   }
 
   function dispatchAction(action, callId = activeCall?.id || null) {
@@ -132,10 +148,31 @@
   function updatePartner(partner = {}) {
     const name = partner.name || callName?.textContent?.trim() || 'Votre moitié';
     const photo = partner.photo || partner.avatar || conversationPhoto?.src || 'assets/images/couple.svg';
+    const fallbackInitial = name && name !== 'Votre moitié'
+      ? Array.from(name.trim())[0].toUpperCase()
+      : '♥';
+    const hasCustomPhoto = !!photo
+      && !/couple\.svg(?:$|[?#])/i.test(String(photo));
+    const displayPhoto = hasCustomPhoto ? photo : 'assets/images/couple.svg';
     partnerName.textContent = name;
-    partnerPhoto.src = photo;
-    partnerAvatar.src = photo;
+    partnerPhoto.src = displayPhoto;
+    partnerAvatar.src = displayPhoto;
+    backgroundPhoto?.setAttribute('src', displayPhoto);
     partnerPhoto.alt = `Photo de ${name}`;
+    if (partnerInitials) {
+      partnerInitials.textContent = fallbackInitial;
+      partnerInitials.hidden = hasCustomPhoto;
+    }
+    partnerPhoto.hidden = !hasCustomPhoto;
+    if (miniName) miniName.textContent = name;
+    if (miniPhoto) {
+      miniPhoto.src = displayPhoto;
+      miniPhoto.hidden = !hasCustomPhoto;
+    }
+    if (miniInitials) {
+      miniInitials.textContent = fallbackInitial;
+      miniInitials.hidden = hasCustomPhoto;
+    }
   }
 
   function render() {
@@ -158,7 +195,7 @@
     incomingControls.hidden = state !== 'incoming';
     returnButton.hidden = state !== 'ended' && state !== 'failed';
     microphoneButton.hidden = state !== 'in-progress';
-    cameraButton.hidden = true;
+    if (cameraButton) cameraButton.hidden = true;
     hangupButton.hidden = state === 'incoming';
     if (acceptButton) acceptButton.hidden = type !== 'audio';
     microphoneButton.disabled = callActionInFlight || !localMediaStream;
@@ -167,17 +204,45 @@
     incomingControls.querySelectorAll?.('[data-call-action]')?.forEach(button => {
       button.disabled = callActionInFlight;
     });
+    minimizeButton.hidden = state === 'ended' || state === 'failed';
+    if (connectionQuality) {
+      const qualityLabels = {
+        outgoing: 'Sonnerie',
+        incoming: 'Appel entrant',
+        connecting: 'Connexion en cours',
+        'in-progress': 'Connexion excellente',
+        ended: 'Appel terminé',
+        failed: 'Connexion interrompue'
+      };
+      const qualityDot = connectionQuality.querySelector('span');
+      const qualityText = connectionQuality.querySelector('strong');
+      if (qualityText) qualityText.textContent = qualityLabels[state];
+      if (qualityDot) {
+        qualityDot.style.background = state === 'failed' ? '#df3f58'
+          : state === 'connecting' || state === 'outgoing' || state === 'incoming' ? '#f5c85b'
+            : '#64d4a2';
+      }
+    }
+    if (miniStatus) {
+      miniStatus.textContent = stateLabels[state];
+    }
 
     if (state === 'in-progress' || state === 'ended') updateDuration();
   }
 
   function open() {
+    if (callMinimized) {
+      screen.hidden = true;
+      if (mini) mini.hidden = false;
+      return;
+    }
     if (screen.hidden) {
       previousFocus = callMenu.contains(document.activeElement)
         ? callTrigger
         : document.activeElement;
     }
     screen.hidden = false;
+    if (mini) mini.hidden = true;
     screen.querySelector('[data-call-action="accept"]:not([hidden]), [data-call-action="hangup"]:not([hidden]), .call-return-button:not([hidden])')?.focus();
   }
 
@@ -186,6 +251,7 @@
     if (!CALL_TYPES.has(callType)) throw new TypeError(`Type d’appel inconnu : ${callType}`);
     type = callType;
     state = nextState;
+    updatePartner();
     screen.setAttribute('aria-busy', String(nextState === 'outgoing' || nextState === 'connecting'));
     window.clearInterval(durationTimer);
     durationTimer = null;
@@ -1289,8 +1355,13 @@
     if (remoteAudio) {
       remoteAudio.pause?.();
       remoteAudio.srcObject = null;
+      if (speakerEnabled && typeof remoteAudio.setSinkId === 'function') {
+        void remoteAudio.setSinkId('default').catch?.(() => {});
+      }
     }
     remoteMediaStream = null;
+    speakerEnabled = false;
+    speakerButton?.setAttribute('aria-pressed', 'false');
     mediaCallId = null;
     mediaSetupPromise = null;
     pendingIceCandidates = [];
@@ -1633,6 +1704,52 @@
     dispatchAction('toggle-microphone');
   }
 
+  async function toggleSpeaker() {
+    if (!remoteAudio || typeof remoteAudio.setSinkId !== 'function') return;
+    try {
+      const devices = typeof navigator.mediaDevices?.enumerateDevices === 'function'
+        ? await navigator.mediaDevices.enumerateDevices()
+        : [];
+      const outputs = devices.filter(device => device.kind === 'audiooutput');
+      if (!outputs.length) return;
+      const alternate = outputs.find(device => device.deviceId !== 'default');
+      await remoteAudio.setSinkId(speakerEnabled ? 'default' : (alternate?.deviceId || 'default'));
+      speakerEnabled = !speakerEnabled;
+      speakerButton.setAttribute('aria-pressed', String(speakerEnabled));
+      speakerButton.setAttribute('aria-label', speakerEnabled
+        ? 'Utiliser le haut-parleur par défaut'
+        : 'Activer le haut-parleur');
+    } catch {
+      speakerButton.disabled = true;
+      speakerButton.title = 'Sélection du haut-parleur non prise en charge';
+    }
+  }
+
+  function refreshSpeakerSupport() {
+    if (!speakerButton) return;
+    const supported = typeof remoteAudio?.setSinkId === 'function';
+    speakerButton.disabled = !supported;
+    speakerButton.title = supported
+      ? 'Choisir la sortie audio disponible'
+      : 'Sélection du haut-parleur non prise en charge';
+  }
+
+  function minimizeCall() {
+    if (!activeCall || callMinimized) return;
+    callMinimized = true;
+    screen.hidden = true;
+    if (mini) mini.hidden = false;
+    updateDuration();
+  }
+
+  function restoreCall() {
+    if (!callMinimized) return;
+    callMinimized = false;
+    screen.hidden = false;
+    if (mini) mini.hidden = true;
+    open();
+  }
+
   async function hangupActiveCall() {
     if (!activeCall || callActionInFlight) return;
     const call = activeCall;
@@ -1950,6 +2067,9 @@
     seenIncomingIds = new Set();
     notifiedCallActions = new Set();
     callActionInFlight = false;
+    callMinimized = false;
+    speakerEnabled = false;
+    if (mini) mini.hidden = true;
     window.clearInterval(durationTimer);
     durationTimer = null;
     if (!screen.hidden) screen.hidden = true;
@@ -2020,6 +2140,8 @@
     const nextState = callStatus === 'failed' || callFailure ? 'failed' : 'ended';
     setUiState(nextState, callType, callFailure || terminalLabels[callStatus] || 'Appel terminé');
     if (finishedCallId) dispatchAction(callStatus === 'failed' ? 'failed' : callStatus, finishedCallId);
+    callMinimized = false;
+    if (mini) mini.hidden = true;
     void unsubscribeSignal().catch(error => console.error('Could not close the private call channel.', error));
     activeCall = null;
   }
@@ -2163,6 +2285,7 @@
   async function closeScreen() {
     clearCallTimers();
     screen.hidden = true;
+    if (mini && activeCall) mini.hidden = false;
     previousFocus?.focus?.();
     previousFocus = null;
   }
@@ -2170,6 +2293,8 @@
   realtimeDiagnosticRunButton?.addEventListener('click', () => {
     void runRealtimeDiagnostic();
   });
+
+  refreshSpeakerSupport();
 
   callMenu.addEventListener('click', event => {
     const summary = event.target.closest('summary');
@@ -2212,12 +2337,18 @@
       case 'toggle-microphone':
         void toggleMicrophone();
         break;
+      case 'toggle-speaker':
+        void toggleSpeaker();
+        break;
       default:
         break;
     }
   });
 
   returnButton.addEventListener('click', () => { void closeScreen(); });
+  minimizeButton?.addEventListener('click', () => minimizeCall());
+  miniRestore?.addEventListener('click', () => restoreCall());
+  miniHangup?.addEventListener('click', () => { void hangupActiveCall(); });
   document.addEventListener('click', event => {
     if (!callMenu.contains(event.target)) closeCallMenu();
   });

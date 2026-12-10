@@ -22,6 +22,7 @@
   <script src="js/visual-customizer.js?v=20261126b"></script>
   <script src="js/storage-manager.js?v=20261202b"></script>
   <script src="js/local-data-scope.js?v=20261207b"></script>
+  <script src="js/sounds.js?v=20261210a"></script>
   <script>
     try {
       const lockSettings = JSON.parse(localStorage.getItem('carnet_app_lock') || 'null');
@@ -417,6 +418,126 @@
                           <span><span data-i18n="notification.vibration">Vibrer à la réception</span><small id="notificationVibrationHelp" data-i18n="notification.vibrationUnsupported">Vibration non prise en charge par cet appareil ou navigateur.</small></span>
                           <input id="notificationVibration" type="checkbox" data-notification-setting="vibration">
                         </label>
+                      </section>
+
+                      <section class="notification-settings-card sound-system-card" aria-labelledby="soundSystemTitle">
+                        <h5 id="soundSystemTitle">Sons et sonneries</h5>
+                        <div class="sound-system-general">
+                          <label class="notification-setting-row" for="soundSystemEnabled">
+                            <span><strong>Activer les sons</strong><small>Sonneries, confirmations et notifications personnalisées.</small></span>
+                            <input id="soundSystemEnabled" type="checkbox">
+                          </label>
+                          <label class="sound-volume" for="soundSystemVolume">
+                            <span>Volume</span>
+                            <input id="soundSystemVolume" type="range" min="0" max="100" step="1" value="70">
+                          </label>
+                          <label class="notification-field" for="soundSystemAmbience">
+                            <span>Ambiance</span>
+                            <select id="soundSystemAmbience">
+                              <option value="romantic">Romantique</option>
+                              <option value="discrete">Discret</option>
+                              <option value="classic">Classique</option>
+                            </select>
+                          </label>
+                          <button type="button" class="messages-settings-secondary" id="soundSystemReset">Restaurer les sons par défaut</button>
+                        </div>
+                        <section class="ringtone-settings" aria-labelledby="ringtoneTitle">
+                          <header class="ringtone-header">
+                            <div>
+                              <span class="ringtone-eyebrow">Ringtone</span>
+                              <h5 id="ringtoneTitle">Ringtone</h5>
+                            </div>
+                            <button type="button" class="messages-settings-secondary" id="ringtoneReset">Reset</button>
+                          </header>
+                          <div class="ringtone-actions">
+                            <input id="ringtoneDeviceFile" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus" hidden>
+                            <button type="button" class="messages-settings-secondary" id="ringtoneChoose">Choose ringtone</button>
+                            <button type="button" class="messages-settings-secondary" id="ringtoneChooseDevice">Choose from device</button>
+                            <button type="button" class="messages-settings-secondary" id="ringtonePreview">Preview</button>
+                            <button type="button" class="messages-settings-secondary" id="ringtoneTrim">Trim</button>
+                            <button type="button" class="btn-primary" id="ringtoneSave">Save ringtone</button>
+                          </div>
+                          <div class="ringtone-library">
+                            <section>
+                              <h6>Default ringtones</h6>
+                              <div class="ringtone-default-list" id="ringtoneDefaultList"></div>
+                            </section>
+                            <section>
+                              <h6>My music</h6>
+                              <div class="ringtone-custom-list" id="ringtoneCustomList"></div>
+                            </section>
+                          </div>
+                          <label class="sound-inline-volume" for="incomingCallVolume">
+                            <span>Volume</span><input id="incomingCallVolume" type="range" min="0" max="100" step="1" value="70">
+                          </label>
+                          <p class="ringtone-current" id="ringtoneCurrent" role="status" aria-live="polite"></p>
+                          <p class="ringtone-help">Choisissez un fichier disponible dans le stockage de votre appareil. Les morceaux protégés ou indisponibles dans le sélecteur ne peuvent pas être copiés, notamment Apple Music.</p>
+                        </section>
+                        <div class="sound-category-grid">
+                          <article class="sound-category-card">
+                            <div><strong>Appels entrants</strong><small>15 à 30 secondes, répétition</small></div>
+                            <select id="soundSelect-incomingCall" data-sound-category="incomingCall"></select>
+                            <div class="sound-category-actions">
+                              <button type="button" data-sound-preview="incomingCall">Écouter</button>
+                              <button type="button" data-sound-edit="incomingCall">Découper</button>
+                            </div>
+                          </article>
+                          <article class="sound-category-card sound-category-card--ambience">
+                            <div><strong>Musique pendant les appels</strong><small>Lecture locale en boucle, séparée du flux WebRTC</small></div>
+                            <label class="notification-setting-row" for="callAmbienceEnabled">
+                              <span><strong>Activation</strong></span>
+                              <input id="callAmbienceEnabled" type="checkbox">
+                            </label>
+                            <select id="soundSelect-callAmbience" data-sound-category="callAmbience"></select>
+                            <label class="sound-inline-volume" for="callAmbienceVolume">
+                              <span>Volume</span><input id="callAmbienceVolume" type="range" min="0" max="100" step="1" value="35">
+                            </label>
+                            <div class="sound-category-actions">
+                              <button type="button" data-sound-preview="callAmbience">Écouter</button>
+                              <button type="button" data-sound-edit="callAmbience">Découper</button>
+                            </div>
+                          </article>
+                          <article class="sound-category-card">
+                            <div><strong>Messages écrits</strong><small>2 à 4 secondes</small></div>
+                            <select id="soundSelect-messages" data-sound-category="messages"></select>
+                            <div class="sound-category-actions">
+                              <button type="button" data-sound-preview="messages">Écouter</button>
+                              <button type="button" data-sound-edit="messages">Découper</button>
+                            </div>
+                          </article>
+                          <article class="sound-category-card">
+                            <div><strong>Messages vocaux</strong><small>2 à 4 secondes</small></div>
+                            <select id="soundSelect-voice" data-sound-category="voice"></select>
+                            <div class="sound-category-actions">
+                              <button type="button" data-sound-preview="voice">Écouter</button>
+                              <button type="button" data-sound-edit="voice">Découper</button>
+                            </div>
+                          </article>
+                          <article class="sound-category-card">
+                            <div><strong>Médias</strong><small>2 à 4 secondes</small></div>
+                            <select id="soundSelect-media" data-sound-category="media"></select>
+                            <div class="sound-category-actions">
+                              <button type="button" data-sound-preview="media">Écouter</button>
+                              <button type="button" data-sound-edit="media">Découper</button>
+                            </div>
+                          </article>
+                          <article class="sound-category-card">
+                            <div><strong>Confirmations</strong><small>Extrait très court</small></div>
+                            <select id="soundSelect-confirmation" data-sound-category="confirmation"></select>
+                            <div class="sound-category-actions">
+                              <button type="button" data-sound-preview="confirmation">Écouter</button>
+                              <button type="button" data-sound-edit="confirmation">Découper</button>
+                            </div>
+                          </article>
+                          <article class="sound-category-card">
+                            <div><strong>Fin d’appel</strong><small>Extrait très court</small></div>
+                            <select id="soundSelect-endCall" data-sound-category="endCall"></select>
+                            <div class="sound-category-actions">
+                              <button type="button" data-sound-preview="endCall">Écouter</button>
+                              <button type="button" data-sound-edit="endCall">Découper</button>
+                            </div>
+                          </article>
+                        </div>
                       </section>
 
                       <section class="notification-settings-card" aria-labelledby="notificationDndTitle">
@@ -1722,6 +1843,12 @@
 
     <section class="call-screen" id="callScreen" role="dialog" aria-modal="true" aria-labelledby="callPartnerName" aria-describedby="callStatus" data-call-state="outgoing" data-call-type="audio" hidden>
       <div class="call-screen-card">
+        <div class="call-background" aria-hidden="true">
+          <img id="callBackgroundPhoto" src="assets/images/couple.svg" alt="">
+        </div>
+        <button type="button" class="call-minimize-button" id="callMinimizeButton" aria-label="Réduire l’écran d’appel">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
         <div class="call-video-stage" id="callVideoStage" hidden>
           <div class="call-remote-video">
             <img id="callPartnerAvatar" src="assets/images/couple.svg" alt="" aria-hidden="true">
@@ -1734,20 +1861,28 @@
           </div>
         </div>
         <div class="call-partner">
-          <img id="callPartnerPhoto" src="assets/images/couple.svg" alt="Photo du partenaire">
+          <div class="call-avatar-shell">
+            <div class="call-avatar-halo" aria-hidden="true"></div>
+            <img id="callPartnerPhoto" src="assets/images/couple.svg" alt="Photo du partenaire">
+            <span class="call-avatar-initials" id="callPartnerInitials" aria-hidden="true" hidden></span>
+          </div>
           <h1 id="callPartnerName">Votre moitié</h1>
           <p id="callStatus" role="status" aria-live="polite">Préparation de l’appel audio…</p>
+          <p class="call-connection-quality" id="callConnectionQuality" aria-label="Qualité de connexion"><span aria-hidden="true"></span><strong>Connexion sécurisée</strong></p>
           <p class="call-duration" id="callDuration" aria-label="Durée de l’appel" hidden>00:00</p>
         </div>
         <div class="call-controls" id="callControls" hidden>
-          <button type="button" class="call-control" data-call-action="toggle-microphone" aria-label="Activer le microphone" aria-pressed="false">
-            <span aria-hidden="true">🎙</span><small>Micro</small>
+          <button type="button" class="call-control" data-call-action="toggle-microphone" aria-label="Couper le microphone" aria-pressed="false">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <small>Micro</small>
           </button>
-          <button type="button" class="call-control" data-call-action="toggle-camera" aria-label="Activer la caméra" aria-pressed="false">
-            <span aria-hidden="true">▣</span><small>Caméra</small>
+          <button type="button" class="call-control" data-call-action="toggle-speaker" id="callSpeakerButton" aria-label="Activer le haut-parleur" aria-pressed="false" disabled>
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M11 5 6.5 8.5H3v7h3.5L11 19V5Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M15 9a5 5 0 0 1 0 6M18 6.5a8.5 8.5 0 0 1 0 11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <small>Haut-parleur</small>
           </button>
           <button type="button" class="call-control call-control--hangup" data-call-action="hangup" aria-label="Raccrocher">
-            <span aria-hidden="true">☎</span><small>Raccrocher</small>
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M5 14.5c4.5-3.3 9.5-3.3 14 0M7.5 10.8l-3 2.1M16.5 10.8l3 2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <small>Raccrocher</small>
           </button>
         </div>
         <div class="call-incoming-controls" id="callIncomingControls" hidden>
@@ -1756,8 +1891,50 @@
         </div>
         <button type="button" class="call-return-button" id="callReturnButton" hidden>Retour à la conversation</button>
       </div>
+      <aside class="call-mini" id="callMini" aria-label="Appel audio réduit" hidden>
+        <img id="callMiniPhoto" src="assets/images/couple.svg" alt="">
+        <span class="call-mini-initials" id="callMiniInitials" aria-hidden="true" hidden></span>
+        <div class="call-mini-copy">
+          <strong id="callMiniName">Votre moitié</strong>
+          <small id="callMiniStatus">Appel audio</small>
+        </div>
+        <time id="callMiniDuration">00:00</time>
+        <button type="button" id="callMiniRestore" aria-label="Revenir à l’écran d’appel">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M8 3H3v5M16 21h5v-5M3 8l6-6M21 16l-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button type="button" class="call-mini-hangup" id="callMiniHangup" aria-label="Raccrocher">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M5 14.5c4.5-3.3 9.5-3.3 14 0M7.5 10.8l-3 2.1M16.5 10.8l3 2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </aside>
       <audio id="callRemoteAudio" class="call-remote-audio" autoplay playsinline aria-hidden="true"></audio>
     </section>
+
+    <dialog class="sound-editor-dialog" id="soundEditorDialog" aria-labelledby="soundEditorTitle">
+      <div class="sound-editor-shell">
+        <header class="sound-editor-header">
+          <div>
+            <span class="sound-editor-eyebrow">Éditeur audio</span>
+            <h2 id="soundEditorTitle">Créer un extrait personnalisé</h2>
+            <p id="soundEditorCategory">Notification</p>
+          </div>
+          <button type="button" class="sound-editor-close" id="soundEditorClose" aria-label="Fermer" onclick="this.closest('dialog')?.close()">×</button>
+        </header>
+        <div class="sound-editor-source">
+          <span>Source</span>
+          <strong id="soundEditorSource">Aucune musique sélectionnée</strong>
+        </div>
+        <canvas class="sound-editor-waveform" id="soundEditorWaveform" width="900" height="220" aria-label="Forme d’onde audio"></canvas>
+        <div class="sound-editor-range">
+          <label for="soundEditorStart"><span>Début</span><input id="soundEditorStart" type="range" min="0" max="30" step="0.1" value="0"></label>
+          <label for="soundEditorEnd"><span>Fin</span><input id="soundEditorEnd" type="range" min="0" max="30" step="0.1" value="4"></label>
+        </div>
+        <p class="sound-editor-status" id="soundEditorStatus" role="status" aria-live="polite">Sélectionnez une musique de la bibliothèque.</p>
+        <div class="sound-editor-actions">
+          <button type="button" class="messages-settings-secondary" id="soundEditorPreview">Prévisualiser</button>
+          <button type="button" class="btn-primary" id="soundEditorSave">Enregistrer l’extrait</button>
+        </div>
+      </div>
+    </dialog>
 
     <dialog class="storage-preview-dialog" id="storagePreviewDialog" aria-labelledby="storagePreviewTitle">
       <div class="storage-preview-header">

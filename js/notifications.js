@@ -190,7 +190,12 @@
     return isInQuietHours() && !preferences.dndExceptions.includes(channel);
   }
 
-  async function playSound() {
+  async function playSound(channel = 'messages') {
+    if (window.CarnetSounds) {
+      const category = channel === 'voice' ? 'voice' : channel === 'media' ? 'media' : 'messages';
+      await window.CarnetSounds.play(category);
+      return;
+    }
     if (preferences.sound === 'custom') {
       if (!preferences.customSound?.dataUrl) throw new Error(t('notification.customNoFile'));
       const audio = new window.Audio(preferences.customSound.dataUrl);
@@ -280,7 +285,7 @@
     const quiet = isQuietFor(channel);
 
     if (!quiet && preferences.soundEnabled) {
-      playSound().catch(error => {
+      playSound(channel).catch(error => {
         console.warn('Notification sound could not be played.', error);
       });
     }
