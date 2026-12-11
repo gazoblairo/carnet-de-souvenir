@@ -846,6 +846,11 @@ test('l’interface expose un appel vidéo, la caméra locale et la bascule mobi
   assert.match(css, /\.call-video-stage\s*\{[^}]*min-height:\s*300px/);
   assert.match(css, /\.call-screen\[data-call-type="video"\] \.call-screen-card\s*\{[^}]*width:\s*min\(100%, 1040px\)/);
   assert.match(css, /\.call-switch-camera\s*\{[^}]*position:\s*absolute/);
+  assert.match(css, /\.call-screen\[data-call-type="video"\] \.call-screen-card\s*\{[^}]*height:\s*100dvh/);
+  assert.match(css, /\.call-screen\[data-call-type="video"\] \.call-local-video\s*\{[^}]*cursor:\s*grab/);
+  assert.match(css, /\.call-screen\[data-call-type="video"\] \.call-remote-video video\s*\{[^}]*object-fit:\s*cover/);
+  assert.match(source, /localVideoFrame\.addEventListener\('pointerdown'/);
+  assert.match(source, /let cameraFacingMode = 'user'/);
 });
 
 test('un appel vidéo entrant accepte la caméra et négocie les pistes vidéo', async t => {
@@ -908,13 +913,15 @@ test('un appel vidéo demande audio et caméra puis affiche les deux flux', asyn
   assert.equal(harness.mediaDeviceConstraints.length, 2);
   assert.equal(harness.mediaDeviceConstraints[0].video, false);
   assert.deepEqual(JSON.parse(JSON.stringify(harness.mediaDeviceConstraints[1].video)), {
-    facingMode: { ideal: 'environment' },
+    facingMode: { ideal: 'user' },
     width: { ideal: 1280 },
     height: { ideal: 720 }
   });
   assert.equal(harness.localStreams[0].getVideoTracks().length, 1);
   assert.equal(harness.window.CarnetCalls.getState().cameraEnabled, true);
   assert.equal(harness.window.CarnetCalls.getState().cameraAriaPressed, 'false');
+  assert.equal(harness.window.CarnetCalls.isVideoCallActive(), true);
+  assert.equal(harness.document.getElementById('callMinimizeButton').hidden, true);
   assert.equal(harness.peerConnections[0].addedTracks.some(item => item.track.kind === 'video'), true);
 
   emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
@@ -937,7 +944,46 @@ test('un appel vidéo demande audio et caméra puis affiche les deux flux', asyn
   assert.equal(harness.document.getElementById('callLocalVideo').hidden, false);
   assert.equal(harness.document.getElementById('callRemoteVideo').srcObject.getVideoTracks()[0], remoteVideo);
   assert.equal(harness.document.getElementById('callRemoteVideo').hidden, false);
+  assert.equal(harness.document.getElementById('callRemoteVideo').muted, true);
+  assert.equal(harness.document.getElementById('callRemoteAudio').srcObject.getTracks().length, 1);
+  assert.equal(harness.document.getElementById('callRemoteAudio').srcObject.getAudioTracks()[0], remoteAudio);
+  assert.notEqual(harness.document.getElementById('callRemoteAudio').srcObject,
+    harness.document.getElementById('callRemoteVideo').srcObject);
+  assert.equal(harness.document.getElementById('callRemoteAudio').playCount, 1);
   assert.equal(harness.document.getElementById('callCamera').hidden, false);
+  assert.equal(harness.document.getElementById('callSwitchCamera').hidden, false);
+  assert.equal(harness.document.getElementById('callMicrophone').hidden, false);
+  assert.equal(harness.document.getElementById('callHangup').hidden, false);
+});
+
+test('un appel vidéo actif bloque sa réduction et sa fermeture jusqu’au raccrochage', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness, 'video');
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: { type: 'answer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n' }
+  });
+  await settle();
+  harness.peerConnections[0].connect([createTrack('audio'), createTrack('video')]);
+  await settle();
+  const screen = harness.document.getElementById('callScreen');
+
+  harness.document.getElementById('callMinimizeButton').dispatch('click');
+  await harness.window.CarnetCalls.close();
+  assert.equal(screen.hidden, false);
+  assert.match(harness.document.getElementById('callStatus').textContent, /raccrochez d’abord/i);
+  assert.equal(harness.window.CarnetCalls.isVideoCallActive(), true);
+
+  harness.clickAction('hangup');
+  assert.equal(harness.window.CarnetCalls.isVideoCallActive(), false);
+  assert.equal(screen.hidden, true);
+  await settle();
+  assert.equal(harness.window.CarnetCalls.isVideoCallActive(), false);
+  await harness.window.CarnetCalls.close();
+  assert.equal(screen.hidden, true);
 });
 
 test('la caméra refusée conserve l’appel audio et peut être réactivée', async t => {
@@ -1020,7 +1066,7 @@ test('la commande caméra coupe la piste et la bascule avant/arrière remplace l
   await settle();
   const replacement = harness.localStreams[0].getVideoTracks()[0];
   assert.notEqual(replacement, localVideoTrack);
-  assert.equal(replacement.getSettings().facingMode, 'user');
+  assert.equal(replacement.getSettings().facingMode, 'environment');
   assert.equal(harness.peerConnections[0].getSenders().find(sender => sender.track.kind === 'video').track, replacement);
   assert.equal(localVideoTrack.stopCount, 1);
 });
@@ -1194,7 +1240,7 @@ test('l’appelant crée une offre audio uniquement après la disponibilité du 
     audio: {
       echoCancellation: { ideal: true },
       noiseSuppression: true,
-      autoGainControl: { ideal: false },
+      autoGainControl: { ideal: true },
       channelCount: { ideal: 1 }
     },
     video: false
@@ -1254,7 +1300,7 @@ test('des contraintes refusées réessaient avec les réglages natifs sans bloqu
     audio: {
       echoCancellation: { ideal: true },
       noiseSuppression: { ideal: true },
-      autoGainControl: { ideal: false },
+      autoGainControl: { ideal: true },
       channelCount: { ideal: 1 }
     },
     video: false

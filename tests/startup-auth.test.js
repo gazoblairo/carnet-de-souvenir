@@ -157,6 +157,7 @@ function makeHarness({ session = null, online = true, getSessionError = null, fi
     window, document, elements, auth,
     start() { documentCallbacks.forEach(callback => callback()); return window.CarnetAuth.initialize(); },
     setSession(value) { currentSession = value; },
+    setOnline(value) { navigator.onLine = value; },
     setGetSessionError(error) { activeGetSessionError = error; },
     fireAuthState(event, value) { authStateCallback?.(event, value); },
     async emitWindow(eventName) {
@@ -227,8 +228,31 @@ test('un démarrage hors ligne sans session démarre en invité sans promouvoir 
   assert.equal(app.window.CarnetAuth.getAuthUiState(), 'guest');
   assert.equal(app.window.CarnetAuth.getOfflineMessageCacheUserId(), null);
   assert.equal(app.elements.get('phoneAuthScreen').hidden, true);
-  assert.equal(app.elements.get('phoneAuthNavOpen').textContent, 'Se connecter');
-  assert.equal(app.elements.get('phoneAuthOpen').hidden, false);
+  assert.equal(app.elements.get('phoneAuthNavOpen').hidden, true);
+  assert.equal(app.elements.get('phoneAuthOpen').hidden, true);
+
+  const reopened = makeHarness({ session: null, online: false, pointer: 'user-a' });
+  await reopened.start();
+  assert.equal(reopened.window.CarnetAuth.getAuthUiState(), 'guest');
+  assert.equal(reopened.elements.get('phoneAuthNavOpen').hidden, true);
+  assert.equal(reopened.elements.get('phoneAuthOpen').hidden, true);
+});
+
+test('les boutons de connexion disparaissent hors ligne puis réapparaissent lorsque le réseau revient', async () => {
+  const app = makeHarness({ session: null, online: true });
+  await app.start();
+  assert.equal(app.elements.get('phoneAuthNavOpen').hidden, false);
+  assert.equal(app.elements.get('phoneAuthOpen').hidden, true);
+
+  app.setOnline(false);
+  await app.emitWindow('offline');
+  assert.equal(app.elements.get('phoneAuthNavOpen').hidden, true);
+  assert.equal(app.elements.get('phoneAuthOpen').hidden, true);
+
+  app.setOnline(true);
+  await app.emitWindow('online');
+  assert.equal(app.elements.get('phoneAuthNavOpen').hidden, false);
+  assert.equal(app.elements.get('phoneAuthOpen').hidden, true);
 });
 
 test('une session Supabase locale hors ligne reste en lecture seule et n’est pas présentée comme vérifiée', async () => {

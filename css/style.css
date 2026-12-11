@@ -39,6 +39,7 @@
 
 *, *::before, *::after {
   box-sizing: border-box;
+  touch-action: pan-x pan-y;
   margin: 0;
   padding: 0;
 }
@@ -47,9 +48,11 @@ html {
   scroll-behavior: smooth;
   max-width: 100%;
   overflow-x: clip;
+  touch-action: pan-x pan-y;
 }
 
 body {
+  touch-action: pan-x pan-y;
   font-family: var(--font);
   background: var(--bg);
   color: var(--text);
@@ -3059,15 +3062,7 @@ html[dir="rtl"] select {
   line-height: 1;
 }
 #messageAttachmentMenu .message-attachment-option-label { font-size: 0.9rem; line-height: 1.2; text-align: center; }
-#messageAttachmentMenu .message-camera-diagnostics { margin: 0 0 0.85rem; border: 1px solid color-mix(in srgb, var(--primary) 36%, var(--border)); border-radius: 14px; background: color-mix(in srgb, var(--primary) 8%, var(--bg-card)); }
-#messageAttachmentMenu .message-camera-diagnostics[open] { padding-bottom: 0.7rem; }
-#messageAttachmentMenu .message-camera-diagnostics summary { display: flex; min-height: 46px; align-items: center; padding: 0.55rem 0.75rem; border-radius: 14px; color: var(--text); font-size: 0.88rem; font-weight: 700; cursor: pointer; }
-#messageAttachmentMenu .message-camera-diagnostics dl { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 0.35rem 0.65rem; margin: 0.65rem 0; font-size: 0.76rem; }
-#messageAttachmentMenu .message-camera-diagnostics dt { color: var(--text-muted, var(--text)); }
-#messageAttachmentMenu .message-camera-diagnostics dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 #messageAttachmentMenu .message-camera-diagnostic-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0 0.7rem; }
-#messageAttachmentMenu .message-camera-diagnostics button { min-height: 40px; flex: 1 1 130px; padding: 0.45rem 0.7rem; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--text); font: inherit; font-size: 0.8rem; font-weight: 650; cursor: pointer; }
-#messageAttachmentMenu #copyMessageCameraDiagnostics { border-color: transparent; background: linear-gradient(135deg, var(--primary), var(--secondary)); color: #fff; }
 
 @keyframes messageAttachmentOptionIn {
   from { opacity: 0; transform: translateY(5px) scale(0.97); }
@@ -4229,7 +4224,7 @@ body::after {
   box-shadow: 0 10px 28px rgba(16, 8, 28, 0.24), inset 0 0 0 7px rgba(0, 0, 0, 0.16);
   font-size: 1.7rem;
   cursor: zoom-in;
-  touch-action: manipulation;
+  touch-action: pan-x pan-y;
 }
 
 #multimedia .player-controls {
@@ -5057,7 +5052,7 @@ body.is-vinyl-immersive.is-vinyl-immersive-exiting #playlistPlayer {
   z-index: 2147483647;
   isolation: isolate;
   inset: 0;
-  touch-action: manipulation;
+  touch-action: pan-x pan-y;
   overscroll-behavior: none;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -5135,7 +5130,7 @@ body.is-vinyl-immersive.is-vinyl-immersive-exiting #playlistPlayer {
   max-height: 100%;
   min-width: 0;
   min-height: 0;
-  touch-action: manipulation;
+  touch-action: pan-x pan-y;
   aspect-ratio: 1;
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.4);
@@ -9035,7 +9030,7 @@ body.messages-open .navbar {
   background: color-mix(in srgb, var(--primary) 6%, var(--bg-card));
   color: var(--text);
   cursor: pointer;
-  touch-action: manipulation;
+  touch-action: pan-x pan-y;
   transition: background 150ms ease, border-color 150ms ease, transform 150ms ease;
 }
 
@@ -10458,7 +10453,7 @@ html[data-app-lock-boot="locked"] #app {
   font-size: 1.2rem;
   font-weight: 600;
   cursor: pointer;
-  touch-action: manipulation;
+  touch-action: pan-x pan-y;
 }
 
 .app-lock-keypad button:hover:not(:disabled) {
@@ -12294,6 +12289,201 @@ html[data-accessibility-targets="large"] input[type="checkbox"] {
   }
 
   #plus .settings-category-card {
+    transition: none;
+  }
+}
+
+/* Shared finish for app-wide settings detail screens. */
+#plus .settings-category-page {
+  width: min(100%, 1240px);
+  margin-inline: auto;
+  gap: clamp(1rem, 2vw, 1.4rem);
+}
+
+#plus .settings-page-header {
+  position: relative;
+  isolation: isolate;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(0.9rem, 2vw, 1.5rem);
+  padding: clamp(1rem, 2.5vw, 1.65rem);
+  overflow: hidden;
+  border-color: color-mix(in srgb, var(--primary) 18%, var(--border));
+  border-radius: clamp(20px, 2.5vw, 28px);
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--secondary) 12%, transparent), transparent 48%),
+    linear-gradient(125deg, color-mix(in srgb, var(--bg-card) 95%, var(--primary) 5%), color-mix(in srgb, var(--bg-card) 94%, var(--secondary) 6%));
+  box-shadow: var(--shadow);
+}
+
+#plus .settings-page-header > div {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+}
+
+#plus .settings-page-back {
+  position: relative;
+  z-index: 1;
+  min-height: 46px;
+  padding: 0.5rem 0.9rem;
+  border-color: color-mix(in srgb, var(--primary) 20%, var(--border));
+  background: color-mix(in srgb, var(--bg-card) 88%, transparent);
+  box-shadow: 0 4px 14px rgba(24, 30, 50, 0.07);
+  transition: transform 160ms ease, border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+
+#plus .settings-page-back:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  background: color-mix(in srgb, var(--bg-card) 82%, var(--primary) 8%);
+  box-shadow: 0 8px 20px rgba(24, 30, 50, 0.1);
+}
+
+#plus .settings-page-back > span:first-child {
+  display: grid;
+  width: 1.65rem;
+  height: 1.65rem;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  font-size: 1.15rem;
+}
+
+#plus .settings-page-eyebrow {
+  margin-bottom: 0.3rem;
+  font-size: 0.68rem;
+}
+
+#plus .settings-page-header h2 {
+  font-size: clamp(1.25rem, 2.5vw, 1.8rem);
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+
+#plus .settings-page-header p:last-child {
+  max-width: 68ch;
+  margin-top: 0.45rem;
+  font-size: clamp(0.82rem, 1.2vw, 0.92rem);
+}
+
+#plus .settings-page-content {
+  gap: clamp(0.85rem, 1.8vw, 1.2rem);
+}
+
+#plus .settings-page-content > .feature-card {
+  padding: clamp(0.85rem, 2.2vw, 1.5rem);
+  overflow: visible;
+  border: 1px solid var(--border);
+  border-radius: clamp(18px, 2vw, 26px);
+  background: color-mix(in srgb, var(--bg-card) 97%, var(--primary) 3%);
+  box-shadow: var(--shadow);
+}
+
+#plus .settings-category-page .content-panel {
+  min-width: 0;
+  border-color: color-mix(in srgb, var(--primary) 14%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg-card) 96%, var(--primary) 4%);
+}
+
+#plus .settings-category-page :is(select, textarea, input[type="text"], input[type="email"], input[type="password"], input[type="search"], input[type="tel"], input[type="url"], input[type="number"], input[type="time"]) {
+  max-width: 100%;
+  border-color: color-mix(in srgb, var(--primary) 18%, var(--border));
+  border-radius: 12px;
+  color: var(--text);
+  background-color: color-mix(in srgb, var(--bg-card) 96%, var(--primary) 4%);
+  font: inherit;
+}
+
+#plus .settings-category-page :is(select, textarea, input[type="text"], input[type="email"], input[type="password"], input[type="search"], input[type="tel"], input[type="url"], input[type="number"], input[type="time"]):focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--primary) 28%, transparent);
+  outline-offset: 2px;
+  border-color: var(--primary);
+}
+
+#plus .settings-category-page :is(input[type="checkbox"], input[type="radio"], input[type="range"]) {
+  accent-color: var(--primary);
+}
+
+#messages .messages-settings-panel {
+  border-color: color-mix(in srgb, var(--primary) 22%, var(--border));
+  background: color-mix(in srgb, var(--bg-card) 96%, transparent);
+  box-shadow: var(--shadow-lg), inset 0 1px 0 color-mix(in srgb, var(--bg-card) 30%, transparent);
+}
+
+#messages .messages-settings-close {
+  border-color: color-mix(in srgb, var(--primary) 18%, var(--border));
+  background: color-mix(in srgb, var(--bg-card) 86%, var(--primary) 4%);
+  transition: transform 160ms ease, background 160ms ease, border-color 160ms ease;
+}
+
+#messages .messages-settings-close:hover {
+  transform: rotate(90deg);
+}
+
+#messages .messages-settings-tab {
+  min-height: 44px;
+  border-radius: 12px;
+  font-size: 0.78rem;
+}
+
+#messages .messages-settings-tab.is-active {
+  box-shadow: inset 3px 0 var(--primary), 0 4px 12px color-mix(in srgb, var(--primary) 8%, transparent);
+}
+
+#messages .messages-settings-view h4 {
+  padding-bottom: 0.7rem;
+  font-size: clamp(1rem, 1.4vw, 1.12rem);
+  letter-spacing: -0.015em;
+}
+
+#messages .messages-settings-group,
+#messages .messages-settings-preview {
+  border-color: color-mix(in srgb, var(--primary) 16%, var(--border));
+  border-radius: 17px;
+  background: color-mix(in srgb, var(--bg-card) 96%, var(--primary) 4%);
+}
+
+#messages .messages-settings-panel :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]), select, textarea) {
+  max-width: 100%;
+  border-color: color-mix(in srgb, var(--primary) 18%, var(--border));
+  border-radius: 11px;
+  color: var(--text);
+  background-color: color-mix(in srgb, var(--bg-card) 96%, var(--primary) 4%);
+  font: inherit;
+}
+
+#messages .messages-settings-panel :is(input, select, textarea, button):focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--primary) 32%, transparent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  #plus .settings-page-header {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: 0.85rem;
+    padding: clamp(0.9rem, 4vw, 1.25rem);
+  }
+
+  #plus .settings-page-header > div {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  #plus .settings-page-back {
+    min-height: 44px;
+  }
+
+  #plus .settings-page-content > .feature-card {
+    padding: clamp(0.75rem, 3.5vw, 1rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #plus .settings-page-back,
+  #messages .messages-settings-close {
     transition: none;
   }
 }
@@ -14813,94 +15003,6 @@ html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
   #messages .messages-settings-panel .message-bubble-palette-option:hover { transform: none; }
 }
 
-.camera-diagnostics-panel {
-  position: fixed;
-  z-index: 2147483647;
-  top: max(10px, env(safe-area-inset-top));
-  right: max(10px, env(safe-area-inset-right));
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
-  width: min(390px, calc(100vw - 20px));
-  max-height: min(30vh, 320px);
-  overflow: hidden;
-  pointer-events: none;
-  border: 1px solid color-mix(in srgb, var(--primary) 55%, var(--border));
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--bg-card) 97%, black);
-  color: var(--text);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, .35);
-  font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace;
-}
-
-.camera-diagnostics-header {
-  display: grid;
-  gap: .45rem;
-  padding: .6rem;
-  border-bottom: 1px solid var(--border);
-}
-
-.camera-diagnostics-activity {
-  margin: 0;
-  padding: .35rem .6rem;
-  color: var(--primary);
-  font-weight: 700;
-}
-
-.camera-diagnostics-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .4rem;
-}
-
-.camera-diagnostics-actions button {
-  pointer-events: auto;
-  min-height: 36px;
-  padding: .35rem .6rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-  font-weight: 650;
-  cursor: pointer;
-}
-
-.camera-diagnostics-status {
-  margin: 0;
-  padding: .3rem .6rem;
-  color: var(--primary);
-}
-
-.camera-diagnostics-log {
-  min-height: 0;
-  margin: 0;
-  padding: .5rem .6rem;
-  overflow: auto;
-  overscroll-behavior: contain;
-  border: 0;
-  color: var(--text);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-
-.camera-diagnostics-copy-buffer {
-  position: fixed;
-  inset: auto auto 0 0;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-}
-
-@media (max-width: 560px) {
-  .camera-diagnostics-panel {
-    top: max(8px, env(safe-area-inset-top));
-    right: 8px;
-    width: calc(100vw - 16px);
-    max-height: 26vh;
-    font-size: 11px;
-  }
-}
 
 /* Message articles are layout-only; each text surface lives on its own content. */
 #messages .messages-v2-thread .message-bubble--text:not(.message-bubble--media) {
@@ -16125,6 +16227,119 @@ html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+.call-minimize-button[hidden] {
+  display: none;
+}
+
+.call-screen[data-call-type="video"] {
+  padding: 0;
+  background: #08090d;
+}
+
+.call-screen[data-call-type="video"] .call-screen-card {
+  width: 100%;
+  height: 100dvh;
+  min-height: 100dvh;
+  max-height: 100dvh;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  text-align: left;
+}
+
+.call-screen[data-call-type="video"] .call-video-stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+  flex: none;
+  border: 0;
+  border-radius: 0;
+  background: #08090d;
+  box-shadow: none;
+}
+
+.call-screen[data-call-type="video"] .call-remote-video video {
+  object-fit: cover;
+}
+
+.call-screen[data-call-type="video"] .call-partner {
+  position: absolute;
+  z-index: 5;
+  top: max(0.65rem, env(safe-area-inset-top));
+  left: max(0.75rem, env(safe-area-inset-left));
+  width: auto;
+  align-items: start;
+  justify-items: start;
+  margin: 0;
+  padding: 0.55rem 0.75rem;
+  border-radius: 0.9rem;
+  background: rgba(12, 12, 16, 0.46);
+  text-align: left;
+  backdrop-filter: blur(10px);
+}
+
+.call-screen[data-call-type="video"] .call-partner h1 {
+  font-family: inherit;
+  font-size: 0.95rem;
+}
+
+.call-screen[data-call-type="video"] .call-partner #callStatus {
+  min-height: 0;
+  font-size: 0.75rem;
+}
+
+.call-screen[data-call-type="video"] .call-partner .call-connection-quality,
+.call-screen[data-call-type="video"] .call-partner .call-wake-lock-status {
+  display: none;
+}
+
+.call-screen[data-call-type="video"] .call-controls {
+  position: absolute;
+  z-index: 6;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  padding: 1.25rem 1rem max(1.35rem, env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.68));
+}
+
+.call-screen[data-call-type="video"] .call-local-video {
+  right: max(1rem, env(safe-area-inset-right));
+  bottom: calc(max(1.35rem, env(safe-area-inset-bottom)) + 88px);
+  width: clamp(104px, 21vw, 200px);
+  border-radius: 16px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.call-screen[data-call-type="video"] .call-local-video.is-dragging {
+  cursor: grabbing;
+}
+
+.call-screen[data-call-type="video"] .call-local-video video[data-facing-mode="user"] {
+  transform: scaleX(-1);
+}
+
+@media (max-width: 560px) {
+  .call-screen[data-call-type="video"] .call-local-video {
+    right: max(0.65rem, env(safe-area-inset-right));
+    bottom: calc(max(0.65rem, env(safe-area-inset-bottom)) + 82px);
+    width: clamp(96px, 29vw, 140px);
+    border-radius: 13px;
+  }
+
+  .call-screen[data-call-type="video"] .call-controls {
+    gap: clamp(0.35rem, 2.5vw, 0.75rem);
+  }
 }
 
 [data-theme="dark"] #messages .messages-call-options {

@@ -5336,17 +5336,6 @@ async function initMessages() {
   const cameraSendButton = document.getElementById('sendMessageCameraPhoto');
   const closeCameraButton = document.getElementById('closeMessageCamera');
   const photoInput = document.getElementById('messagePhotosInput');
-  const cameraDiagnostics = document.getElementById('messageCameraDiagnostics');
-  const cameraDiagnosticState = {
-    click: 'Pas encore reçu',
-    target: 'Aucun clic dans le menu',
-    function: 'Pas encore exécutée',
-    gumRequest: 'Pas encore lancée',
-    permission: 'Non vérifiée',
-    result: 'Aucune demande',
-    errorName: 'Aucune',
-    errorMessage: 'Aucune'
-  };
   const musicInput = document.getElementById('messageMusicInput');
   const videoInput = document.getElementById('messageVideosInput');
   const mediaDraftPanel = document.getElementById('messageMediaDraftPanel');
@@ -5397,92 +5386,6 @@ async function initMessages() {
           : /Safari\//i.test(cameraUserAgent)
             ? 'Safari'
             : 'Navigateur inconnu';
-  const getCameraDiagnosticValues = () => ({
-      platform: cameraPlatform,
-      browser: cameraBrowser,
-      secure: `${window.location.protocol === 'https:' ? 'HTTPS' : window.isSecureContext ? 'Sécurisé (localhost/autre)' : 'Non sécurisé'} — ${window.isSecureContext ? 'oui' : 'non'}`,
-      mediaDevices: navigator.mediaDevices ? 'Disponible' : 'Indisponible',
-      getUserMedia: typeof navigator.mediaDevices?.getUserMedia === 'function' ? 'Disponible' : 'Indisponible',
-      ...cameraDiagnosticState
-  });
-  const renderCameraDiagnostics = () => {
-    const values = getCameraDiagnosticValues();
-    Object.entries(values).forEach(([key, value]) => {
-      const field = cameraDiagnostics?.querySelector(`[data-camera-diagnostic="${key}"]`);
-      if (field) field.textContent = value;
-    });
-  };
-  const refreshCameraPermission = async () => {
-    if (typeof navigator.permissions?.query !== 'function') {
-      cameraDiagnosticState.permission = 'API Permissions indisponible';
-      renderCameraDiagnostics();
-      return;
-    }
-    try {
-      const permission = await navigator.permissions.query({ name: 'camera' });
-      cameraDiagnosticState.permission = permission.state;
-    } catch (error) {
-      const name = error?.name || 'Erreur';
-      const message = error?.message || String(error);
-      cameraDiagnosticState.permission = `Indisponible (${name}: ${message})`;
-    }
-    renderCameraDiagnostics();
-  };
-  const recordCameraAccessError = (error, result = 'Échec de la demande') => {
-    cameraDiagnosticState.result = result;
-    cameraDiagnosticState.errorName = error?.name || 'Erreur inconnue';
-    cameraDiagnosticState.errorMessage = error?.message || String(error);
-    renderCameraDiagnostics();
-  };
-  const copyCameraDiagnosticReport = async () => {
-    const labels = {
-      platform: 'Plateforme',
-      browser: 'Navigateur',
-      secure: 'Contexte HTTPS/sécurisé',
-      mediaDevices: 'navigator.mediaDevices',
-      getUserMedia: 'getUserMedia()',
-      click: 'Clic Caméra reçu',
-      target: 'Cible du dernier test caméra',
-      function: 'Fonction exécutée',
-      gumRequest: 'Demande getUserMedia lancée',
-      permission: 'Permission caméra',
-      result: 'Résultat de getUserMedia',
-      errorName: 'Nom de l’erreur',
-      errorMessage: 'Message exact de l’erreur'
-    };
-    const report = Object.entries(getCameraDiagnosticValues())
-      .map(([key, value]) => `${labels[key]} : ${value}`)
-      .join('\n');
-    const copyWithLegacyClipboard = () => {
-      const textarea = document.createElement('textarea');
-      textarea.value = report;
-      textarea.setAttribute('readonly', '');
-      textarea.style.position = 'fixed';
-      textarea.style.opacity = '0';
-      document.body.appendChild(textarea);
-      textarea.select();
-      try {
-        if (!document.execCommand?.('copy')) throw new Error('La copie presse-papiers est refusée par le navigateur.');
-      } finally {
-        textarea.remove();
-      }
-    };
-    try {
-      if (typeof navigator.clipboard?.writeText === 'function') {
-        try {
-          await navigator.clipboard.writeText(report);
-        } catch {
-          copyWithLegacyClipboard();
-        }
-      } else {
-        copyWithLegacyClipboard();
-      }
-      showToast('Diagnostic caméra copié dans le presse-papiers.');
-    } catch (error) {
-      showToast(`Copie du diagnostic impossible : ${error?.message || String(error)}`);
-    }
-  };
-  renderCameraDiagnostics();
   const videoText = (key, fallback, values) => window.I18n?.t(`chat.${key}`, values) || fallback;
   const showMessageDeleteChoices = () => {
     if (messageDeleteChoices) messageDeleteChoices.hidden = false;
@@ -5739,8 +5642,6 @@ async function initMessages() {
     if (!navigator.mediaDevices?.getUserMedia) {
       const error = new Error('navigator.mediaDevices.getUserMedia n’est pas disponible.');
       error.name = 'NotSupportedError';
-      cameraDiagnosticState.gumRequest = 'Non lancée — API indisponible';
-      recordCameraAccessError(error, 'Impossible : getUserMedia() indisponible');
       setCameraError(getMessageCameraErrorMessage(error.name, window.isSecureContext));
       return;
     }
@@ -5760,29 +5661,10 @@ async function initMessages() {
     try {
       let stream;
       try {
-        cameraDiagnosticState.gumRequest = 'Lancée';
-        cameraDiagnosticState.result = 'En attente de réponse';
-        cameraDiagnosticState.errorName = 'Aucune';
-        cameraDiagnosticState.errorMessage = 'Aucune';
-        renderCameraDiagnostics();
         stream = await navigator.mediaDevices.getUserMedia({ audio: cameraMode === 'video', video });
-        cameraDiagnosticState.result = 'Accès accordé par getUserMedia()';
-        cameraDiagnosticState.errorName = 'Aucune';
-        cameraDiagnosticState.errorMessage = 'Aucune';
-        renderCameraDiagnostics();
-        void refreshCameraPermission();
       } catch (error) {
-        recordCameraAccessError(error);
-        void refreshCameraPermission();
         if (cameraMode !== 'video' || error?.name !== 'NotFoundError') throw error;
-        cameraDiagnosticState.gumRequest = 'Lancée — nouvelle demande sans microphone';
-        cameraDiagnosticState.result = 'Nouvelle demande getUserMedia() sans microphone';
-        renderCameraDiagnostics();
         stream = await navigator.mediaDevices.getUserMedia({ audio: false, video });
-        cameraDiagnosticState.result = 'Accès caméra accordé; microphone indisponible';
-        cameraDiagnosticState.errorName = 'Aucune';
-        cameraDiagnosticState.errorMessage = 'Aucune';
-        renderCameraDiagnostics();
         audioUnavailable = true;
       }
       if (requestId !== cameraRequestId || !cameraDialog?.open) {
@@ -5826,9 +5708,6 @@ async function initMessages() {
       if (audioUnavailable) setCameraStatus('Aucun microphone disponible : la vidéo sera enregistrée sans son.');
     } catch (error) {
       if (requestId === cameraRequestId) {
-        if (cameraDiagnosticState.result !== 'Échec de la demande') {
-          recordCameraAccessError(error, 'Échec de l’ouverture de l’aperçu');
-        }
         stopCameraPreview();
         setCameraError(cameraMode === 'video' && error?.name === 'NotAllowedError'
           ? 'Autorisez l’accès à la caméra et au microphone dans les paramètres du site, puis réessayez.'
@@ -5841,22 +5720,11 @@ async function initMessages() {
     }
   };
   const openMessageCamera = async () => {
-    cameraDiagnosticState.function = 'openMessageCamera()';
-    renderCameraDiagnostics();
     if (!cameraDialog || !cameraVideo) {
       showToast('L’interface caméra n’est pas disponible.');
       return;
     }
-    if (cameraDialog.open) {
-      cameraDiagnosticState.result = 'Caméra déjà ouverte';
-      renderCameraDiagnostics();
-      return;
-    }
-    if (cameraStream || cameraOpeningRequestId !== null) {
-      cameraDiagnosticState.result = 'Une ouverture caméra est déjà en cours';
-      renderCameraDiagnostics();
-      return;
-    }
+    if (cameraDialog.open || cameraStream || cameraOpeningRequestId !== null) return;
     if (attachmentDialog?.open) attachmentDialog.close();
     if (!cameraDialog.open) cameraDialog.showModal();
     cameraMode = 'photo';
@@ -6241,29 +6109,9 @@ async function initMessages() {
   if (!bindMessageAttachmentAction(chooseMessagePhotosButton, openMessagePhotos)) {
     console.error('The message Photos button is unavailable; its action was not bound.');
   }
-  if (!bindMessageAttachmentAction(chooseMessageCameraButton, () => {
-    cameraDiagnosticState.target = '#chooseMessageCamera (bouton)';
-    cameraDiagnosticState.click = 'Oui';
-    cameraDiagnosticState.function = 'Pas encore exécutée';
-    cameraDiagnosticState.gumRequest = 'Pas encore lancée';
-    cameraDiagnosticState.result = 'Aucune demande';
-    cameraDiagnosticState.errorName = 'Aucune';
-    cameraDiagnosticState.errorMessage = 'Aucune';
-    renderCameraDiagnostics();
-    void openMessageCamera();
-  })) {
+  if (!bindMessageAttachmentAction(chooseMessageCameraButton, () => { void openMessageCamera(); })) {
     console.error('The message Camera button is unavailable; its action was not bound.');
   }
-  cameraDiagnostics?.addEventListener('toggle', () => {
-    if (cameraDiagnostics.open) void refreshCameraPermission();
-  });
-  document.getElementById('refreshMessageCameraDiagnostics')?.addEventListener('click', () => {
-    renderCameraDiagnostics();
-    void refreshCameraPermission();
-  });
-  document.getElementById('copyMessageCameraDiagnostics')?.addEventListener('click', () => {
-    void copyCameraDiagnosticReport();
-  });
   cameraModeButtons.forEach(button => {
     button.addEventListener('click', () => { void setCameraMode(button.dataset.cameraMode); });
   });
@@ -8106,32 +7954,6 @@ function initSettingsNavigation() {
   if (!hub) return;
 
   if (notificationPanel && notificationHost) {
-    const shortcut = document.createElement('section');
-    shortcut.className = 'messages-settings-view';
-    shortcut.id = 'settingsPanelNotifications';
-    shortcut.dataset.settingsPanel = 'notifications';
-    shortcut.setAttribute('role', 'tabpanel');
-    shortcut.setAttribute('aria-labelledby', 'settingsTabNotifications');
-    shortcut.hidden = true;
-
-    const heading = document.createElement('h4');
-    const note = document.createElement('p');
-    note.className = 'messages-settings-note';
-    const button = document.createElement('button');
-    button.className = 'messages-settings-secondary';
-    button.type = 'button';
-    button.dataset.settingsOpenCategory = 'notifications';
-    shortcut.append(heading, note, button);
-
-    const renderShortcut = () => {
-      heading.textContent = window.I18n?.t('chat.notifications') || 'Notifications';
-      note.textContent = window.I18n?.t('settingsHub.notificationShortcutHelp') || 'Manage notification preferences in Settings.';
-      button.textContent = window.I18n?.t('settingsHub.openNotifications') || 'Manage notifications';
-    };
-    renderShortcut();
-    window.addEventListener('carnet:languagechange', renderShortcut);
-
-    notificationPanel.replaceWith(shortcut);
     notificationPanel.id = 'appNotificationSettings';
     notificationPanel.classList.remove('messages-settings-view', 'is-active');
     notificationPanel.removeAttribute('role');
@@ -8319,6 +8141,10 @@ function closeTopmostBackSurface() {
 
 function setAppActiveSection(target) {
   if (!document.getElementById(target)?.classList.contains('section')) return;
+  if (target !== getAppCurrentSection() && window.CarnetCalls?.isVideoCallActive?.()) {
+    window.CarnetCalls.notifyVideoNavigationBlocked?.();
+    return;
+  }
   const wasMessagesActive = document.getElementById('messages')?.classList.contains('active');
   appLastHomeBackAt = 0;
   appBackExitPending = false;
@@ -8380,6 +8206,10 @@ function initMediaPageNavigation() {
 
   const selectPage = (pageName, focusTab = false) => {
     if (!pages[pageName]) return;
+    if (window.CarnetCalls?.isVideoCallActive?.()) {
+      window.CarnetCalls.notifyVideoNavigationBlocked?.();
+      return;
+    }
     activePage = pageName;
     track.dataset.activePage = pageName;
     tabs.forEach(tab => {
@@ -8512,6 +8342,11 @@ function handleHomeBack() {
 }
 
 function navigateBackInApp() {
+  if (window.CarnetCalls?.isVideoCallActive?.()) {
+    window.CarnetCalls.notifyVideoNavigationBlocked?.();
+    syncAppBackSentinel();
+    return;
+  }
   if (document.getElementById('playlistPlayer')?.classList.contains('is-vinyl-fullscreen')) {
     toggleVinylFullscreen(false, { instant: true });
     syncAppBackSentinel();

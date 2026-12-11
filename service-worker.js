@@ -1,13 +1,12 @@
-const CACHE_NAME = 'carnet-v154';
+const CACHE_NAME = 'carnet-v158';
 const ASSETS = [
   '/',
   '/index.html',
-  '/css/style.css?v=20261211b',
-  '/js/camera-diagnostics.js?v=20261209d',
+  '/css/style.css?v=20261211f',
   '/js/i18n.js?v=20261206b',
-  '/js/script.js?v=20261210a',
-  '/js/calls.js?v=20261211b',
-  '/js/phone-auth.js?v=20261205b',
+  '/js/script.js?v=20261211b',
+  '/js/calls.js?v=20261211c',
+  '/js/phone-auth.js?v=20261211a',
   '/js/app-lock.js?v=20261128b',
   '/js/notifications.js?v=20261205a',
   '/js/visual-customizer.js?v=20261126b',

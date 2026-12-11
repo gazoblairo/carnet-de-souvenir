@@ -363,7 +363,7 @@ test('la caméra gère les permissions, les appareils absents et les contextes n
   assert.match(context.cameraErrors.busy, /déjà utilisée/);
   assert.match(script, /facingMode: \{ ideal: 'environment' \}/);
   assert.match(script, /deviceId: \{ exact: deviceId \}/);
-  assert.match(script, /if \(cameraStream \|\| cameraOpeningRequestId !== null\) \{/);
+  assert.match(script, /if \(cameraDialog\.open \|\| cameraStream \|\| cameraOpeningRequestId !== null\) return/);
   assert.match(script, /cameraOpeningRequestId = requestId/);
   assert.match(script, /cameraStream\?\.getTracks\?\.\(\)\.forEach\(track => track\.stop\(\)\)/);
   assert.match(script, /cameraVideo\.srcObject = null/);
@@ -446,7 +446,7 @@ test('le menu média présente chaque action et garde ses gestionnaires existant
   assert.match(script, /getElementById\('chooseMessageVideos'\)\?\.addEventListener\('click', \(\) => \{\s*attachmentDialog\?\.close\(\);\s*videoInput\?\.click\(\);/);
   assert.match(script, /getElementById\('chooseMessageMusic'\)\?\.addEventListener\('click', \(\) => \{\s*attachmentDialog\?\.close\(\);\s*musicInput\?\.click\(\);/);
   assert.match(stickers, /getElement\('chooseMessageStickers'\)\?\.addEventListener\('click', \(\) => \{ getElement\('messageAttachmentMenu'\)\?\.close\(\); openLibrary\(\); \}\)/);
-  assert.match(script, /bindMessageAttachmentAction\(chooseMessageCameraButton,\s*\(\) => \{[\s\S]*?cameraDiagnosticState\.click = 'Oui'[\s\S]*?void openMessageCamera\(\)/);
+  assert.match(script, /bindMessageAttachmentAction\(chooseMessageCameraButton,\s*\(\) => \{\s*void openMessageCamera\(\)/);
   assert.doesNotMatch(script, /messageCameraAttachmentClickHandler|messageCameraAttachmentClickListenerBound|routeMessageCameraClick/);
   assert.match(script, /cameraSendButton\?\.addEventListener\('click', \(\) => \{ void sendCameraCapture\(\); \}\)/);
 });
@@ -840,11 +840,11 @@ test('le menu et l’écran d’appel utilisent WebRTC audio et vidéo', () => {
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261211b', 'js/script.js?v=20261210a', 'js/calls.js?v=20261211b', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261211f', 'js/phone-auth.js?v=20261211a', 'js/script.js?v=20261211b', 'js/calls.js?v=20261211c', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v154'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v158'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 
@@ -936,16 +936,24 @@ test('les réglages personnels de densité et d’animations sont persistés et 
   assert.match(script, /thread\.dataset\.messageAnimations/);
 });
 
-test('le panneau organise toutes les options en huit catégories accessibles avec aperçu visuel', () => {
+test('le panneau organise les réglages de messagerie en six catégories accessibles avec aperçu visuel', () => {
   const tabMarkup = html.split('<nav class="messages-settings-tabs"')[1]?.split('</nav>')[0] || '';
   const tabCategories = [...tabMarkup.matchAll(/data-settings-tab="([^"]+)"/g)].map(([, category]) => category);
-  assert.deepEqual(tabCategories, ['appearance', 'messages', 'voice', 'conversation', 'notifications', 'privacy', 'media', 'other']);
+  assert.deepEqual(tabCategories, ['appearance', 'messages', 'voice', 'conversation', 'media', 'other']);
+  assert.doesNotMatch(tabMarkup, /Notifications|Confidentialité|settingsTabNotifications|settingsTabPrivacy/);
   const panels = [...html.matchAll(/data-settings-panel="([^"]+)"/g)].map(([, category]) => category);
-  assert.equal(panels.length, 9);
-  assert.equal(panels.filter(category => category === 'other').length, 2);
-  for (const category of ['appearance', 'messages', 'voice', 'conversation', 'notifications', 'privacy', 'media', 'other']) {
-    assert.equal(panels.filter(panel => panel === category).length, category === 'other' ? 2 : 1);
+  assert.equal(panels.length, 6);
+  assert.equal(panels.filter(category => category === 'other').length, 1);
+  for (const category of ['appearance', 'messages', 'voice', 'conversation', 'media', 'other']) {
+    assert.equal(panels.filter(panel => panel === category).length, 1);
   }
+  const otherPanel = html.match(/<section class="messages-settings-view" role="tabpanel" id="settingsPanelConversation"[\s\S]*?<\/section>\s*<section class="messages-settings-view" role="tabpanel" id="settingsPanelPerformance"/)?.[0] || '';
+  assert.match(otherPanel, /id="requestConversationDeletion"/);
+  assert.doesNotMatch(otherPanel, /exportConversationBtn|clearLocalHistory|manageDownloads|settingsPanelAbout|settingsMessageCount/);
+  assert.match(html, /id="settingsPanelNotifications" hidden/);
+  assert.match(html, /id="settingsNotificationsContent"/);
+  assert.match(script, /notificationPanel\.id = 'appNotificationSettings'/);
+  assert.match(script, /notificationHost\.append\(card\)/);
   assert.match(html, /id="messageBubbleLivePreview"[\s\S]*?messages-settings-preview__bubble--received[\s\S]*?messages-settings-preview__bubble--sent/);
   assert.match(html, /id="messageVoiceLivePreview"[\s\S]*?message-voice-settings-preview__wave[\s\S]*?message-voice-settings-preview__duration/);
   assert.match(html, /aria-hidden="true"[\s\S]*?messages-settings-preview__bubble/);
@@ -1252,6 +1260,14 @@ test('la navigation garde son gestionnaire normal sans intercepteur du menu cont
   const navigationLinks = script.slice(navigationLinksStart, navigationLinksEnd);
   assert.match(navigationLinks, /link\.addEventListener\('click'/);
   assert.doesNotMatch(script, /interceptOutsideMessageMenuPress|messageMenuBackConsumed|message-more-actions/);
+});
+
+test('un appel vidéo actif empêche les changements de section, les onglets média et le retour', () => {
+  assert.match(getFunctionSource('setAppActiveSection'), /CarnetCalls\?\.isVideoCallActive\?\.\(\)/);
+  assert.match(getFunctionSource('setAppActiveSection'), /notifyVideoNavigationBlocked/);
+  assert.match(getFunctionSource('navigateBackInApp'), /CarnetCalls\?\.isVideoCallActive\?\.\(\)/);
+  assert.match(getFunctionSource('navigateBackInApp'), /notifyVideoNavigationBlocked/);
+  assert.match(script, /const selectPage = \(pageName, focusTab = false\) => \{[\s\S]*?CarnetCalls\?\.isVideoCallActive\?\.\(\)/);
 });
 
 test('le tiroir de navigation présente les six destinations avec des icônes et des libellés traduits', () => {

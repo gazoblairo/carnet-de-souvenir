@@ -33,6 +33,7 @@
   const connectionQuality = document.getElementById('callConnectionQuality');
   const videoStage = document.getElementById('callVideoStage');
   const localVideo = document.getElementById('callLocalVideo');
+  const localVideoFrame = document.querySelector('.call-local-video');
   const remoteVideo = document.getElementById('callRemoteVideo');
   const localVideoPlaceholder = document.getElementById('callLocalPlaceholder');
   const remoteVideoPlaceholder = document.getElementById('callRemotePlaceholder');
@@ -69,7 +70,7 @@
   let previousFocus = null;
   let microphoneMuted = false;
   let cameraEnabled = false;
-  let cameraFacingMode = 'environment';
+  let cameraFacingMode = 'user';
   let cameraSwitchInFlight = false;
   let cameraFallbackMessage = null;
   let speakerEnabled = false;
@@ -103,6 +104,8 @@
   let peerConnection = null;
   let localMediaStream = null;
   let remoteMediaStream = null;
+  let remoteAudioStream = null;
+  let localVideoDrag = null;
   let mediaCallId = null;
   let mediaSetupPromise = null;
   let pendingIceCandidates = [];
@@ -217,7 +220,7 @@
       if (cameraLabel) cameraLabel.textContent = cameraEnabled ? 'Caméra active' : 'Caméra coupée';
     }
     if (switchCameraButton) {
-      switchCameraButton.hidden = type !== 'video' || state !== 'in-progress' || !cameraEnabled;
+      switchCameraButton.hidden = type !== 'video' || state !== 'in-progress';
       switchCameraButton.disabled = callActionInFlight || cameraSwitchInFlight || !cameraEnabled;
     }
     hangupButton.hidden = state === 'incoming';
@@ -228,7 +231,8 @@
     incomingControls.querySelectorAll?.('[data-call-action]')?.forEach(button => {
       button.disabled = callActionInFlight;
     });
-    minimizeButton.hidden = state === 'ended' || state === 'failed';
+    minimizeButton.hidden = state === 'ended' || state === 'failed'
+      || (type === 'video' && ['connecting', 'in-progress'].includes(state));
     if (connectionQuality) {
       const qualityLabels = {
         outgoing: 'Sonnerie',
@@ -861,7 +865,7 @@
       audio.noiseSuppression = mobile ? { ideal: true } : true;
     }
     if (supports('autoGainControl')) {
-      audio.autoGainControl = mobile ? { ideal: true } : { ideal: false };
+      audio.autoGainControl = { ideal: true };
     }
     if (supports('channelCount')) audio.channelCount = { ideal: 1 };
     return audio;
@@ -1059,6 +1063,8 @@
     if (localVideo) {
       localVideo.srcObject = localVideoTrack && cameraEnabled ? localMediaStream : null;
       localVideo.hidden = type !== 'video' || !cameraEnabled || !localVideoTrack;
+      localVideo.dataset.facingMode = cameraFacingMode;
+      localVideo.muted = true;
     }
     if (localVideoPlaceholder) {
       localVideoPlaceholder.hidden = type !== 'video' || (cameraEnabled && !!localVideoTrack);
@@ -1066,6 +1072,7 @@
     if (remoteVideo) {
       remoteVideo.srcObject = remoteVideoTrack ? remoteMediaStream : null;
       remoteVideo.hidden = type !== 'video' || !remoteVideoTrack;
+      remoteVideo.muted = true;
     }
     if (remoteVideoPlaceholder) {
       remoteVideoPlaceholder.hidden = type !== 'video' || !!remoteVideoTrack;
@@ -1117,6 +1124,7 @@
       remoteVideo.srcObject = null;
     }
     remoteMediaStream = null;
+    remoteAudioStream = null;
     speakerEnabled = false;
     speakerButton?.setAttribute('aria-pressed', 'false');
     mediaCallId = null;
@@ -1131,7 +1139,14 @@
     cameraEnabled = false;
     cameraSwitchInFlight = false;
     cameraFallbackMessage = null;
-    cameraFacingMode = 'environment';
+    cameraFacingMode = 'user';
+    localVideoDrag = null;
+    if (localVideoFrame) {
+      localVideoFrame.style.left = '';
+      localVideoFrame.style.top = '';
+      localVideoFrame.style.right = '';
+      localVideoFrame.style.bottom = '';
+    }
     syncVideoElements();
   }
 
@@ -1359,6 +1374,7 @@
     const connection = new window.RTCPeerConnection(configuration);
     peerConnection = connection;
     remoteMediaStream = new window.MediaStream();
+    remoteAudioStream = new window.MediaStream();
     connection.onicecandidate = event => {
       if (!event.candidate || !isCurrentMediaCall(call.id, generation)) return;
       const candidate = event.candidate.toJSON?.() || event.candidate;
@@ -1370,14 +1386,14 @@
       if (!isCurrentMediaCall(call.id, generation) || peerConnection !== connection) return;
       const incomingTrack = event.track;
       if (incomingTrack?.kind !== 'audio' && !(call.type === 'video' && incomingTrack?.kind === 'video')) return;
-      if (incomingTrack && !remoteMediaStream.getTracks().includes(incomingTrack)) {
+      const isNewRemoteTrack = incomingTrack && !remoteMediaStream.getTracks().includes(incomingTrack);
+      if (isNewRemoteTrack) {
         remoteMediaStream.addTrack(incomingTrack);
       }
       if (!remoteAudio) {
         finishCallMediaFailure(call, 'Le lecteur audio distant est indisponible.');
         return;
       }
-      if (remoteAudio) remoteAudio.srcObject = remoteMediaStream;
       if (incomingTrack) {
         incomingTrack.onunmute = () => maybeMarkMediaConnected(call, connection);
         incomingTrack.onended = () => {
@@ -1388,18 +1404,26 @@
         };
       }
       if (incomingTrack?.kind === 'audio' && remoteAudio) {
-        const playback = remoteAudio.play?.();
-        void playback?.catch(() => {
-          if (isCurrentMediaCall(call.id, generation)) {
-            statusElement.textContent = 'Touchez l’écran pour activer le son entrant.';
-          }
-        });
+        if (isNewRemoteTrack && !remoteAudioStream.getTracks().includes(incomingTrack)) {
+          remoteAudioStream.addTrack(incomingTrack);
+        }
+        syncVideoElements();
+        const needsPlayback = remoteAudio.srcObject !== remoteAudioStream || remoteAudio.paused === true;
+        if (remoteAudio.srcObject !== remoteAudioStream) remoteAudio.srcObject = remoteAudioStream;
+        if (needsPlayback) {
+          const playback = remoteAudio.play?.();
+          void playback?.catch(() => {
+            if (isCurrentMediaCall(call.id, generation)) {
+              statusElement.textContent = 'Touchez l’écran pour activer le son entrant.';
+            }
+          });
+        }
       }
+      if (incomingTrack?.kind === 'video') syncVideoElements();
       if (incomingTrack?.kind === 'video' && remoteVideo) {
         const playback = remoteVideo.play?.();
         void playback?.catch(() => {});
       }
-      syncVideoElements();
       maybeMarkMediaConnected(call, connection);
     };
     connection.onconnectionstatechange = () => handlePeerConnectionState(call, connection);
@@ -1661,7 +1685,10 @@
   }
 
   function minimizeCall() {
-    if (!activeCall || callMinimized) return;
+    if (!activeCall || callMinimized || isVideoCallNavigationLocked()) {
+      if (isVideoCallNavigationLocked()) notifyVideoNavigationBlocked();
+      return;
+    }
     callMinimized = true;
     screen.hidden = true;
     if (mini) mini.hidden = false;
@@ -1684,6 +1711,7 @@
       : 'end_call';
     locallyStoppedCallId = call.id;
     stopWebRtcResources(call.id);
+    if (call.type === 'video') await closeScreen();
     window.clearTimeout(ringingTimer);
     ringingTimer = null;
     statusElement.textContent = 'Raccrochage…';
@@ -1692,6 +1720,10 @@
       mediaFailureCallId = call.id;
       mediaFailureMessage = 'Appel interrompu localement.';
       setUiState('failed', call.type, 'Fin côté serveur non confirmée. Réessayez lorsque le réseau sera rétabli.');
+      if (call.type === 'video') {
+        screen.hidden = false;
+        open();
+      }
       requestServerCallEnd(call.id, accountGeneration, 0, functionName);
     }
   }
@@ -2071,6 +2103,11 @@
     if (mini) mini.hidden = true;
     void unsubscribeSignal().catch(error => console.error('Could not close the private call channel.', error));
     activeCall = null;
+    if (callType === 'video') {
+      screen.hidden = true;
+      previousFocus?.focus?.();
+      previousFocus = null;
+    }
   }
 
   async function invokeCallRpc(functionName, parameters, userId, generation) {
@@ -2206,11 +2243,27 @@
   }
 
   async function closeScreen() {
+    if (isVideoCallNavigationLocked()) {
+      notifyVideoNavigationBlocked();
+      return;
+    }
     clearCallTimers();
     screen.hidden = true;
-    if (mini && activeCall) mini.hidden = false;
+    if (mini && activeCall && locallyStoppedCallId !== activeCall.id) mini.hidden = false;
+    else if (mini) mini.hidden = true;
     previousFocus?.focus?.();
     previousFocus = null;
+  }
+
+  function isVideoCallNavigationLocked() {
+    return type === 'video' && (state === 'connecting' || state === 'in-progress')
+      && locallyStoppedCallId !== activeCall?.id;
+  }
+
+  function notifyVideoNavigationBlocked() {
+    if (isVideoCallNavigationLocked()) {
+      statusElement.textContent = 'Raccrochez d’abord pour quitter l’appel vidéo.';
+    }
   }
 
   refreshSpeakerSupport();
@@ -2272,6 +2325,37 @@
   miniRestore?.addEventListener('click', () => restoreCall());
   miniHangup?.addEventListener('click', () => { void hangupActiveCall(); });
   switchCameraButton?.addEventListener('click', () => { void switchCamera(); });
+  if (localVideoFrame) {
+    localVideoFrame.addEventListener('pointerdown', event => {
+      if (!isVideoCallNavigationLocked() || event.target.closest('button') || event.button !== 0) return;
+      const bounds = localVideoFrame.getBoundingClientRect();
+      localVideoDrag = {
+        pointerId: event.pointerId,
+        offsetX: event.clientX - bounds.left,
+        offsetY: event.clientY - bounds.top
+      };
+      localVideoFrame.setPointerCapture?.(event.pointerId);
+      localVideoFrame.classList.add('is-dragging');
+      event.preventDefault();
+    });
+    localVideoFrame.addEventListener('pointermove', event => {
+      if (!localVideoDrag || event.pointerId !== localVideoDrag.pointerId) return;
+      const bounds = localVideoFrame.getBoundingClientRect();
+      const left = Math.max(8, Math.min(window.innerWidth - bounds.width - 8, event.clientX - localVideoDrag.offsetX));
+      const top = Math.max(8, Math.min(window.innerHeight - bounds.height - 96, event.clientY - localVideoDrag.offsetY));
+      localVideoFrame.style.left = `${left}px`;
+      localVideoFrame.style.top = `${top}px`;
+      localVideoFrame.style.right = 'auto';
+      localVideoFrame.style.bottom = 'auto';
+    });
+    const endLocalVideoDrag = event => {
+      if (!localVideoDrag || (event.pointerId !== undefined && event.pointerId !== localVideoDrag.pointerId)) return;
+      localVideoDrag = null;
+      localVideoFrame.classList.remove('is-dragging');
+    };
+    localVideoFrame.addEventListener('pointerup', endLocalVideoDrag);
+    localVideoFrame.addEventListener('pointercancel', endLocalVideoDrag);
+  }
   document.addEventListener('click', event => {
     if (!callMenu.contains(event.target)) closeCallMenu();
   });
@@ -2313,6 +2397,8 @@
     close: closeScreen,
     refresh: updateCurrentCallFromServer,
     getAudioStats,
+    isVideoCallActive: isVideoCallNavigationLocked,
+    notifyVideoNavigationBlocked,
     sendSignal,
     onSignal,
     getState: () => ({

@@ -2,16 +2,15 @@
 <html lang="fr" data-theme="dark" data-theme-mode="dark" data-app-startup="pending">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="description" content="Carnet — Votre histoire d'amour, jour après jour">
   <meta name="theme-color" content="#2b1537">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Carnet">
   <title>Carnet — Notre Histoire</title>
-  <script src="js/camera-diagnostics.js?v=20261209d"></script>
   <script src="vendor/supabase-js-2.120.0.js"></script>
   <script src="supabase.js"></script>
-  <script src="js/phone-auth.js?v=20261205b"></script>
+  <script src="js/phone-auth.js?v=20261211a"></script>
   <script src="js/realtime.js?v=20261203c"></script>
   <script src="vendor/tus-js-client-4.3.1.min.js?v=20261206a"></script>
   <script src="js/messages.js?v=20261206b"></script>
@@ -60,7 +59,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261211b">
+  <link rel="stylesheet" href="css/style.css?v=20261211f">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -298,10 +297,8 @@
                     <button class="messages-settings-tab" type="button" role="tab" id="settingsTabMessages" aria-selected="false" aria-controls="settingsPanelMessages" data-settings-tab="messages"><span>💬</span> <span data-i18n="chat.tab.messages">Messages</span></button>
                     <button class="messages-settings-tab" type="button" role="tab" id="settingsTabVoice" aria-selected="false" aria-controls="settingsPanelPerformance" data-settings-tab="voice"><span>🎙️</span> <span data-i18n="chat.tab.voice">Messages vocaux</span></button>
                     <button class="messages-settings-tab" type="button" role="tab" id="settingsTabOrganization" aria-selected="false" aria-controls="settingsPanelOrganization" data-settings-tab="conversation"><span>💌</span> <span data-i18n="chat.tab.conversations">Conversations</span></button>
-                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabNotifications" aria-selected="false" aria-controls="settingsPanelNotifications" data-settings-tab="notifications"><span>🔔</span> <span data-i18n="chat.tab.notifications">Notifications</span></button>
-                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabPrivacy" aria-selected="false" aria-controls="settingsPanelPrivacy" data-settings-tab="privacy"><span>🔒</span> <span data-i18n="chat.tab.privacy">Confidentialité</span></button>
                     <button class="messages-settings-tab" type="button" role="tab" id="settingsTabMedia" aria-selected="false" aria-controls="settingsPanelMedia" data-settings-tab="media"><span>🖼️</span> <span data-i18n="chat.tab.media">Médias et fichiers</span></button>
-                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabOther" aria-selected="false" aria-controls="settingsPanelConversation settingsPanelAbout" data-settings-tab="other"><span>⚙️</span> <span data-i18n="chat.tab.other">Autres</span></button>
+                    <button class="messages-settings-tab" type="button" role="tab" id="settingsTabOther" aria-selected="false" aria-controls="settingsPanelConversation" data-settings-tab="other"><span>⚙️</span> <span data-i18n="chat.tab.other">Autres</span></button>
                   </nav>
 
                   <div class="messages-settings-content">
@@ -371,7 +368,7 @@
                       </section>
                     </section>
 
-                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelNotifications" aria-labelledby="settingsTabNotifications" data-settings-panel="notifications" hidden>
+                    <section class="messages-settings-view" id="settingsPanelNotifications" hidden>
                       <h4 data-i18n="chat.notifications">Notifications</h4>
                       <p class="messages-settings-note" data-i18n="notification.scopeNote">Les alertes de nouveaux messages fonctionnent lorsque l’application est ouverte. Les notifications lorsque l’application est fermée nécessitent un service Push.</p>
                       <div class="notification-settings-layout">
@@ -592,14 +589,6 @@
                       </div>
                     </section>
 
-                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelPrivacy" aria-labelledby="settingsTabPrivacy" data-settings-panel="privacy" hidden>
-                      <h4 data-i18n="chat.privacy">Confidentialité</h4>
-                      <p class="messages-settings-note" data-i18n="chat.privacyNote">Les confirmations de lecture sont gérées automatiquement. Les réglages de présence et d’indicateur de saisie ne sont pas disponibles.</p>
-                      <div class="messages-setting-row"><span data-i18n="chat.onlineVisibility">Visibilité du statut en ligne</span><input type="checkbox" disabled aria-label="Réglage du statut non disponible" data-i18n-attr="aria-label" data-i18n-aria-label="chat.presenceUnavailable"></div>
-                      <div class="messages-setting-row"><span data-i18n="chat.readReceipts">Confirmations de lecture</span><input type="checkbox" checked disabled aria-label="Confirmations de lecture activées automatiquement" data-i18n-attr="aria-label" data-i18n-aria-label="chat.readReceiptsAutomatic"></div>
-                      <div class="messages-setting-row"><span data-i18n="chat.typingIndicator">Indicateur de saisie</span><input type="checkbox" disabled aria-label="Indicateur de saisie non disponible" data-i18n-attr="aria-label" data-i18n-aria-label="chat.typingUnavailable"></div>
-                    </section>
-
                     <section class="messages-settings-view" role="tabpanel" id="settingsPanelMessages" aria-labelledby="settingsTabMessages" data-settings-panel="messages" hidden>
                       <h4 data-i18n="chat.customization">Personnalisation des messages</h4>
                       <section class="messages-settings-group" aria-labelledby="messageCustomizationTitle">
@@ -634,11 +623,7 @@
                     </section>
 
                     <section class="messages-settings-view" role="tabpanel" id="settingsPanelConversation" aria-labelledby="settingsTabOther" data-settings-panel="other" hidden>
-                      <h4 data-i18n="chat.conversationManagement">Gestion de la conversation</h4>
-                      <p class="messages-settings-note" data-i18n="chat.syncNote">Les messages sont synchronisés avec Supabase. L’historique n’est pas stocké séparément sur cet appareil.</p>
-                      <button class="messages-settings-action" id="exportConversationBtn" type="button" data-i18n="chat.exportConversation">⇩ Exporter la conversation (JSON)</button>
-                      <button class="messages-settings-action is-unavailable" type="button" disabled><span data-i18n="chat.clearLocalHistory">🗑️ Effacer l’historique local</span> <span data-i18n="chat.unavailable">Indisponible</span></button>
-                      <button class="messages-settings-action is-unavailable" type="button" disabled><span data-i18n="chat.manageDownloads">📥 Gérer les médias téléchargés</span> <span data-i18n="chat.unavailable">Indisponible</span></button>
+                      <h4 data-i18n="chat.tab.other">Autres réglages</h4>
                       <section class="conversation-deletion-card" aria-labelledby="conversationDeletionTitle">
                         <div class="conversation-deletion-card-copy">
                           <h5 id="conversationDeletionTitle" data-i18n="chat.deleteConversationTitle">Supprimer toute la messagerie</h5>
@@ -647,15 +632,6 @@
                         <button class="messages-settings-action conversation-deletion-request-button" id="requestConversationDeletion" type="button" data-i18n="chat.deleteConversationTitle">Supprimer toute la messagerie</button>
                         <p class="conversation-deletion-status" id="conversationDeletionStatus" role="status" aria-live="polite" hidden></p>
                       </section>
-                    </section>
-
-                    <section class="messages-settings-view" role="tabpanel" id="settingsPanelAbout" aria-labelledby="settingsTabOther" data-settings-panel="other" hidden>
-                      <h4 data-i18n="chat.about">À propos de nous</h4>
-                      <div class="messages-about-stat"><span data-i18n="chat.linkedSince">Conversation liée depuis</span><strong id="settingsConversationDate" data-i18n="chat.dateUnavailable">Date indisponible</strong></div>
-                      <div class="messages-about-stat"><span data-i18n="chat.messagesLoaded">Messages chargés</span><strong id="settingsMessageCount">0</strong></div>
-                      <div class="messages-about-stat"><span data-i18n="chat.sharedPhotos">Photos partagées</span><strong id="settingsSharedPhotoCount">0</strong></div>
-                      <blockquote class="messages-romantic-note" data-i18n="chat.aboutQuote">« Chaque message est un petit morceau de notre histoire. »</blockquote>
-                      <p class="messages-settings-scope" data-i18n="chat.countsScope">Les compteurs reflètent uniquement les messages chargés depuis la conversation.</p>
                     </section>
 
                     <section class="messages-settings-view" role="tabpanel" id="settingsPanelPerformance" aria-labelledby="settingsTabVoice" data-settings-panel="voice" hidden>
@@ -2345,28 +2321,6 @@
   <dialog id="messageAttachmentMenu" class="message-attachment-menu" aria-labelledby="messageAttachmentMenuTitle">
     <div class="message-attachment-handle" aria-hidden="true"></div>
     <h3 id="messageAttachmentMenuTitle">Ajouter à la conversation</h3>
-    <details id="messageCameraDiagnostics" class="message-camera-diagnostics">
-      <summary>🔎 Diagnostic caméra — afficher et copier</summary>
-      <dl>
-        <dt>Plateforme</dt><dd data-camera-diagnostic="platform">—</dd>
-        <dt>Navigateur</dt><dd data-camera-diagnostic="browser">—</dd>
-        <dt>HTTPS / contexte sécurisé</dt><dd data-camera-diagnostic="secure">—</dd>
-        <dt>mediaDevices</dt><dd data-camera-diagnostic="mediaDevices">—</dd>
-        <dt>getUserMedia()</dt><dd data-camera-diagnostic="getUserMedia">—</dd>
-        <dt>Clic Caméra reçu</dt><dd data-camera-diagnostic="click">—</dd>
-        <dt>Cible du dernier test caméra</dt><dd data-camera-diagnostic="target">—</dd>
-        <dt>Fonction exécutée</dt><dd data-camera-diagnostic="function">—</dd>
-        <dt>Demande getUserMedia lancée</dt><dd data-camera-diagnostic="gumRequest">—</dd>
-        <dt>Permission caméra</dt><dd data-camera-diagnostic="permission">—</dd>
-        <dt>Résultat getUserMedia</dt><dd data-camera-diagnostic="result">—</dd>
-        <dt>Erreur</dt><dd data-camera-diagnostic="errorName">—</dd>
-        <dt>Message exact</dt><dd data-camera-diagnostic="errorMessage">—</dd>
-      </dl>
-      <div class="message-camera-diagnostic-actions">
-        <button type="button" id="refreshMessageCameraDiagnostics">Actualiser</button>
-        <button type="button" id="copyMessageCameraDiagnostics">Copier le diagnostic</button>
-      </div>
-    </details>
     <div class="message-attachment-options">
       <button type="button" id="chooseMessagePhotos"><span class="message-attachment-option-icon" aria-hidden="true">📷</span><span class="message-attachment-option-label">Photos</span></button>
       <button type="button" id="chooseMessageVideos"><span class="message-attachment-option-icon" aria-hidden="true">🎬</span><span class="message-attachment-option-label">Vidéos</span></button>
@@ -2498,7 +2452,7 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261210a"></script>
-  <script src="js/calls.js?v=20261211b"></script>
+  <script src="js/script.js?v=20261211b"></script>
+  <script src="js/calls.js?v=20261211c"></script>
 </body>
 </html>

@@ -51,12 +51,13 @@
     const loginButton = openButton();
     const hasActiveSession = ['authenticated', 'offlineSession'].includes(nextState);
     const sessionCheckPending = ['checking', 'unavailable'].includes(nextState);
-    if (loginButton) loginButton.hidden = hasActiveSession || sessionCheckPending;
+    const offline = navigator.onLine === false;
+    if (loginButton) loginButton.hidden = hasActiveSession || sessionCheckPending || offline;
     if (navButton) {
       if (navButton.dataset) navButton.dataset.authState = nextState === 'unavailable' ? 'checking' : nextState;
       navButton.setAttribute('aria-busy', String(nextState === 'checking' || nextState === 'unavailable'));
       navButton.disabled = nextState === 'checking' || ['authenticated', 'offlineSession'].includes(nextState);
-      navButton.hidden = hasActiveSession;
+      navButton.hidden = hasActiveSession || offline;
       navButton.textContent = nextState === 'checking' ? translate('account.authChecking', 'Vérification…')
         : nextState === 'unavailable' ? translate('account.authRetry', 'Réessayer')
           : 'Se connecter';
@@ -339,7 +340,7 @@
         setAuthUiState('guest');
         setGuestChoice(true);
         screen().hidden = true;
-        openButton().hidden = false;
+        openButton().hidden = navigator.onLine === false;
         if (!navigator.onLine) window.showToast?.('Mode hors connexion : vos données locales restent accessibles.');
       } else if (result.status === 'absent') {
         setAuthUiState('anonymous');
@@ -445,7 +446,7 @@
       setGuestChoice(true);
       setAuthUiState('guest');
       screen().hidden = true;
-      openButton().hidden = false;
+      openButton().hidden = navigator.onLine === false;
     });
     openButton().addEventListener('click', () => {
       if (['authenticated', 'offlineSession'].includes(authUiState)) return;
@@ -496,7 +497,11 @@
         openButton().hidden = false;
       }
     });
-    window.addEventListener('online', restoreSession);
+    window.addEventListener('offline', () => setAuthUiState(authUiState, authUiSession));
+    window.addEventListener('online', async () => {
+      setAuthUiState(authUiState, authUiSession);
+      await restoreSession();
+    });
     authInitializationPromise = restoreSession();
     window.addEventListener('carnet:languagechange', updateAccountCard);
   });
