@@ -807,7 +807,7 @@ test('la progression des barres et du curseur suit la position réelle du lecteu
   assert.equal(barProgress[39], '0%');
 });
 
-test('le menu et l’écran d’appel utilisent WebRTC audio sans activer la caméra', () => {
+test('le menu et l’écran d’appel utilisent WebRTC audio et vidéo', () => {
   for (const state of ['outgoing', 'incoming', 'connecting', 'in-progress', 'ended']) {
     assert.ok(calls.includes(`'${state}'`), `js/calls.js doit gérer l’état ${state}`);
   }
@@ -830,18 +830,21 @@ test('le menu et l’écran d’appel utilisent WebRTC audio sans activer la cam
   assert.match(css, /\.call-screen/);
   assert.match(css, /\[data-theme="dark"\].*\.call-screen/);
   assert.match(calls, /window\.supabaseClient/);
-  assert.match(calls, /getUserMedia\(\{ audio: true, video: false \}\)/);
+  assert.match(calls, /getMicrophoneStream/);
+  assert.match(calls, /getCameraStream/);
   assert.match(calls, /new window\.RTCPeerConnection/);
-  assert.doesNotMatch(calls, /getUserMedia\(\{[^}]*video:\s*true/);
-  assert.match(html, /data-call-type="video" disabled aria-disabled="true"/);
+  assert.match(html, /data-call-type="video"/);
+  assert.doesNotMatch(html, /data-call-type="video"[^>]*disabled/);
+  assert.match(html, /data-call-action="toggle-camera"/);
+  assert.match(html, /id="callSwitchCamera"/);
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261210e', 'js/script.js?v=20261210a', 'js/calls.js?v=20261210f', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261211b', 'js/script.js?v=20261210a', 'js/calls.js?v=20261211b', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v153'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v154'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 

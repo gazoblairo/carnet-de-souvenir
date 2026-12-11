@@ -124,12 +124,15 @@ class FakeMediaStream {
   constructor(tracks = []) { this.tracks = [...tracks]; }
   getTracks() { return this.tracks; }
   getAudioTracks() { return this.tracks.filter(track => track.kind === 'audio'); }
+  getVideoTracks() { return this.tracks.filter(track => track.kind === 'video'); }
   addTrack(track) { this.tracks.push(track); }
+  removeTrack(track) { this.tracks = this.tracks.filter(item => item !== track); }
 }
 
 function createHarness({
   startResult = 'call-1',
   mediaPermissionError = null,
+  cameraPermissionError = null,
   shortIceTimers = false,
   shortCallsSubscriptionTimeout = false,
   callsSubscriptionStatuses = ['SUBSCRIBED'],
@@ -154,6 +157,12 @@ function createHarness({
     noiseSuppression: true,
     autoGainControl: true
   },
+  videoTrackSettings = {
+    facingMode: 'environment',
+    deviceId: 'camera-back',
+    width: 1280,
+    height: 720
+  },
   turnServers = null,
   callReadError = null
 } = {}) {
@@ -176,6 +185,7 @@ function createHarness({
   const wakeLockRequests = [];
   const wakeLockSentinels = [];
   let pendingMediaConstraintError = mediaConstraintError;
+  let pendingCameraPermissionError = cameraPermissionError;
   const clipboardWrites = [];
   const callActions = [];
   const windowListeners = new Map();
@@ -211,6 +221,8 @@ function createHarness({
     'callBackgroundPhoto', 'callPartnerInitials', 'callConnectionQuality', 'callMinimizeButton',
     'callMini', 'callMiniPhoto', 'callMiniInitials', 'callMiniName', 'callMiniStatus',
     'callMiniDuration', 'callMiniRestore', 'callMiniHangup', 'callSpeakerButton',
+    'callLocalVideo', 'callRemoteVideo', 'callLocalPlaceholder', 'callRemotePlaceholder',
+    'callSwitchCamera',
     'callWakeLockStatus', 'call-screen-card', 'call-partner'
   ];
   for (const id of ids) document.elements.set(id, makeElement(id, document));
@@ -246,6 +258,7 @@ function createHarness({
       this.localDescription = null;
       this.closed = false;
       this.addedTracks = [];
+      this.senders = [];
       this.addedCandidates = [];
       this.createdOffers = [];
       this.createdAnswers = 0;
@@ -255,18 +268,39 @@ function createHarness({
       if (!getStatsSupported) this.getStats = undefined;
       peerConnections.push(this);
     }
-    addTrack(track, stream) { this.addedTracks.push({ track, stream }); }
+    addTrack(track, stream) {
+      const entry = { track, stream };
+      const sender = {
+        track,
+        async replaceTrack(nextTrack) {
+          sender.track = nextTrack;
+          entry.track = nextTrack;
+        }
+      };
+      this.addedTracks.push(entry);
+      this.senders.push(sender);
+      return sender;
+    }
+    getSenders() { return this.senders; }
     async getStats() {
       this.getStatsCalls += 1;
       return new Map(audioStats.map(stat => [stat.id, stat]));
     }
     async createOffer(options) {
       this.createdOffers.push(options || null);
-      return { type: 'offer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' };
+      const video = this.addedTracks.some(item => item.track.kind === 'video');
+      return {
+        type: 'offer',
+        sdp: `v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n${video ? 'm=video 9 UDP/TLS/RTP/SAVPF 96\r\n' : ''}`
+      };
     }
     async createAnswer() {
       this.createdAnswers += 1;
-      return { type: 'answer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' };
+      const video = this.remoteDescription?.sdp?.includes('m=video');
+      return {
+        type: 'answer',
+        sdp: `v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n${video ? 'm=video 9 UDP/TLS/RTP/SAVPF 96\r\n' : ''}`
+      };
     }
     async setLocalDescription(description) {
       this.localDescription = {
@@ -287,9 +321,12 @@ function createHarness({
       this.connectionState = 'closed';
     }
     emitTrack(track = createTrack()) {
-      const stream = new FakeMediaStream([track]);
-      this.ontrack?.({ track, streams: [stream] });
-      return { track, stream };
+      const tracks = Array.isArray(track) ? track : [track];
+      const stream = new FakeMediaStream(tracks);
+      for (const incomingTrack of tracks) {
+        this.ontrack?.({ track: incomingTrack, streams: [stream] });
+      }
+      return { track: tracks[0], stream };
     }
     connect(track = createTrack()) {
       const result = this.emitTrack(track);
@@ -496,8 +533,15 @@ function createHarness({
           throw error;
         }
         if (mediaPermissionError) throw mediaPermissionError;
+        if (constraints.video && pendingCameraPermissionError) {
+          const error = pendingCameraPermissionError;
+          pendingCameraPermissionError = null;
+          throw error;
+        }
+        const cameraFacingMode = constraints.video?.facingMode?.ideal || videoTrackSettings.facingMode;
         const stream = new FakeMediaStream([
-          createTrack('audio', audioTrackSettings, audioTrackCapabilities)
+          createTrack('audio', audioTrackSettings, audioTrackCapabilities),
+          ...(constraints.video ? [createTrack('video', { ...videoTrackSettings, facingMode: cameraFacingMode })] : [])
         ]);
         localStreams.push(stream);
         return stream;
@@ -567,8 +611,8 @@ function signalChannelFor(harness, callId) {
   return harness.channels.find(channel => channel.name === `call:${callId}`);
 }
 
-async function establishOutgoingMedia(harness) {
-  await harness.window.CarnetCalls.begin('audio');
+async function establishOutgoingMedia(harness, callType = 'audio') {
+  await harness.window.CarnetCalls.begin(callType);
   await settle();
   const row = harness.calls.get(harness.callId);
   row.status = 'accepted';
@@ -592,7 +636,7 @@ async function connectOutgoingMedia(harness) {
   return { row, signalChannel, connection: harness.peerConnections[0] };
 }
 
-async function establishIncomingMedia(harness, callId = 'incoming-media') {
+async function establishIncomingMedia(harness, callId = 'incoming-media', callType = 'audio') {
   harness.authCallback('INITIAL_SESSION', {
     user: { id: harness.userId },
     access_token: 'test-token'
@@ -602,7 +646,7 @@ async function establishIncomingMedia(harness, callId = 'incoming-media') {
     id: callId,
     caller_id: harness.partnerId,
     callee_id: harness.userId,
-    call_type: 'audio',
+    call_type: callType,
     status: 'ringing',
     created_at: new Date().toISOString()
   };
@@ -789,13 +833,165 @@ test('deux clics rapprochés ne créent qu’un seul appel', async t => {
   assert.equal(harness.rpcCalls[0].parameters.p_callee_id, harness.partnerId);
 });
 
-test('la vidéo reste indisponible et ne demande jamais la caméra', async t => {
+test('l’interface expose un appel vidéo, la caméra locale et la bascule mobile', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'css/style.css'), 'utf8');
+  assert.match(html, /data-call-type="video"[^>]*>/);
+  assert.doesNotMatch(html, /data-call-type="video"[^>]*disabled/);
+  assert.match(html, /data-call-action="toggle-camera"/);
+  assert.match(html, /id="callSwitchCamera"/);
+  assert.match(html, /id="callLocalVideo"[^>]*autoplay[^>]*muted[^>]*playsinline/);
+  assert.match(html, /id="callRemoteVideo"[^>]*autoplay[^>]*muted[^>]*playsinline/);
+  assert.match(css, /\.call-video-stage\s*\{[^}]*position:\s*relative/);
+  assert.match(css, /\.call-video-stage\s*\{[^}]*min-height:\s*300px/);
+  assert.match(css, /\.call-screen\[data-call-type="video"\] \.call-screen-card\s*\{[^}]*width:\s*min\(100%, 1040px\)/);
+  assert.match(css, /\.call-switch-camera\s*\{[^}]*position:\s*absolute/);
+});
+
+test('un appel vidéo entrant accepte la caméra et négocie les pistes vidéo', async t => {
   const harness = createHarness();
   t.after(() => harness.window.CarnetCalls.cleanup());
-  await harness.window.CarnetCalls.begin('video');
-  assert.equal(harness.rpcCalls.some(call => call.name === 'start_call'), false);
-  assert.equal(harness.mediaDeviceConstraints.length, 0);
-  assert.equal(harness.window.CarnetCalls.getState().state, 'failed');
+  const { row, signalChannel } = await establishIncomingMedia(harness, 'incoming-video', 'video');
+  assert.equal(harness.window.CarnetCalls.getState().type, 'video');
+  assert.equal(harness.mediaDeviceConstraints.length, 2);
+  assert.equal(harness.localStreams[0].getVideoTracks().length, 1);
+
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'offer',
+    description: {
+      type: 'offer',
+      sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'
+    }
+  });
+  await settle();
+  const connection = harness.peerConnections[0];
+  assert.equal(connection.createdAnswers, 1);
+  assert.match(connection.localDescription.sdp, /m=video/);
+});
+
+test('un appel vidéo demande audio et caméra puis affiche les deux flux', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness, 'video');
+  assert.equal(harness.rpcCalls[0].parameters.p_call_type, 'video');
+  assert.equal(harness.mediaDeviceConstraints.length, 2);
+  assert.equal(harness.mediaDeviceConstraints[0].video, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(harness.mediaDeviceConstraints[1].video)), {
+    facingMode: { ideal: 'environment' },
+    width: { ideal: 1280 },
+    height: { ideal: 720 }
+  });
+  assert.equal(harness.localStreams[0].getVideoTracks().length, 1);
+  assert.equal(harness.window.CarnetCalls.getState().cameraEnabled, true);
+  assert.equal(harness.window.CarnetCalls.getState().cameraAriaPressed, 'false');
+  assert.equal(harness.peerConnections[0].addedTracks.some(item => item.track.kind === 'video'), true);
+
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: {
+      type: 'answer',
+      sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'
+    }
+  });
+  await settle();
+  const remoteAudio = createTrack('audio');
+  const remoteVideo = createTrack('video');
+  harness.peerConnections[0].connect([remoteAudio, remoteVideo]);
+  await settle();
+
+  assert.equal(harness.window.CarnetCalls.getState().state, 'in-progress');
+  assert.equal(harness.document.getElementById('callLocalVideo').srcObject, harness.localStreams[0]);
+  assert.equal(harness.document.getElementById('callLocalVideo').hidden, false);
+  assert.equal(harness.document.getElementById('callRemoteVideo').srcObject.getVideoTracks()[0], remoteVideo);
+  assert.equal(harness.document.getElementById('callRemoteVideo').hidden, false);
+  assert.equal(harness.document.getElementById('callCamera').hidden, false);
+});
+
+test('la caméra refusée conserve l’appel audio et peut être réactivée', async t => {
+  const harness = createHarness({ cameraPermissionError: Object.assign(new Error('camera denied'), { name: 'NotAllowedError' }) });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness, 'video');
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: {
+      type: 'answer',
+      sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+    }
+  });
+
+  test('un appel vidéo reste connecté en audio si le partenaire n’envoie aucune vidéo', async t => {
+    const harness = createHarness();
+    t.after(() => harness.window.CarnetCalls.cleanup());
+    const { row, signalChannel } = await establishOutgoingMedia(harness, 'video');
+    emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+    await settle();
+    emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+      type: 'answer',
+      description: {
+        type: 'answer',
+        sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+      }
+    });
+    await settle();
+    harness.peerConnections[0].connect(createTrack('audio'));
+    await settle();
+    assert.equal(harness.window.CarnetCalls.getState().state, 'in-progress');
+    assert.equal(harness.document.getElementById('callRemoteVideo').hidden, true);
+    assert.equal(harness.document.getElementById('callRemotePlaceholder').hidden, false);
+  });
+  await settle();
+  harness.peerConnections[0].connect(createTrack('audio'));
+  await settle();
+  assert.equal(harness.window.CarnetCalls.getState().state, 'in-progress');
+  assert.match(harness.document.getElementById('callStatus').textContent, /appel audio maintenu/i);
+  assert.equal(harness.document.getElementById('callCamera').hidden, false);
+  assert.equal(harness.document.getElementById('callCamera').attributes['aria-pressed'], 'true');
+  harness.clickAction('toggle-camera');
+  await settle();
+  await settle();
+  assert.equal(harness.localStreams[0].getVideoTracks().length, 1);
+  assert.equal(harness.document.getElementById('callCamera').attributes['aria-pressed'], 'false');
+});
+
+test('la commande caméra coupe la piste et la bascule avant/arrière remplace la piste', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness, 'video');
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: {
+      type: 'answer',
+      sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'
+    }
+  });
+  await settle();
+  const remoteAudio = createTrack('audio');
+  const remoteVideo = createTrack('video');
+  harness.peerConnections[0].connect([remoteAudio, remoteVideo]);
+  await settle();
+
+  const localVideoTrack = harness.localStreams[0].getVideoTracks()[0];
+  harness.clickAction('toggle-camera');
+  assert.equal(localVideoTrack.enabled, false);
+  assert.equal(harness.document.getElementById('callCamera').attributes['aria-pressed'], 'true');
+
+  harness.clickAction('toggle-camera');
+  assert.equal(localVideoTrack.enabled, true);
+  assert.equal(harness.document.getElementById('callCamera').attributes['aria-pressed'], 'false');
+
+  harness.document.getElementById('callSwitchCamera').dispatch('click');
+  await settle();
+  const replacement = harness.localStreams[0].getVideoTracks()[0];
+  assert.notEqual(replacement, localVideoTrack);
+  assert.equal(replacement.getSettings().facingMode, 'user');
+  assert.equal(harness.peerConnections[0].getSenders().find(sender => sender.track.kind === 'video').track, replacement);
+  assert.equal(localVideoTrack.stopCount, 1);
 });
 
 test('la signalisation SDP/ICE reste sur le canal privé et n’est pas journalisée', async t => {
@@ -1249,7 +1445,7 @@ test('le flux audio distant est lu et la durée ne démarre qu’après une conn
   const remoteTrack = createTrack('audio');
   const { stream } = connection.connect(remoteTrack);
   await settle();
-  assert.equal(harness.document.getElementById('callRemoteAudio').srcObject, stream);
+  assert.equal(harness.document.getElementById('callRemoteAudio').srcObject.getAudioTracks()[0], remoteTrack);
   assert.equal(harness.document.getElementById('callRemoteAudio').playCount, 1);
   assert.equal(harness.window.CarnetCalls.getState().state, 'in-progress');
   assert.equal(harness.document.getElementById('callDuration').hidden, false);
@@ -1404,6 +1600,33 @@ test('raccrocher ferme la connexion et libère les pistes et le lecteur audio', 
   assert.equal(harness.document.getElementById('callRemoteAudio').srcObject, null);
   assert.ok(harness.rpcCalls.some(call => call.name === 'end_call' && call.parameters.p_call_id === row.id));
   assert.equal(harness.window.CarnetCalls.getState().state, 'ended');
+});
+
+test('raccrocher un appel vidéo libère les pistes vidéo locales et distantes', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness, 'video');
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: { type: 'answer', sdp: 'v=0\\r\\nm=audio 9 UDP/TLS/RTP/SAVPF 111\\r\\nm=video 9 UDP/TLS/RTP/SAVPF 96\\r\\n' }
+  });
+  await settle();
+  const remoteTracks = [createTrack('audio'), createTrack('video')];
+  harness.peerConnections[0].connect(remoteTracks);
+  await settle();
+  const localVideoTrack = harness.localStreams[0].getVideoTracks()[0];
+
+  harness.clickAction('hangup');
+  await settle();
+
+  assert.equal(localVideoTrack.readyState, 'ended');
+  assert.equal(localVideoTrack.stopCount, 1);
+  assert.ok(remoteTracks.every(track => track.onended === null && track.onunmute === null));
+  assert.equal(harness.document.getElementById('callLocalVideo').srcObject, null);
+  assert.equal(harness.document.getElementById('callRemoteVideo').srcObject, null);
+  assert.equal(harness.peerConnections[0].closed, true);
 });
 
 test('une déconnexion ICE déclenche un redémarrage borné et le nettoyage ne laisse aucune connexion', async t => {

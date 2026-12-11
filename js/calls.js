@@ -30,11 +30,16 @@
   const partnerInitials = document.getElementById('callPartnerInitials');
   const connectionQuality = document.getElementById('callConnectionQuality');
   const videoStage = document.getElementById('callVideoStage');
+  const localVideo = document.getElementById('callLocalVideo');
+  const remoteVideo = document.getElementById('callRemoteVideo');
+  const localVideoPlaceholder = document.getElementById('callLocalPlaceholder');
+  const remoteVideoPlaceholder = document.getElementById('callRemotePlaceholder');
   const controls = document.getElementById('callControls');
   const incomingControls = document.getElementById('callIncomingControls');
   const returnButton = document.getElementById('callReturnButton');
   const microphoneButton = screen.querySelector('[data-call-action="toggle-microphone"]');
   const cameraButton = screen.querySelector('[data-call-action="toggle-camera"]');
+  const switchCameraButton = document.getElementById('callSwitchCamera');
   const hangupButton = screen.querySelector('[data-call-action="hangup"]');
   const acceptButton = screen.querySelector('[data-call-action="accept"]');
   const remoteAudio = document.getElementById('callRemoteAudio');
@@ -61,6 +66,10 @@
   let menuCloseTimer = null;
   let previousFocus = null;
   let microphoneMuted = false;
+  let cameraEnabled = false;
+  let cameraFacingMode = 'environment';
+  let cameraSwitchInFlight = false;
+  let cameraFallbackMessage = null;
   let speakerEnabled = false;
   let callMinimized = false;
   let currentUserId = null;
@@ -186,15 +195,29 @@
     screen.dataset.callState = state;
     screen.dataset.callType = type;
     statusElement.textContent = stateLabels[state];
+    if (state === 'in-progress' && cameraFallbackMessage) {
+      statusElement.textContent = cameraFallbackMessage;
+    }
     duration.hidden = state !== 'in-progress' && state !== 'ended';
-    videoStage.hidden = true;
+    videoStage.hidden = type !== 'video';
     controls.hidden = state === 'incoming' || state === 'ended' || state === 'failed';
     incomingControls.hidden = state !== 'incoming';
     returnButton.hidden = state !== 'ended' && state !== 'failed';
     microphoneButton.hidden = state !== 'in-progress';
-    if (cameraButton) cameraButton.hidden = true;
+    if (cameraButton) {
+      cameraButton.hidden = type !== 'video' || state !== 'in-progress';
+      cameraButton.disabled = callActionInFlight || cameraSwitchInFlight || !localMediaStream;
+      cameraButton.setAttribute('aria-pressed', String(!cameraEnabled));
+      cameraButton.setAttribute('aria-label', cameraEnabled ? 'Couper la caméra' : 'Activer la caméra');
+      const cameraLabel = cameraButton.querySelector('small');
+      if (cameraLabel) cameraLabel.textContent = cameraEnabled ? 'Caméra active' : 'Caméra coupée';
+    }
+    if (switchCameraButton) {
+      switchCameraButton.hidden = type !== 'video' || state !== 'in-progress' || !cameraEnabled;
+      switchCameraButton.disabled = callActionInFlight || cameraSwitchInFlight || !cameraEnabled;
+    }
     hangupButton.hidden = state === 'incoming';
-    if (acceptButton) acceptButton.hidden = type !== 'audio';
+    if (acceptButton) acceptButton.hidden = false;
     microphoneButton.disabled = callActionInFlight || !localMediaStream;
     hangupButton.disabled = callActionInFlight;
     acceptButton.disabled = callActionInFlight;
@@ -225,6 +248,7 @@
     }
 
     if (state === 'in-progress' || state === 'ended') updateDuration();
+    syncVideoElements();
   }
 
   function isConnectedCall() {
@@ -788,7 +812,7 @@
 
   function isCurrentMediaCall(callId, generation = accountGeneration) {
     return !!activeCall && activeCall.id === callId && mediaCallId === callId
-      && generation === accountGeneration && activeCall.type === 'audio';
+      && generation === accountGeneration && CALL_TYPES.has(activeCall.type);
   }
 
   function remoteParticipantId(call) {
@@ -864,9 +888,35 @@
         } catch (retryError) {
           if (!isConstraintError(retryError)) throw retryError;
         }
+
       }
       return mediaDevices.getUserMedia({ audio: true, video: false });
     }
+  }
+
+  function cameraCaptureConstraints(facingMode = cameraFacingMode) {
+    return {
+      facingMode: { ideal: facingMode },
+      width: { ideal: 1280 },
+      height: { ideal: 720 }
+    };
+  }
+
+  async function getCameraStream(mediaDevices, facingMode = cameraFacingMode) {
+    return mediaDevices.getUserMedia({
+      audio: false,
+      video: cameraCaptureConstraints(facingMode)
+    });
+  }
+
+  function cameraTrackFromStream(stream) {
+    return stream?.getVideoTracks?.().find(track => track.readyState !== 'ended') || null;
+  }
+
+  function stopCameraTrack(track) {
+    if (!track) return;
+    track.onended = null;
+    track.stop();
   }
 
   function reportMicrophoneSettings(track) {
@@ -998,6 +1048,26 @@
     if (label) label.textContent = microphoneMuted ? 'Micro coupé' : 'Micro actif';
   }
 
+  function syncVideoElements() {
+    if (!localVideo && !remoteVideo) return;
+    const localVideoTrack = localMediaStream?.getVideoTracks?.().find(track => track.readyState !== 'ended') || null;
+    const remoteVideoTrack = remoteMediaStream?.getVideoTracks?.().find(track => track.readyState !== 'ended') || null;
+    if (localVideo) {
+      localVideo.srcObject = localVideoTrack && cameraEnabled ? localMediaStream : null;
+      localVideo.hidden = type !== 'video' || !cameraEnabled || !localVideoTrack;
+    }
+    if (localVideoPlaceholder) {
+      localVideoPlaceholder.hidden = type !== 'video' || (cameraEnabled && !!localVideoTrack);
+    }
+    if (remoteVideo) {
+      remoteVideo.srcObject = remoteVideoTrack ? remoteMediaStream : null;
+      remoteVideo.hidden = type !== 'video' || !remoteVideoTrack;
+    }
+    if (remoteVideoPlaceholder) {
+      remoteVideoPlaceholder.hidden = type !== 'video' || !!remoteVideoTrack;
+    }
+  }
+
   function stopWebRtcResources(callId = mediaCallId) {
     if (callId && mediaCallId && callId !== mediaCallId) return;
     window.clearTimeout(iceReconnectTimer);
@@ -1034,6 +1104,14 @@
         void remoteAudio.setSinkId('default').catch?.(() => {});
       }
     }
+    if (localVideo) {
+      localVideo.pause?.();
+      localVideo.srcObject = null;
+    }
+    if (remoteVideo) {
+      remoteVideo.pause?.();
+      remoteVideo.srcObject = null;
+    }
     remoteMediaStream = null;
     speakerEnabled = false;
     speakerButton?.setAttribute('aria-pressed', 'false');
@@ -1045,6 +1123,11 @@
     readyReplySent = false;
     initialOfferCreated = false;
     iceRestartAttempts = 0;
+    cameraEnabled = false;
+    cameraSwitchInFlight = false;
+    cameraFallbackMessage = null;
+    cameraFacingMode = 'environment';
+    syncVideoElements();
   }
 
   function finishCallMediaFailure(call, message) {
@@ -1092,14 +1175,14 @@
     return description.toJSON?.() || { type: description.type, sdp: description.sdp };
   }
 
-  function maybeMarkAudioConnected(call, connection) {
+  function maybeMarkMediaConnected(call, connection) {
     if (!isCurrentMediaCall(call.id) || peerConnection !== connection || connection.connectionState !== 'connected') return;
     const hasRemoteAudio = remoteMediaStream?.getAudioTracks?.().some(track => track.readyState !== 'ended');
     if (!hasRemoteAudio) return;
     window.clearTimeout(iceReconnectTimer);
     iceReconnectTimer = null;
     iceRestartAttempts = 0;
-    if (state !== 'in-progress') setUiState('in-progress', 'audio');
+    if (state !== 'in-progress') setUiState('in-progress', call.type);
   }
 
   async function createAndSendOffer(call, restartIce = false) {
@@ -1158,7 +1241,7 @@
   function handleNetworkOnline() {
     if (!activeCall || !peerConnection || mediaCallId !== activeCall.id) return;
     if (peerConnection.connectionState === 'connected') {
-      maybeMarkAudioConnected(activeCall, peerConnection);
+      maybeMarkMediaConnected(activeCall, peerConnection);
       return;
     }
     if (window.clearTimeout && iceReconnectTimer !== null) {
@@ -1176,7 +1259,7 @@
   function handlePeerConnectionState(call, connection) {
     if (!isCurrentMediaCall(call.id) || peerConnection !== connection) return;
     if (connection.connectionState === 'connected') {
-      maybeMarkAudioConnected(call, connection);
+      maybeMarkMediaConnected(call, connection);
       void synchronizeScreenWakeLock();
       return;
     }
@@ -1187,13 +1270,13 @@
     }
   }
 
-  async function setupAudioCall(call, generation) {
+  async function setupMediaCall(call, generation) {
     await ensureSignalChannel(call, generation);
     if (!isCurrentMediaCall(call.id, generation) || !signalSubscribed || signalCallId !== call.id) {
       throw new Error('Le canal privé de l’appel n’est pas disponible.');
     }
     if (typeof window.RTCPeerConnection !== 'function' || typeof window.MediaStream !== 'function') {
-      throw new Error('WebRTC audio n’est pas pris en charge dans ce navigateur.');
+      throw new Error('WebRTC n’est pas pris en charge dans ce navigateur.');
     }
     const mediaDevices = window.navigator?.mediaDevices;
     if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
@@ -1220,6 +1303,43 @@
         }
       };
     });
+    if (call.type === 'video') {
+      try {
+        const cameraStream = await getCameraStream(mediaDevices);
+        if (!isCurrentMediaCall(call.id, generation) || activeCall.status !== 'accepted') {
+          cameraStream.getTracks().forEach(track => track.stop());
+          return;
+        }
+        const cameraTrack = cameraTrackFromStream(cameraStream);
+        if (!cameraTrack) {
+          cameraStream.getTracks().forEach(track => track.stop());
+          throw new Error('Aucune piste caméra n’a été fournie.');
+        }
+        cameraTrack.enabled = true;
+        cameraTrack.onended = () => {
+          if (isCurrentMediaCall(call.id, generation) && cameraEnabled) {
+            cameraEnabled = false;
+            cameraFallbackMessage = 'Caméra indisponible · appel audio maintenu.';
+            render();
+            statusElement.textContent = cameraFallbackMessage;
+          }
+        };
+        localMediaStream.addTrack(cameraTrack);
+        cameraEnabled = true;
+        render();
+      } catch (error) {
+        cameraEnabled = false;
+        cameraFallbackMessage = error?.name === 'NotAllowedError' || error?.name === 'PermissionDeniedError'
+          ? 'Caméra refusée · appel audio maintenu.'
+          : error?.name === 'NotFoundError'
+            ? 'Aucune caméra détectée · appel audio maintenu.'
+            : 'Caméra indisponible · appel audio maintenu.';
+        statusElement.textContent = cameraFallbackMessage;
+        console.warn('Video camera unavailable; continuing with audio.', {
+          name: error?.name || 'Error'
+        });
+      }
+    }
     const configuration = await getIceConfiguration(call);
     if (!isCurrentMediaCall(call.id, generation)) return;
 
@@ -1235,42 +1355,44 @@
     };
     connection.ontrack = event => {
       if (!isCurrentMediaCall(call.id, generation) || peerConnection !== connection) return;
-      const incomingStream = event.streams?.[0];
       const incomingTrack = event.track;
-      if (incomingTrack?.kind !== 'audio') {
-        finishCallMediaFailure(call, 'Seul le son est pris en charge pour cet appel.');
-        return;
-      }
-      if (incomingStream) {
-        remoteMediaStream = incomingStream;
-      } else if (incomingTrack && !remoteMediaStream.getTracks().includes(incomingTrack)) {
+      if (incomingTrack?.kind !== 'audio' && !(call.type === 'video' && incomingTrack?.kind === 'video')) return;
+      if (incomingTrack && !remoteMediaStream.getTracks().includes(incomingTrack)) {
         remoteMediaStream.addTrack(incomingTrack);
       }
       if (!remoteAudio) {
         finishCallMediaFailure(call, 'Le lecteur audio distant est indisponible.');
         return;
       }
-      remoteAudio.srcObject = remoteMediaStream;
+      if (remoteAudio) remoteAudio.srcObject = remoteMediaStream;
       if (incomingTrack) {
-        incomingTrack.onunmute = () => maybeMarkAudioConnected(call, connection);
+        incomingTrack.onunmute = () => maybeMarkMediaConnected(call, connection);
         incomingTrack.onended = () => {
           if (isCurrentMediaCall(call.id, generation)) {
-            statusElement.textContent = 'Flux audio interrompu · tentative de rétablissement…';
+            statusElement.textContent = 'Flux média interrompu · tentative de rétablissement…';
             scheduleIceRecovery(call, connection);
           }
         };
       }
-      const playback = remoteAudio.play?.();
-      void playback?.catch(() => {
-        if (isCurrentMediaCall(call.id, generation)) {
-          statusElement.textContent = 'Touchez l’écran pour activer le son entrant.';
-        }
-      });
-      maybeMarkAudioConnected(call, connection);
+      if (incomingTrack?.kind === 'audio' && remoteAudio) {
+        const playback = remoteAudio.play?.();
+        void playback?.catch(() => {
+          if (isCurrentMediaCall(call.id, generation)) {
+            statusElement.textContent = 'Touchez l’écran pour activer le son entrant.';
+          }
+        });
+      }
+      if (incomingTrack?.kind === 'video' && remoteVideo) {
+        const playback = remoteVideo.play?.();
+        void playback?.catch(() => {});
+      }
+      syncVideoElements();
+      maybeMarkMediaConnected(call, connection);
     };
     connection.onconnectionstatechange = () => handlePeerConnectionState(call, connection);
     connection.oniceconnectionstatechange = () => handlePeerConnectionState(call, connection);
     localMediaStream.getAudioTracks().forEach(track => connection.addTrack(track, localMediaStream));
+    localMediaStream.getVideoTracks?.().forEach(track => connection.addTrack(track, localMediaStream));
 
     mediaReady = true;
     await sendSignal('ready', localSignalIdentity(call.id));
@@ -1279,8 +1401,8 @@
     }
   }
 
-  function startAudioCall(call, generation = accountGeneration) {
-    if (call.type !== 'audio' || call.status !== 'accepted' || mediaFailureCallId === call.id
+  function startMediaCall(call, generation = accountGeneration) {
+    if (!CALL_TYPES.has(call.type) || call.status !== 'accepted' || mediaFailureCallId === call.id
       || locallyStoppedCallId === call.id) return;
     if (mediaCallId === call.id) return mediaSetupPromise || Promise.resolve();
     stopWebRtcResources();
@@ -1291,7 +1413,7 @@
     mediaFailureMessage = null;
     mediaFailureCallId = null;
     locallyStoppedCallId = null;
-    const setup = setupAudioCall(call, generation).catch(error => {
+    const setup = setupMediaCall(call, generation).catch(error => {
       if (!isCurrentMediaCall(call.id, generation)) return;
       const message = error?.name === 'NotAllowedError' || error?.name === 'PermissionDeniedError'
         ? 'L’accès au microphone a été refusé.'
@@ -1299,9 +1421,9 @@
           ? 'Aucun microphone n’a été détecté.'
           : error?.name === 'NotReadableError'
             ? 'Le microphone est déjà utilisé par une autre application.'
-            : 'La connexion audio n’a pas pu être préparée.';
+            : `La connexion ${call.type === 'video' ? 'vidéo' : 'audio'} n’a pas pu être préparée.`;
       finishCallMediaFailure(call, message);
-      console.error('Audio call setup failed.');
+      console.error(`${call.type === 'video' ? 'Video' : 'Audio'} call setup failed.`);
     }).finally(() => {
       if (mediaSetupPromise === setup) mediaSetupPromise = null;
     });
@@ -1311,7 +1433,7 @@
 
   async function handleWebRtcSignal(eventName, payload) {
     const call = activeCall;
-    if (!call || call.type !== 'audio' || !isCurrentMediaCall(call.id)
+    if (!call || !CALL_TYPES.has(call.type) || !isCurrentMediaCall(call.id)
       || !matchesRemoteSignal(payload, call)) return;
     const connection = peerConnection;
     try {
@@ -1321,7 +1443,9 @@
           readyReplySent = true;
           await sendSignal('ready', localSignalIdentity(call.id));
         }
-        if (currentUserId === call.callerId && mediaReady) await createAndSendOffer(call);
+        if (currentUserId === call.callerId && mediaReady) {
+          await createAndSendOffer(call, initialOfferCreated);
+        }
         return;
       }
       if (!connection || !mediaReady) return;
@@ -1346,7 +1470,7 @@
         || typeof payload.description.sdp !== 'string'
         || payload.description.sdp.length === 0
         || payload.description.sdp.length > 512_000) return;
-      if (/^\s*m=video/im.test(payload.description.sdp)) {
+      if (call.type === 'audio' && /^\s*m=video/im.test(payload.description.sdp)) {
         throw new Error('Un appel audio ne peut pas négocier de flux vidéo.');
       }
       if (payload.type === 'offer' && currentUserId === call.calleeId
@@ -1369,7 +1493,7 @@
         await flushPendingIceCandidates(call, connection);
       }
     } catch {
-      finishCallMediaFailure(call, 'La négociation audio a échoué.');
+      finishCallMediaFailure(call, `La négociation ${call.type === 'video' ? 'vidéo' : 'audio'} a échoué.`);
       console.error('Private WebRTC signaling failed.');
     }
   }
@@ -1381,6 +1505,100 @@
     localMediaStream.getAudioTracks().forEach(track => { track.enabled = !microphoneMuted; });
     renderMicrophoneState();
     dispatchAction('toggle-microphone');
+  }
+
+  async function toggleCamera() {
+    if (state !== 'in-progress' || type !== 'video' || !localMediaStream || !activeCall
+      || cameraSwitchInFlight) return;
+    const track = cameraTrackFromStream(localMediaStream);
+    if (!track) {
+      cameraSwitchInFlight = true;
+      render();
+      try {
+        const cameraStream = await getCameraStream(window.navigator.mediaDevices);
+        if (!isCurrentMediaCall(activeCall?.id) || state !== 'in-progress' || !peerConnection || !localMediaStream) {
+          cameraStream.getTracks().forEach(track => track.stop());
+          return;
+        }
+        const cameraTrack = cameraTrackFromStream(cameraStream);
+        if (!cameraTrack) throw new Error('Aucune piste caméra n’a été fournie.');
+        cameraTrack.enabled = true;
+        cameraTrack.onended = () => {
+          if (isCurrentMediaCall(activeCall?.id) && cameraEnabled) {
+            cameraEnabled = false;
+            cameraFallbackMessage = 'Caméra indisponible · appel audio maintenu.';
+            render();
+          }
+        };
+        localMediaStream.addTrack(cameraTrack);
+        peerConnection.addTrack(cameraTrack, localMediaStream);
+        cameraEnabled = true;
+        cameraButton?.setAttribute('aria-pressed', 'false');
+        cameraFallbackMessage = null;
+        syncVideoElements();
+        if (currentUserId === activeCall.callerId) {
+          await createAndSendOffer(activeCall, true);
+        } else {
+          await sendSignal('ready', localSignalIdentity(activeCall.id));
+        }
+        dispatchAction('toggle-camera');
+      } catch (error) {
+        cameraFallbackMessage = 'Caméra indisponible · appel audio maintenu.';
+        statusElement.textContent = cameraFallbackMessage;
+        console.warn('Could not re-enable the call camera.', {
+          name: error?.name || 'Error'
+        });
+      } finally {
+        cameraSwitchInFlight = false;
+        render();
+        cameraButton?.setAttribute('aria-pressed', String(!cameraEnabled));
+      }
+      return;
+    }
+    cameraEnabled = !cameraEnabled;
+    track.enabled = cameraEnabled;
+    render();
+    dispatchAction('toggle-camera');
+  }
+
+  async function switchCamera() {
+    if (state !== 'in-progress' || type !== 'video' || !activeCall || !peerConnection
+      || !localMediaStream || cameraSwitchInFlight || !cameraEnabled) return;
+    cameraSwitchInFlight = true;
+    render();
+    const oldTrack = cameraTrackFromStream(localMediaStream);
+    const nextFacingMode = cameraFacingMode === 'environment' ? 'user' : 'environment';
+    try {
+      const cameraStream = await getCameraStream(window.navigator.mediaDevices, nextFacingMode);
+      if (!isCurrentMediaCall(activeCall?.id) || state !== 'in-progress' || !peerConnection || !localMediaStream) {
+        cameraStream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      const nextTrack = cameraTrackFromStream(cameraStream);
+      if (!nextTrack) throw new Error('Aucune piste caméra n’a été fournie.');
+      nextTrack.enabled = true;
+      const sender = peerConnection.getSenders?.().find(item => item.track?.kind === 'video');
+      if (sender && typeof sender.replaceTrack === 'function') {
+        await sender.replaceTrack(nextTrack);
+      } else {
+        peerConnection.addTrack(nextTrack, localMediaStream);
+      }
+      localMediaStream.removeTrack?.(oldTrack);
+      localMediaStream.addTrack(nextTrack);
+      stopCameraTrack(oldTrack);
+      cameraFacingMode = nextFacingMode;
+      cameraFallbackMessage = null;
+      syncVideoElements();
+      dispatchAction('switch-camera');
+    } catch (error) {
+      statusElement.textContent = 'La caméra n’a pas pu être changée · caméra actuelle conservée.';
+      console.warn('Could not switch the call camera.', {
+        name: error?.name || 'Error'
+      });
+    } finally {
+      cameraSwitchInFlight = false;
+      render();
+    }
   }
 
   async function toggleSpeaker() {
@@ -1467,7 +1685,7 @@
     activeCall = call;
     type = call.type;
     if (call.status === 'ringing') {
-      const stateMessage = call.type === 'audio' ? null : 'Les appels vidéo ne sont pas encore disponibles.';
+      const stateMessage = null;
       setUiState(isIncoming ? 'incoming' : 'outgoing', call.type, stateMessage);
       window.clearTimeout(ringingTimer);
       ringingTimer = window.setTimeout(() => {
@@ -1488,14 +1706,10 @@
         seenIncomingIds.add(call.id);
         dispatchAction('incoming', call.id);
       }
-      if (call.type === 'audio') void ensureSignalChannel(call, generation);
+      void ensureSignalChannel(call, generation);
     } else if (call.status === 'accepted') {
       window.clearTimeout(ringingTimer);
       ringingTimer = null;
-      if (call.type !== 'audio') {
-        finishCallMediaFailure(call, 'Les appels vidéo ne sont pas encore disponibles.');
-        return;
-      }
       if (previousStatus === 'ringing') dispatchAction('accepted', call.id);
       if (!locallyAuthorizedCallIds.has(call.id)) {
         setUiState('connecting', call.type, 'Appel accepté sur un autre appareil · microphone inactif ici.');
@@ -1504,7 +1718,7 @@
       }
       if (state !== 'in-progress') setUiState('connecting', call.type);
       if (mediaFailureCallId !== call.id && locallyStoppedCallId !== call.id) {
-        void startAudioCall(call, generation);
+        void startMediaCall(call, generation);
       }
     } else {
       finishCall(call.status, call.type);
@@ -1539,7 +1753,7 @@
     const call = normalizeCallRow(row);
     if (!call || !isParticipant(call, userId)) return;
     if ((call.callerId === userId && localOutboundCallPending
-      && call.calleeId === partnerUserId && call.type === 'audio')
+      && call.calleeId === partnerUserId && CALL_TYPES.has(call.type))
       || (call.calleeId === userId && pendingLocalAcceptCallId === call.id)) {
       locallyAuthorizedCallIds.add(call.id);
     }
@@ -1841,7 +2055,7 @@
     let stage = 'session validation';
     let operationGeneration = accountGeneration;
     try {
-      if (callType !== 'audio') throw new TypeError('Seuls les appels audio sont disponibles pour le moment.');
+      if (!CALL_TYPES.has(callType)) throw new TypeError(`Type d’appel inconnu : ${callType}`);
       microphoneMuted = false;
       renderMicrophoneState();
       mediaFailureCallId = null;
@@ -1917,7 +2131,7 @@
 
   async function performCallAction(functionName, parameterName, callId = activeCall?.id) {
     if (!callId || callActionInFlight || !activeCall || activeCall.id !== callId) return;
-    if (functionName === 'accept_call' && activeCall.type !== 'audio') return;
+    if (functionName === 'accept_call' && !CALL_TYPES.has(activeCall.type)) return;
     callActionInFlight = true;
     const generation = accountGeneration;
     const userId = currentUserId;
@@ -2006,6 +2220,9 @@
       case 'toggle-microphone':
         void toggleMicrophone();
         break;
+      case 'toggle-camera':
+        void toggleCamera();
+        break;
       case 'toggle-speaker':
         void toggleSpeaker();
         break;
@@ -2018,6 +2235,7 @@
   minimizeButton?.addEventListener('click', () => minimizeCall());
   miniRestore?.addEventListener('click', () => restoreCall());
   miniHangup?.addEventListener('click', () => { void hangupActiveCall(); });
+  switchCameraButton?.addEventListener('click', () => { void switchCamera(); });
   document.addEventListener('click', event => {
     if (!callMenu.contains(event.target)) closeCallMenu();
   });
@@ -2061,7 +2279,13 @@
     getAudioStats,
     sendSignal,
     onSignal,
-    getState: () => ({ state, type, callId: activeCall?.id || null }),
+    getState: () => ({
+      state,
+      type,
+      callId: activeCall?.id || null,
+      cameraEnabled,
+      cameraAriaPressed: cameraButton?.getAttribute('aria-pressed')
+    }),
     async cleanup() {
       if (authSubscription?.subscription) await authSubscription.subscription.unsubscribe();
       window.removeEventListener?.('offline', handleNetworkOffline);

@@ -639,6 +639,7 @@ function deletionRequestFixture(overrides = {}) {
   return {
     id: '11111111-1111-4111-8111-111111111111',
     conversation_id: 'conversation-user-a',
+    couple_id: 'couple-user-a',
     requester_id: 'user-a',
     recipient_id: 'user-b',
     status: 'pending',
@@ -744,7 +745,7 @@ test('une demande concurrente est refusée par le serveur sans modifier les cont
 });
 
 test('le partenaire reçoit une demande et peut accepter ou refuser sans supprimer avant l’accord', async () => {
-  const request = deletionRequestFixture();
+  const request = deletionRequestFixture({ couple_id: 'couple-user-b' });
   const app = makeApp({
     database: makePersistentIndexedDB(),
     online: true,
@@ -774,7 +775,7 @@ test('le partenaire reçoit une demande et peut accepter ou refuser sans supprim
 });
 
 test('un partenaire non autorisé ne peut pas répondre à une demande', async () => {
-  const request = deletionRequestFixture({ recipient_id: 'user-b' });
+  const request = deletionRequestFixture({ couple_id: 'couple-user-a', recipient_id: 'user-b' });
   const app = makeApp({
     database: makePersistentIndexedDB(),
     online: true,
@@ -801,7 +802,7 @@ test('un partenaire non autorisé ne peut pas répondre à une demande', async (
 });
 
 test('l’acceptation conserve les contenus jusqu’à une purge serveur séparée', async () => {
-  const request = deletionRequestFixture();
+  const request = deletionRequestFixture({ couple_id: 'couple-user-b' });
   const app = makeApp({
     database: makePersistentIndexedDB(),
     online: true,

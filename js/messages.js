@@ -53,11 +53,15 @@
   const deletionRequestListeners = new Set();
   let deletionRequestSchemaUnavailable = false;
   let deletionRequestSchemaWarningLogged = false;
+  let purgeRetryTimer = null;
+  let purgeRetryDelay = 10000;
+  const purgeStartPromises = new Map();
 
   function captureOperationContext() {
     return {
       userId: state.userId,
       conversationId: state.conversationId,
+      coupleId: state.coupleId,
       generation: initializationGeneration,
       operationVersion
     };
@@ -1195,6 +1199,8 @@
 
       state.messages = [];
       state.lastCompletedDeletionId = String(requestId);
+      state.conversationId = null;
+      state.conversationActive = false;
       state.deletionRequests = state.deletionRequests.map(request => String(request.id) === String(requestId)
         ? { ...request, status: 'completed' } : request);
       state.conversationPurging = false;
@@ -1980,6 +1986,58 @@
     return request;
   }
 
+  function clearPurgeRetryTimer() {
+    if (purgeRetryTimer !== null) {
+      window.clearTimeout(purgeRetryTimer);
+      purgeRetryTimer = null;
+    }
+  }
+
+  function schedulePurgeRetry(context, requestId) {
+    clearPurgeRetryTimer();
+    purgeRetryTimer = window.setTimeout(() => {
+      purgeRetryTimer = null;
+      if (!isCurrentOperation(context) || state.lastCompletedDeletionId === String(requestId)) return;
+      void startConversationDeletionPurge(requestId);
+    }, purgeRetryDelay);
+    purgeRetryDelay = Math.min(purgeRetryDelay * 2, 60000);
+  }
+
+  async function startConversationDeletionPurge(requestId) {
+    const context = captureOperationContext();
+    const key = String(requestId || '');
+    if (!key || !isCurrentOperation(context) || !window.supabaseClient?.functions?.invoke) return false;
+    if (purgeStartPromises.has(key)) return purgeStartPromises.get(key);
+
+    const run = (async () => {
+      try {
+        const { data, error } = await window.supabaseClient.functions.invoke('conversation-deletion-purge', {
+          body: { request_id: key }
+        });
+        if (!isCurrentOperation(context)) return false;
+        if (error) {
+          console.error('Conversation purge could not be started:', error.message);
+          schedulePurgeRetry(context, key);
+          return false;
+        }
+        purgeRetryDelay = 10000;
+        clearPurgeRetryTimer();
+        if (data?.status === 'completed') {
+          await loadConversationDeletionRequests(context);
+        }
+        return data?.status === 'completed';
+      } catch (error) {
+        console.error('Conversation purge invocation failed:', error);
+        schedulePurgeRetry(context, key);
+        return false;
+      } finally {
+        purgeStartPromises.delete(key);
+      }
+    })();
+    purgeStartPromises.set(key, run);
+    return run;
+  }
+
   async function respondToConversationDeletion(requestId, accept) {
     const context = captureOperationContext();
     if (!requestId || !isCurrentOperation(context) || !context.conversationId
@@ -2008,6 +2066,7 @@
     ].slice(0, 20);
     notifyDeletionRequestListeners(state.deletionRequests);
     void loadConversationDeletionRequests(context);
+    if (request.status === 'accepted') void startConversationDeletionPurge(request.id);
     return request;
   }
 
@@ -2025,17 +2084,23 @@
       created_at: String(request.created_at),
       expires_at: String(request.expires_at),
       responded_at: request.responded_at ? String(request.responded_at) : null,
-      completed_at: request.completed_at ? String(request.completed_at) : null
+      completed_at: request.completed_at ? String(request.completed_at) : null,
+      failure_reason: request.failure_reason ? String(request.failure_reason) : null,
+      purge_phase: request.purge_phase ? String(request.purge_phase) : null,
+      purge_attempt_count: Number(request.purge_attempt_count || 0)
     };
   }
 
-  async function loadConversationDeletionRequests(context = captureOperationContext()) {
-    if (!context?.conversationId || !isCurrentOperation(context) || deletionRequestSchemaUnavailable
+  async function loadConversationDeletionRequests(context = captureOperationContext(), { byCouple = false } = {}) {
+    if ((!context?.conversationId && !byCouple) || !context?.coupleId || !isCurrentOperation(context)
+      || deletionRequestSchemaUnavailable
       || !window.supabaseClient?.from) return [];
     try {
-      const { data, error } = await window.supabaseClient.from('conversation_deletion_requests')
-        .select('id, conversation_id, requester_id, recipient_id, status, expires_at, created_at, completed_at')
-        .eq('conversation_id', context.conversationId)
+      let query = window.supabaseClient.from('conversation_deletion_requests')
+        .select('id, conversation_id, requester_id, recipient_id, status, expires_at, created_at, responded_at, completed_at, failure_reason, purge_phase, purge_attempt_count')
+        .eq('couple_id', context.coupleId);
+      if (!byCouple) query = query.eq('conversation_id', context.conversationId);
+      const { data, error } = await query
         .order('created_at', { ascending: false })
         .limit(20);
       if (!isCurrentOperation(context)) return [];
@@ -2056,14 +2121,29 @@
         ? data.map(normalizeConversationDeletionRequest).filter(Boolean)
         : [];
       state.deletionRequests = requests;
-      state.conversationPurging = requests.some(request => request.status === 'purging');
+      state.conversationPurging = requests.some(request => ['accepted', 'purging'].includes(request.status));
       notifyDeletionRequestListeners(requests);
 
       const latestCompleted = requests
         .filter(request => request.status === 'completed' && request.id)
         .sort((left, right) => Date.parse(right.completed_at || right.created_at) - Date.parse(left.completed_at || left.created_at))[0];
       if (latestCompleted && String(latestCompleted.id) !== String(state.lastCompletedDeletionId || '')) {
-        await clearLocalConversationContent(context, latestCompleted.id);
+        const cleanupContext = {
+          ...context,
+          conversationId: context.conversationId || latestCompleted.conversation_id
+        };
+        if (!state.conversationId && cleanupContext.conversationId) {
+          state.conversationId = cleanupContext.conversationId;
+        }
+        if (await clearLocalConversationContent(cleanupContext, latestCompleted.id)) {
+          void window.NotificationCenter?.showConversationDeletionCompleted?.(latestCompleted);
+        }
+      }
+      const active = requests.find(request => ['accepted', 'purging', 'failed'].includes(request.status));
+      if (active?.status === 'accepted' || active?.status === 'purging') {
+        void startConversationDeletionPurge(active.id);
+      } else if (active?.status === 'failed' && active.purge_attempt_count < 5) {
+        schedulePurgeRetry(context, active.id);
       }
       return requests;
     } catch (error) {
@@ -2084,14 +2164,22 @@
       row,
       ...state.deletionRequests.filter(request => String(request.id) !== String(row.id))
     ].slice(0, 20);
-    state.conversationPurging = row.status === 'purging';
+    state.conversationPurging = ['accepted', 'purging'].includes(row.status);
     notifyDeletionRequestListeners(state.deletionRequests);
+
+    if (row.status === 'accepted' || row.status === 'purging') {
+      void startConversationDeletionPurge(row.id);
+    } else if (row.status === 'failed') {
+      if (row.purge_attempt_count < 5) schedulePurgeRetry(context, row.id);
+    } else if (row.status === 'completed' || row.status === 'rejected' || row.status === 'expired') {
+      clearPurgeRetryTimer();
+    }
 
     if (row.status !== 'completed' || String(row.id) === String(state.lastCompletedDeletionId || '')) return;
     try {
       if (!await clearLocalConversationContent(context, row.id)) return;
+      void window.NotificationCenter?.showConversationDeletionCompleted?.(row);
       await window.RealtimeModule?.unsubscribe?.();
-      if (state.conversationId && state.userId) await subscribeRealtime();
     } catch (error) {
       console.error('Conversation was deleted remotely, but this device could not clear its cached copy:', error);
     }
@@ -2874,6 +2962,15 @@
         state.coupleId = membership.couple_id;
         const resolvedConversationId = conversation?.id || null;
         if (!resolvedConversationId) {
+          const deletedConversationContext = {
+            ...captureOperationContext(),
+            coupleId: membership.couple_id,
+            conversationId: cachedConversationId || state.conversationId
+          };
+          if (deletedConversationContext.conversationId) {
+            await loadConversationDeletionRequests(deletedConversationContext, { byCouple: true });
+            if (generation !== initializationGeneration) return;
+          }
           console.warn('No existing conversation found for this couple; no conversation was created.');
           state.conversationId = null;
           if (!wasReadOnly) {
@@ -2915,6 +3012,13 @@
 
         await loadConversationDeletionRequests(captureOperationContext());
         if (generation !== initializationGeneration) return;
+        if (!state.conversationId) {
+          state.ready = true;
+          state.conversationActive = false;
+          initializedUserId = userId;
+          notifyListeners();
+          return;
+        }
         const loaded = await loadMessages(generation, { allowReadOnlyRecovery: wasReadOnly });
         if (generation !== initializationGeneration) return;
         if (!loaded) throw new Error('Message loading was cancelled before completion.');
@@ -3000,6 +3104,7 @@
     getGlobalDeleteEligibleMessageIds,
     requestConversationDeletion,
     respondToConversationDeletion,
+    startConversationDeletionPurge,
     loadConversationDeletionRequests,
     onConversationDeletionRequestsUpdated,
     getMessages,

@@ -10,7 +10,7 @@ const script = fs.readFileSync(path.join(root, 'js', 'script.js'), 'utf8');
 const messages = fs.readFileSync(path.join(root, 'js', 'messages.js'), 'utf8');
 const realtime = fs.readFileSync(path.join(root, 'js', 'realtime.js'), 'utf8');
 const translations = fs.readFileSync(path.join(root, 'js', 'i18n.js'), 'utf8');
-const proposal = fs.readFileSync(path.join(root, 'supabase', 'proposals', '20261210_conversation_deletion.sql'), 'utf8');
+const proposal = fs.readFileSync(path.join(root, 'supabase', 'proposals', '20261211_conversation_deletion_final.sql'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'css', 'style.css'), 'utf8');
 
 function getFunctionSource(name) {
@@ -70,12 +70,12 @@ test('la limite globale de 24 heures est strictement appliquée côté interface
   assert.match(script, /messageDeleteEveryoneChoice\.hidden = !canDeleteEveryone/);
 });
 
-test('la suppression globale utilise une RPC serveur et ne modifie plus directement deleted_at', () => {
-  assert.match(messages, /rpc\(\s*'delete_message_for_everyone'/);
-  assert.match(messages, /getGlobalDeleteEligibleMessageIds/);
-  assert.doesNotMatch(messages, /patch\.deleted_at\s*=.*deletedForEveryone/);
-  assert.doesNotMatch(messages, /created_at:\s*new Date\(message\.createdAt/);
-  assert.match(proposal, /ALTER TABLE public\.messages ALTER COLUMN created_at SET DEFAULT statement_timestamp\(\)/);
+test('l’acceptation ne déclenche aucune suppression immédiate', () => {
+  assert.match(proposal, /status = CASE WHEN p_accept THEN 'accepted' ELSE 'rejected' END/);
+  assert.doesNotMatch(proposal, /DELETE FROM public\.(messages|message_receipts|storage\.objects)/i);
+  assert.doesNotMatch(proposal, /storage\.from/i);
+  assert.match(messages, /if \(request\.status === 'accepted'\) void startConversationDeletionPurge/);
+  assert.doesNotMatch(messages, /request\.status === 'accepted'[\s\S]{0,120}clearLocalConversationContent/);
 });
 
 test('la purge totale exige le consentement du partenaire et garde les données hors conversation', () => {
@@ -112,22 +112,21 @@ test('les demandes de purge sont synchronisées par Realtime sans remplacer les 
   assert.match(messages, /payload\?\.table === 'conversation_deletion_requests'/);
 });
 
-test('la proposition SQL impose une limite stricte, une demande unique et des RPC authentifiées', () => {
-  assert.match(proposal, /conversation_deletion_requests_one_pending_idx/);
+test('la proposition SQL impose une demande active unique et des RPC authentifiées', () => {
+  assert.match(proposal, /conversation_deletion_requests_one_active_idx/);
+  assert.match(proposal, /WHERE status IN \('pending', 'accepted', 'purging'\)/);
   assert.match(proposal, /request_conversation_deletion/);
   assert.match(proposal, /respond_to_conversation_deletion/);
-  assert.match(proposal, /get_messages_deletable_for_everyone/);
-  assert.match(proposal, /delete_message_for_everyone/);
-  assert.match(proposal, /m\.created_at > statement_timestamp\(\) - interval '24 hours'/);
-  assert.match(proposal, /recipient_id <> v_user_id/);
-  assert.match(proposal, /request_conversation_deletion\(p_conversation_id text\)/);
-  assert.match(proposal, /get_messages_deletable_for_everyone\([\s\S]*?p_conversation_id text,[\s\S]*?p_message_ids text\[\]/);
-  assert.match(proposal, /c\.id::text = p_conversation_id/);
-  assert.match(proposal, /conversation_deletion_requests_select_participants[\s\S]*?viewer\.user_id::text = \(SELECT auth\.uid\(\)\)::text/);
-  assert.match(proposal, /status = 'pending'/);
+  assert.match(proposal, /claim_conversation_deletion_purge/);
+  assert.match(proposal, /complete_conversation_deletion_purge/);
+  assert.match(proposal, /v_now := pg_catalog\.clock_timestamp\(\)/);
+  assert.match(proposal, /v_member_ids\[1\] = v_member_ids\[2\]/);
+  assert.match(proposal, /request_conversation_deletion\(\s*p_conversation_id uuid\s*\)/);
+  assert.match(proposal, /conversation_deletion_requests_select_participants[\s\S]*?viewer\.user_id = \(SELECT auth\.uid\(\)\)/);
+  assert.match(proposal, /conversation_id uuid NOT NULL/);
   assert.match(proposal, /ALTER PUBLICATION supabase_realtime ADD TABLE public\.conversation_deletion_requests/);
-  assert.match(proposal, /Edge Function\/worker/);
-  assert.match(proposal, /created_at doit être imposé/);
+  assert.match(proposal, /GRANT EXECUTE ON FUNCTION public\.claim_conversation_deletion_purge\(uuid, uuid\)[\s\S]*?TO authenticated/);
+  assert.match(proposal, /GRANT EXECUTE ON FUNCTION public\.complete_conversation_deletion_purge\(uuid, uuid\)[\s\S]*?TO service_role/);
   assert.doesNotMatch(proposal, /DROP TABLE public\.(couples|couple_members|messages|message_receipts)/);
 });
 
@@ -145,6 +144,8 @@ test('les nouveaux textes de suppression existent dans les huit langues', () => 
     'chat.deleteConversationReject',
     'chat.deleteConversationPending',
     'chat.deleteConversationAccepted',
+    'chat.deleteConversationPurging',
+    'chat.deleteConversationCompleted',
     'chat.deleteConversationRejected',
     'chat.deleteConversationExpired',
     'chat.deleteConversationUnavailable',

@@ -100,7 +100,7 @@ function makeHarness({ search = '?cameraDiag=1', gum } = {}) {
   const originalGetUserMedia = gum || (() => Promise.resolve({
     getTracks: () => [{ kind: 'video' }]
   }));
-  const cacheNames = ['carnet-v153'];
+  const cacheNames = ['carnet-v154'];
   const mediaDevices = { getUserMedia: originalGetUserMedia };
   const navigator = {
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/130.0',
@@ -236,7 +236,7 @@ test('early capture records real click target and main script version', async ()
   const mainScript = findEntry(harness, 'main-script');
   assert.equal(mainScript.details.scripts[0].version, '20261210a');
   assert.equal(mainScript.details.scripts[0].loadStatus, 'loaded');
-  assert.deepEqual(findEntry(harness, 'cache-storage').details.cacheNames, ['carnet-v153']);
+  assert.deepEqual(findEntry(harness, 'cache-storage').details.cacheNames, ['carnet-v154']);
   const report = JSON.parse(harness.window.CameraDiagnostics.getReport());
   assert.equal(report.runtime.moduleActive, true);
   assert.equal(report.runtime.panelInitialized, true);
@@ -306,9 +306,9 @@ test('diagnostics load before app scripts and their assets are precached at matc
   const firstApplicationScriptPosition = html.indexOf('vendor/supabase-js-2.120.0.js');
   assert.ok(diagnosticScriptPosition >= 0);
   assert.ok(diagnosticScriptPosition < firstApplicationScriptPosition);
-  assert.match(html, /css\/style\.css\?v=20261210e/);
+  assert.match(html, /css\/style\.css\?v=20261211b/);
   assert.match(serviceWorker, /'\/js\/camera-diagnostics\.js\?v=20261209d'/);
-  assert.match(serviceWorker, /'\/css\/style\.css\?v=20261210e'/);
+  assert.match(serviceWorker, /'\/css\/style\.css\?v=20261211b'/);
   for (const className of [
     'camera-diagnostics-panel',
     'camera-diagnostics-actions',

@@ -2949,14 +2949,20 @@ function initMessageSettingsPanel() {
     if (!deletionStatus || !deletionRequestButton) return;
     const pending = requests.find(request => request.status === 'pending');
     const latest = requests[0];
-    deletionRequestButton.disabled = Boolean(pending || requests.some(request => request.status === 'purging'));
+    deletionRequestButton.disabled = Boolean(pending || requests.some(request => ['accepted', 'purging'].includes(request.status)));
     deletionStatus.hidden = !latest;
     if (!latest) return;
     if (latest.status === 'pending') {
       const expiry = formatConversationDeletionExpiry(latest.expires_at);
       deletionStatus.textContent = `${window.I18n?.t('chat.deleteConversationPending') || 'Demande envoyée.'}${expiry ? ` Expire dans ${expiry}.` : ''}`;
     } else if (latest.status === 'accepted') {
-      deletionStatus.textContent = window.I18n?.t('chat.deleteConversationAccepted') || 'La messagerie a été supprimée pour les deux partenaires.';
+      deletionStatus.textContent = window.I18n?.t('chat.deleteConversationPurging') || 'Suppression en cours.';
+    } else if (latest.status === 'purging') {
+      deletionStatus.textContent = window.I18n?.t('chat.deleteConversationPurging') || 'Suppression en cours.';
+    } else if (latest.status === 'completed') {
+      deletionStatus.textContent = window.I18n?.t('chat.deleteConversationCompleted') || 'La messagerie a été supprimée pour les deux partenaires.';
+    } else if (latest.status === 'failed') {
+      deletionStatus.textContent = window.I18n?.t('chat.deleteConversationFailed') || 'La suppression a échoué. Elle peut être relancée.';
     } else if (latest.status === 'rejected') {
       deletionStatus.textContent = window.I18n?.t('chat.deleteConversationRejected') || 'La suppression a été refusée. Aucun contenu n’a été supprimé.';
     } else if (latest.status === 'expired') {
@@ -6944,7 +6950,7 @@ async function initMessages() {
       await window.MessageModule?.respondToConversationDeletion?.(requestId, accept);
       incomingConversationDeletionDialog?.close();
       showToast(accept
-        ? window.I18n?.t('chat.deleteConversationAccepted') || 'La messagerie a été supprimée pour les deux partenaires.'
+        ? window.I18n?.t('chat.deleteConversationAccepted') || 'Accord enregistré. Suppression en cours.'
         : window.I18n?.t('chat.deleteConversationRejected') || 'La suppression a été refusée. Aucun contenu n’a été supprimé.');
     } catch (error) {
       console.error('Conversation deletion response failed:', error);

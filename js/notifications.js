@@ -324,6 +324,43 @@
     };
   }
 
+  async function showConversationDeletionCompleted(request) {
+    if (!request?.id || getNotificationPermission() !== 'granted') return;
+    const options = {
+      body: t('chat.deleteConversationCompleted') || 'La messagerie a été supprimée pour les deux partenaires.',
+      icon: '/assets/icons/app-icon-192.png',
+      badge: '/assets/icons/app-icon-192.png',
+      tag: `carnet-conversation-deletion-completed-${request.id}`,
+      renotify: false,
+      silent: true,
+      data: { url: '/#messages' }
+    };
+
+    if ('serviceWorker' in window.navigator) {
+      try {
+        const registration = await window.navigator.serviceWorker.getRegistration('/');
+        if (registration?.showNotification) {
+          await registration.showNotification(
+            t('chat.deleteConversationTitle') || 'Suppression terminée',
+            options
+          );
+          return;
+        }
+      } catch (error) {
+        console.warn('Conversation deletion completion notification failed:', error);
+      }
+    }
+    const notification = new window.Notification(
+      t('chat.deleteConversationTitle') || 'Suppression terminée',
+      options
+    );
+    notification.onclick = () => {
+      window.focus();
+      window.location.hash = 'messages';
+      notification.close();
+    };
+  }
+
   async function notifyForMessage(message) {
     if (!preferences.enabled || message.sender !== 'partner' || message.deletedForEveryone || message.deletedForMe) return;
     const channel = getMessageChannel(message);
@@ -462,5 +499,10 @@
     messageModule?.onMessagesUpdated?.(observeMessages);
   }
 
-  window.NotificationCenter = { initialize, removeCustomSound, showConversationDeletionRequest };
+  window.NotificationCenter = {
+    initialize,
+    removeCustomSound,
+    showConversationDeletionRequest,
+    showConversationDeletionCompleted
+  };
 })(window, document);
