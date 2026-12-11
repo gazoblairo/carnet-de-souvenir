@@ -7,6 +7,9 @@
     ready: false,
     offlineReadOnly: false,
     conversationActive: false,
+    conversationPurging: false,
+    deletionRequests: [],
+    lastCompletedDeletionId: null,
     listeners: []
   };
   let initializationPromise = null;
@@ -47,6 +50,9 @@
   const storageCleanupFlushPromises = new Map();
   const outboxFlushPromises = new Map();
   const incomingReceiptStates = new Map();
+  const deletionRequestListeners = new Set();
+  let deletionRequestSchemaUnavailable = false;
+  let deletionRequestSchemaWarningLogged = false;
 
   function captureOperationContext() {
     return {
@@ -1121,6 +1127,7 @@
         userId,
         coupleId: coupleId || null,
         conversationId,
+        lastCompletedDeletionId: state.lastCompletedDeletionId,
         updatedAt: Date.now()
       });
       await new Promise((resolve, reject) => {
@@ -1130,6 +1137,75 @@
       });
     } catch (error) {
       console.warn('Could not cache the conversation context:', error);
+    } finally {
+      if (transaction) activeCacheTransactions.delete(transaction);
+    }
+  }
+
+  async function clearLocalConversationContent(context, requestId) {
+    if (!context?.userId || !context.conversationId || context.userId !== state.userId
+      || context.conversationId !== state.conversationId || context.generation !== initializationGeneration) {
+      return false;
+    }
+
+    state.conversationPurging = true;
+    operationVersion += 1;
+    clearOutboxRetryTimer();
+    const currentContext = captureOperationContext();
+    const db = await openMessageCache();
+    if (!db) {
+      state.conversationPurging = false;
+      throw new Error('The local message cache could not be opened for conversation deletion.');
+    }
+
+    let transaction;
+    try {
+      const stores = ['messages', 'local_deletions', 'outbox', 'storage_cleanup', 'message_receipts_outbox', 'contexts'];
+      transaction = db.transaction(stores, 'readwrite');
+      activeCacheTransactions.add(transaction);
+      for (const storeName of stores.slice(0, -1)) {
+        const request = transaction.objectStore(storeName).openCursor();
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return;
+          const record = cursor.value;
+          if (record?.userId === currentContext.userId
+            && record?.conversationId === currentContext.conversationId) cursor.delete();
+          cursor.continue();
+        };
+        request.onerror = () => { try { transaction.abort(); } catch { /* Already inactive. */ } };
+      }
+
+      const contextStore = transaction.objectStore('contexts');
+      const contextRequest = contextStore.get(currentContext.userId);
+      contextRequest.onsuccess = () => {
+        const previous = contextRequest.result || {};
+        contextStore.put({
+          ...previous,
+          userId: currentContext.userId,
+          coupleId: state.coupleId || previous.coupleId || null,
+          conversationId: currentContext.conversationId,
+          lastCompletedDeletionId: String(requestId),
+          updatedAt: Date.now()
+        });
+      };
+      contextRequest.onerror = () => { try { transaction.abort(); } catch { /* Already inactive. */ } };
+      await transactionResult(transaction);
+      if (!isCurrentOperation(currentContext)) return false;
+
+      state.messages = [];
+      state.lastCompletedDeletionId = String(requestId);
+      state.deletionRequests = state.deletionRequests.map(request => String(request.id) === String(requestId)
+        ? { ...request, status: 'completed' } : request);
+      state.conversationPurging = false;
+      incomingReceiptStates.clear();
+      notifyListeners();
+      notifyDeletionRequestListeners(state.deletionRequests);
+      return true;
+    } catch (error) {
+      state.conversationPurging = false;
+      console.error('Local conversation cache cleanup failed after server deletion:', error);
+      throw error;
     } finally {
       if (transaction) activeCacheTransactions.delete(transaction);
     }
@@ -1302,8 +1378,7 @@
       content: message.type === 'voice' ? (message.metadata?.src || message.text || '') : (message.text || ''),
       message_type: toDatabaseMessageType(message.type),
       ...(mediaMetadata ? { metadata: mediaMetadata } : {}),
-      reply_to: message.replyTo || null,
-      created_at: new Date(message.createdAt || Date.now()).toISOString()
+      reply_to: message.replyTo || null
     };
     Object.keys(row).forEach(key => {
       if (row[key] === null || row[key] === undefined) delete row[key];
@@ -1560,7 +1635,7 @@
 
   async function flushOutgoingQueue(context = captureOperationContext()) {
     const scopeKey = JSON.stringify([context?.userId, context?.conversationId]);
-    if (!isCurrentOperation(context) || !context.userId || !context.conversationId) return false;
+    if (!isCurrentOperation(context) || !context.userId || !context.conversationId || state.conversationPurging) return false;
     const active = outboxFlushPromises.get(scopeKey);
     if (active) {
       active.followupContext = context;
@@ -1576,8 +1651,9 @@
 
     const task = { promise: null, followupContext: null, followupPromise: null };
     const runPass = async () => {
+      if (state.conversationPurging) return false;
       const entries = await readOutbox(context.userId, context.conversationId);
-      if (!isCurrentOperation(context) || entries === null) return false;
+      if (!isCurrentOperation(context) || state.conversationPurging || entries === null) return false;
       if (!entries.length) return true;
       if (!await verifyQueueDeliveryContext(context) || !isCurrentOperation(context)) {
         if (isCurrentOperation(context)) scheduleOutboxRetry();
@@ -1585,7 +1661,7 @@
       }
       const leaseOwner = createMessageUuid();
       for (const entry of entries.sort((a, b) => a.createdAt - b.createdAt)) {
-        if (!isCurrentOperation(context)) return false;
+        if (!isCurrentOperation(context) || state.conversationPurging) return false;
           if (entry.message?.type === 'video' && entry.videoRetryBlocked) continue;
         if (entry.nextAttemptAt > Date.now()) {
           scheduleOutboxRetry(entry.nextAttemptAt - Date.now());
@@ -1723,6 +1799,7 @@
   }
 
   async function queueMessageFromUser(payload, replyId, context) {
+    if (state.conversationPurging) throw new Error('Les envois sont temporairement suspendus pendant la suppression de la conversation.');
     const createdAt = Date.now();
     const message = window.createMessagePayload(payload.text || '', payload.type || 'text', payload.metadata || null, replyId);
     message.id = createMessageUuid();
@@ -1834,8 +1911,198 @@
     return handleRealtimeMessage(payload, captureOperationContext());
   }
 
+  function notifyDeletionRequestListeners(requests) {
+    const snapshot = requests.map(request => ({ ...request }));
+    deletionRequestListeners.forEach(listener => {
+      try { listener(snapshot); } catch (error) {
+        console.warn('Conversation deletion request listener error:', error);
+      }
+    });
+  }
+
+  function isDeletionRequestSchemaError(error) {
+    return ['PGRST202', 'PGRST205', '42P01', '42883'].includes(String(error?.code || ''))
+      || /could not find the .* in the schema cache|relation .* does not exist|function .* does not exist/i
+        .test(String(error?.message || ''));
+  }
+
+  async function getGlobalDeleteEligibleMessageIds(messageIds) {
+    const context = captureOperationContext();
+    const ids = [...new Set((messageIds || []).map(id => String(id || '')).filter(Boolean))];
+    if (!ids.length) return [];
+    if (ids.length > MESSAGE_RECEIPT_BATCH_SIZE) throw new Error('La sélection dépasse la limite de vérification.');
+    if (!isCurrentOperation(context) || !await requireOnlineSession() || !window.supabaseClient?.rpc) {
+      throw new Error('La vérification serveur de la suppression globale est indisponible.');
+    }
+
+    const { data, error } = await window.supabaseClient.rpc('get_messages_deletable_for_everyone', {
+      p_conversation_id: context.conversationId,
+      p_message_ids: ids
+    });
+    if (!isCurrentOperation(context)) throw new Error('La conversation a changé pendant la vérification.');
+    if (error) {
+      console.error('Server message-deletion eligibility check failed:', error);
+      throw error;
+    }
+    if (!Array.isArray(data) || data.some(id => typeof id !== 'string')
+      || new Set(data.map(String)).size !== data.length
+      || data.some(id => !ids.includes(String(id)))) {
+      throw new Error('Le serveur a renvoyé un résultat de vérification invalide.');
+    }
+    return data;
+  }
+
+  async function requestConversationDeletion() {
+    const context = captureOperationContext();
+    if (!isCurrentOperation(context) || !context.conversationId || !await requireOnlineSession()
+      || !window.supabaseClient?.rpc) {
+      throw new Error('Une connexion authentifiée est nécessaire pour demander la suppression.');
+    }
+    const { data, error } = await window.supabaseClient.rpc('request_conversation_deletion', {
+      p_conversation_id: context.conversationId
+    });
+    if (!isCurrentOperation(context)) throw new Error('La conversation a changé pendant la demande.');
+    if (error) {
+      console.error('Conversation deletion request failed:', error);
+      throw error;
+    }
+    const request = normalizeConversationDeletionRequest(data);
+    if (!request || request.conversation_id !== context.conversationId
+      || request.requester_id !== context.userId || request.status !== 'pending') {
+      throw new Error('Le serveur a renvoyé une demande de suppression invalide.');
+    }
+    state.deletionRequests = [
+      request,
+      ...state.deletionRequests.filter(item => String(item.id) !== String(request.id))
+    ].slice(0, 20);
+    notifyDeletionRequestListeners(state.deletionRequests);
+    void loadConversationDeletionRequests(context);
+    return request;
+  }
+
+  async function respondToConversationDeletion(requestId, accept) {
+    const context = captureOperationContext();
+    if (!requestId || !isCurrentOperation(context) || !context.conversationId
+      || !await requireOnlineSession() || !window.supabaseClient?.rpc) {
+      throw new Error('Une connexion authentifiée est nécessaire pour répondre.');
+    }
+    const { data, error } = await window.supabaseClient.rpc('respond_to_conversation_deletion', {
+      p_request_id: String(requestId),
+      p_accept: accept === true
+    });
+    if (!isCurrentOperation(context)) throw new Error('La conversation a changé pendant la réponse.');
+    if (error) {
+      console.error('Conversation deletion response failed:', error);
+      throw error;
+    }
+    const request = normalizeConversationDeletionRequest(data);
+    if (!request || request.id !== String(requestId)
+      || request.conversation_id !== context.conversationId
+      || request.recipient_id !== context.userId
+      || !['accepted', 'rejected'].includes(request.status)) {
+      throw new Error('Le serveur a renvoyé une réponse de suppression invalide.');
+    }
+    state.deletionRequests = [
+      request,
+      ...state.deletionRequests.filter(item => String(item.id) !== String(request.id))
+    ].slice(0, 20);
+    notifyDeletionRequestListeners(state.deletionRequests);
+    void loadConversationDeletionRequests(context);
+    return request;
+  }
+
+  function normalizeConversationDeletionRequest(value) {
+    const request = Array.isArray(value) ? value[0] : value;
+    if (!request || typeof request !== 'object'
+      || !request.id || !request.conversation_id || !request.requester_id || !request.recipient_id
+      || !request.status || !request.created_at || !request.expires_at) return null;
+    return {
+      id: String(request.id),
+      conversation_id: String(request.conversation_id),
+      requester_id: String(request.requester_id),
+      recipient_id: String(request.recipient_id),
+      status: String(request.status),
+      created_at: String(request.created_at),
+      expires_at: String(request.expires_at),
+      responded_at: request.responded_at ? String(request.responded_at) : null,
+      completed_at: request.completed_at ? String(request.completed_at) : null
+    };
+  }
+
+  async function loadConversationDeletionRequests(context = captureOperationContext()) {
+    if (!context?.conversationId || !isCurrentOperation(context) || deletionRequestSchemaUnavailable
+      || !window.supabaseClient?.from) return [];
+    try {
+      const { data, error } = await window.supabaseClient.from('conversation_deletion_requests')
+        .select('id, conversation_id, requester_id, recipient_id, status, expires_at, created_at, completed_at')
+        .eq('conversation_id', context.conversationId)
+        .order('created_at', { ascending: false })
+        .limit(20);
+      if (!isCurrentOperation(context)) return [];
+      if (error) {
+        if (isDeletionRequestSchemaError(error)) {
+          deletionRequestSchemaUnavailable = true;
+          if (!deletionRequestSchemaWarningLogged) {
+            console.error('Conversation deletion is disabled until its approved Supabase proposal is installed:', error);
+            deletionRequestSchemaWarningLogged = true;
+          }
+          return [];
+        }
+        console.error('Could not load conversation deletion requests:', error);
+        return [];
+      }
+
+      const requests = Array.isArray(data)
+        ? data.map(normalizeConversationDeletionRequest).filter(Boolean)
+        : [];
+      state.deletionRequests = requests;
+      state.conversationPurging = requests.some(request => request.status === 'purging');
+      notifyDeletionRequestListeners(requests);
+
+      const latestCompleted = requests
+        .filter(request => request.status === 'completed' && request.id)
+        .sort((left, right) => Date.parse(right.completed_at || right.created_at) - Date.parse(left.completed_at || left.created_at))[0];
+      if (latestCompleted && String(latestCompleted.id) !== String(state.lastCompletedDeletionId || '')) {
+        await clearLocalConversationContent(context, latestCompleted.id);
+      }
+      return requests;
+    } catch (error) {
+      console.error('Conversation deletion status synchronization failed:', error);
+      return [];
+    }
+  }
+
+  function onConversationDeletionRequestsUpdated(listener) {
+    if (typeof listener !== 'function') return () => {};
+    deletionRequestListeners.add(listener);
+    return () => deletionRequestListeners.delete(listener);
+  }
+
+  async function applyConversationDeletionRequestEvent(row, context) {
+    if (!row || row.conversation_id !== context.conversationId || !isCurrentOperation(context)) return;
+    state.deletionRequests = [
+      row,
+      ...state.deletionRequests.filter(request => String(request.id) !== String(row.id))
+    ].slice(0, 20);
+    state.conversationPurging = row.status === 'purging';
+    notifyDeletionRequestListeners(state.deletionRequests);
+
+    if (row.status !== 'completed' || String(row.id) === String(state.lastCompletedDeletionId || '')) return;
+    try {
+      if (!await clearLocalConversationContent(context, row.id)) return;
+      await window.RealtimeModule?.unsubscribe?.();
+      if (state.conversationId && state.userId) await subscribeRealtime();
+    } catch (error) {
+      console.error('Conversation was deleted remotely, but this device could not clear its cached copy:', error);
+    }
+  }
+
   async function handleRealtimeMessage(payload, context) {
     if (!isCurrentOperation(context)) return;
+    if (payload?.table === 'conversation_deletion_requests') {
+      if (payload.new) await applyConversationDeletionRequestEvent(payload.new, context);
+      return;
+    }
     if (payload?.table === 'message_receipts') {
       applyMessageReceiptRows(payload.new ? [payload.new] : [], context);
       return;
@@ -2176,8 +2443,12 @@
     state.ready = true;
     state.offlineReadOnly = false;
     state.conversationActive = false;
+    state.conversationPurging = false;
+    state.deletionRequests = [];
+    state.lastCompletedDeletionId = null;
     incomingReceiptStates.clear();
     notifyListeners();
+    notifyDeletionRequestListeners(state.deletionRequests);
     await window.RealtimeModule?.unsubscribe?.();
   }
 
@@ -2281,6 +2552,7 @@
   async function updateMessage(messageId, updates) {
     const context = captureOperationContext();
     if (!isCurrentOperation(context)) return null;
+    if (Object.prototype.hasOwnProperty.call(updates || {}, 'deletedForEveryone')) return null;
     if (!await requireOnlineSession() || !messageId || !window.supabaseClient) return null;
     if (!isCurrentOperation(context)) return null;
     const message = state.messages.find(item => item.id === messageId);
@@ -2291,9 +2563,6 @@
     if (Object.prototype.hasOwnProperty.call(updates, 'text')) patch.content = next.text || '';
     if (Object.prototype.hasOwnProperty.call(updates, 'replyTo')) patch.reply_to = next.replyTo || null;
     if (Object.prototype.hasOwnProperty.call(updates, 'edited')) patch.edited_at = next.edited ? new Date().toISOString() : null;
-    if (Object.prototype.hasOwnProperty.call(updates, 'deletedForEveryone')) {
-      patch.deleted_at = next.deletedForEveryone ? new Date().toISOString() : null;
-    }
 
     // Reactions, favorites, pins, per-user deletion, and read status have no columns in this schema.
     if (Object.keys(patch).length) {
@@ -2358,8 +2627,12 @@
           return null;
         }
       }
-      const deleted = await updateMessage(messageId, { deletedForEveryone: true });
-      if (!deleted) {
+      const { data: deletionResult, error: deletionError } = await window.supabaseClient.rpc(
+        'delete_message_for_everyone',
+        { p_conversation_id: context.conversationId, p_message_id: String(messageId) }
+      );
+      if (!isCurrentOperation(context) || deletionError || deletionResult !== true) {
+        if (deletionError) console.error('Server refused global message deletion:', deletionError);
         if (target) await removeStorageCleanupTask(context, messageId);
         return null;
       }
@@ -2404,7 +2677,12 @@
       if (target) {
         await flushStorageCleanupQueue(context);
       }
-      return deleted;
+      state.messages = state.messages.map(item => String(item.id) === String(messageId)
+        ? { ...item, deletedForEveryone: true } : item);
+      notifyListeners();
+      await cacheMessages(context.userId, context.conversationId, state.messages, context);
+      if (!isCurrentOperation(context)) return null;
+      return state.messages.find(item => String(item.id) === String(messageId));
     }
     const context = captureOperationContext();
     if (!messageId || !context.userId || !context.conversationId || !state.ready) return null;
@@ -2500,8 +2778,12 @@
       state.messages = [];
       state.ready = false;
       state.conversationActive = false;
+      state.conversationPurging = false;
+      state.deletionRequests = [];
+      state.lastCompletedDeletionId = null;
       incomingReceiptStates.clear();
       notifyListeners();
+      notifyDeletionRequestListeners(state.deletionRequests);
     }
     state.userId = userId;
 
@@ -2609,6 +2891,9 @@
           operationVersion += 1;
           state.conversationId = resolvedConversationId;
           state.conversationActive = false;
+          state.conversationPurging = false;
+          state.deletionRequests = [];
+          state.lastCompletedDeletionId = null;
           incomingReceiptStates.clear();
           state.messages = [];
           state.ready = false;
@@ -2620,11 +2905,16 @@
           }
           notifyListeners();
         }
+        state.lastCompletedDeletionId = cachedContext?.conversationId === resolvedConversationId
+          ? cachedContext.lastCompletedDeletionId || null
+          : null;
         if (!state.offlineReadOnly) {
           await cacheConversation(userId, state.coupleId, resolvedConversationId, captureOperationContext());
           if (generation !== initializationGeneration) return;
         }
 
+        await loadConversationDeletionRequests(captureOperationContext());
+        if (generation !== initializationGeneration) return;
         const loaded = await loadMessages(generation, { allowReadOnlyRecovery: wasReadOnly });
         if (generation !== initializationGeneration) return;
         if (!loaded) throw new Error('Message loading was cancelled before completion.');
@@ -2707,12 +2997,17 @@
     updateMessage,
     addReaction,
     deleteMessage,
+    getGlobalDeleteEligibleMessageIds,
+    requestConversationDeletion,
+    respondToConversationDeletion,
+    loadConversationDeletionRequests,
+    onConversationDeletionRequestsUpdated,
     getMessages,
     getMessage,
     onMessagesUpdated,
     setConversationActive,
     markMessagesSeen,
     importMessages,
-    getState: () => ({ ...state })
+    getState: () => ({ ...state, deletionRequests: state.deletionRequests.map(request => ({ ...request })) })
   };
 })(window);

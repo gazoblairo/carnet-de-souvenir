@@ -2919,6 +2919,9 @@ function initMessageSettingsPanel() {
   const search = document.getElementById('settingsConversationSearch');
   const legacySearch = document.getElementById('messageSearch');
   const closeButton = document.getElementById('messagesSettingsClose');
+  const deletionRequestButton = document.getElementById('requestConversationDeletion');
+  const deletionConfirmDialog = document.getElementById('conversationDeletionConfirmDialog');
+  const deletionStatus = document.getElementById('conversationDeletionStatus');
   const summary = details.querySelector(':scope > summary');
   const panel = details.querySelector('.messages-settings-panel');
   const chatHeader = details.closest('.messages-chat-header');
@@ -2941,6 +2944,59 @@ function initMessageSettingsPanel() {
     details.open = true;
     updateMessageSettingsSummary();
   };
+
+  const updateConversationDeletionStatus = requests => {
+    if (!deletionStatus || !deletionRequestButton) return;
+    const pending = requests.find(request => request.status === 'pending');
+    const latest = requests[0];
+    deletionRequestButton.disabled = Boolean(pending || requests.some(request => request.status === 'purging'));
+    deletionStatus.hidden = !latest;
+    if (!latest) return;
+    if (latest.status === 'pending') {
+      const expiry = formatConversationDeletionExpiry(latest.expires_at);
+      deletionStatus.textContent = `${window.I18n?.t('chat.deleteConversationPending') || 'Demande envoyée.'}${expiry ? ` Expire dans ${expiry}.` : ''}`;
+    } else if (latest.status === 'accepted') {
+      deletionStatus.textContent = window.I18n?.t('chat.deleteConversationAccepted') || 'La messagerie a été supprimée pour les deux partenaires.';
+    } else if (latest.status === 'rejected') {
+      deletionStatus.textContent = window.I18n?.t('chat.deleteConversationRejected') || 'La suppression a été refusée. Aucun contenu n’a été supprimé.';
+    } else if (latest.status === 'expired') {
+      deletionStatus.textContent = window.I18n?.t('chat.deleteConversationExpired') || 'La demande a expiré. Aucun contenu n’a été supprimé.';
+    } else {
+      deletionStatus.textContent = '';
+      deletionStatus.hidden = true;
+    }
+  };
+
+  deletionRequestButton?.addEventListener('click', () => {
+    if (!window.MessageModule?.getState?.()?.ready || window.MessageModule.getState().conversationPurging) {
+      showToast(window.I18n?.t('chat.deleteConversationUnavailable') || 'La suppression complète est indisponible.');
+      return;
+    }
+    if (!deletionConfirmDialog?.open) deletionConfirmDialog?.showModal();
+  });
+  document.getElementById('closeConversationDeletionConfirm')?.addEventListener('click', () => deletionConfirmDialog?.close());
+  document.getElementById('cancelConversationDeletion')?.addEventListener('click', () => deletionConfirmDialog?.close());
+  deletionConfirmDialog?.addEventListener('click', event => {
+    if (event.target === deletionConfirmDialog) deletionConfirmDialog.close();
+  });
+  document.getElementById('confirmConversationDeletion')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await window.MessageModule?.requestConversationDeletion?.();
+      deletionConfirmDialog?.close();
+    } catch (error) {
+      console.error('Conversation deletion request failed:', error);
+      const detail = typeof error?.message === 'string' && error.message !== '[object Object]'
+        ? ` ${error.message}`
+        : '';
+      showToast(`${window.I18n?.t('chat.deleteConversationFailed') || 'La demande n’a pas pu être enregistrée.'}${detail}`);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  window.MessageModule?.onConversationDeletionRequestsUpdated?.(updateConversationDeletionStatus);
+  updateConversationDeletionStatus(window.MessageModule?.getState?.()?.deletionRequests || []);
 
   chatHeader?.addEventListener('click', event => {
     if (event.target.closest('.messages-chat-avatar, .messages-settings-menu, .messages-call-menu, button, a, input, select, textarea')) return;
@@ -4056,10 +4112,13 @@ function toggleMessageSelection(messageId) {
 function canDeleteMessageForEveryone(message) {
   const hasRemoteStorageReference = Boolean(message?.metadata?.bucket || message?.metadata?.path);
   const hasSupportedStorageCleanup = ['image', 'music', 'sticker', 'video'].includes(message?.type);
+  const createdAt = Number(message?.createdAt);
+  const withinDeleteWindow = Number.isFinite(createdAt) && Date.now() - createdAt < 24 * 60 * 60 * 1000;
   return message?.sender === 'me'
     && (!message.deliveryState || message.deliveryState === 'sent')
     && !message.deletedForMe
     && !message.deletedForEveryone
+    && withinDeleteWindow
     && (!hasRemoteStorageReference || hasSupportedStorageCleanup);
 }
 
@@ -4268,6 +4327,14 @@ async function handleMessageAction(action, messageId, reaction = null) {
     }
     showToast(window.I18n?.t('chat.deletedForEveryone') || 'Supprimé pour tout le monde');
   }
+}
+
+function formatConversationDeletionExpiry(expiresAt) {
+  const timestamp = Date.parse(expiresAt || '');
+  if (!Number.isFinite(timestamp)) return '';
+  const minutes = Math.max(0, Math.ceil((timestamp - Date.now()) / 60000));
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.ceil(minutes / 60)} h`;
 }
 
 function triggerMessageHeartBurst() {
@@ -5087,10 +5154,39 @@ function initMessageProfilePhotos() {
 
 function canUseComposerGesture(composer, lastKeyboardActivity, now, isComposing) {
   return Boolean(composer)
+    && !composer.disabled
+    && !composer.readOnly
     && !isComposing
     && composer.value.length === 0
     && composer.selectionStart === composer.selectionEnd
     && (!lastKeyboardActivity || now - lastKeyboardActivity > 900);
+}
+
+function setComposerQuickActionMenuOpen(composerArea, controls, menu, isOpen) {
+  if (!composerArea || !controls || !menu) return false;
+  composerArea.classList.toggle('has-quick-actions', isOpen);
+  menu.classList.remove('is-closing');
+  menu.hidden = !isOpen;
+  controls.toggleAttribute('inert', isOpen);
+  menu.toggleAttribute('inert', !isOpen);
+  menu.setAttribute('aria-hidden', String(!isOpen));
+  return true;
+}
+
+function insertTextAtComposerSelection(composer, text) {
+  if (!composer || typeof text !== 'string' || text.length === 0) return false;
+  const valueLength = composer.value.length;
+  const start = Math.min(valueLength, Math.max(0, Number.isInteger(composer.selectionStart) ? composer.selectionStart : valueLength));
+  const end = Math.min(valueLength, Math.max(start, Number.isInteger(composer.selectionEnd) ? composer.selectionEnd : start));
+  composer.setRangeText(text, start, end, 'end');
+  composer.dispatchEvent(new Event('input', { bubbles: true }));
+  composer.focus({ preventScroll: true });
+  return true;
+}
+
+function readComposerClipboardText(clipboard) {
+  if (typeof clipboard?.readText !== 'function') throw new Error('Clipboard text reading is unavailable.');
+  return clipboard.readText();
 }
 
 function bindMessageAttachmentAction(button, action) {
@@ -5188,6 +5284,11 @@ async function initMessages() {
   const btn = document.getElementById('messageSendBtn');
   const search = document.getElementById('messageSearch');
   const composer = document.getElementById('messageComposer');
+  const composerArea = composer?.closest('.composer-area');
+  const composerControls = document.getElementById('composerControls');
+  const composerQuickMenu = document.getElementById('composerQuickMenu');
+  const composerPasteButton = document.getElementById('composerPasteButton');
+  const composerStickersButton = document.getElementById('composerStickersButton');
   const emojiButtons = document.querySelectorAll('.message-quick-reaction');
   const thread = document.getElementById('modernMessagesList');
   const selectionToolbar = document.getElementById('messageSelectionToolbar');
@@ -5252,6 +5353,10 @@ async function initMessages() {
   const messageDeleteGlobalUnavailable = document.getElementById('messageDeleteGlobalUnavailable');
   const messageDeleteLocalDescription = document.getElementById('messageDeleteLocalDescription');
   const messageDeleteEveryoneChoice = messageDeleteDialog?.querySelector('[data-message-delete-choice="everyone"]');
+  const incomingConversationDeletionDialog = document.getElementById('incomingConversationDeletionDialog');
+  const incomingConversationDeletionExpiry = document.getElementById('incomingConversationDeletionExpiry');
+  let activeIncomingDeletionRequestId = null;
+  const notifiedConversationDeletionRequests = new Set();
   let mediaDrafts = [];
   let pendingDeletionIds = [];
   let messageDeletionInProgress = false;
@@ -5403,14 +5508,20 @@ async function initMessages() {
     const canDeleteEveryone = moduleReady && selected.every(canDeleteMessageForEveryone);
     const hasUnsupportedStorage = selected.some(message => Boolean(message.metadata?.bucket || message.metadata?.path)
       && !['image', 'music', 'sticker', 'video'].includes(message.type));
-    if (messageDeleteEveryoneChoice) messageDeleteEveryoneChoice.disabled = !canDeleteEveryone;
+    if (messageDeleteEveryoneChoice) {
+      messageDeleteEveryoneChoice.disabled = !canDeleteEveryone;
+      messageDeleteEveryoneChoice.hidden = !canDeleteEveryone;
+    }
     if (messageDeleteGlobalUnavailable) {
       messageDeleteGlobalUnavailable.hidden = canDeleteEveryone;
       messageDeleteGlobalUnavailable.textContent = !moduleReady
         ? 'La suppression globale nécessite une connexion active au service de messagerie.'
         : hasUnsupportedStorage
           ? 'Le fichier joint n’a pas de référence de stockage prise en charge pour un nettoyage distant sûr.'
-          : 'Seuls vos messages déjà envoyés et confirmés peuvent être supprimés pour tout le monde.';
+          : selected.some(message => Number.isFinite(Number(message.createdAt))
+            && Date.now() - Number(message.createdAt) >= 24 * 60 * 60 * 1000)
+            ? 'La suppression pour tout le monde n’est disponible que pendant 24 heures après l’envoi.'
+            : 'Seuls vos messages déjà envoyés et confirmés peuvent être supprimés pour tout le monde.';
     }
     showMessageDeleteChoices();
     if (!messageDeleteDialog.open) messageDeleteDialog.showModal();
@@ -5430,6 +5541,22 @@ async function initMessages() {
       showMessageDeleteChoices();
       openMessageDeleteDialog();
       return;
+    }
+    if (forEveryone) {
+      try {
+        const eligibleIds = await window.MessageModule?.getGlobalDeleteEligibleMessageIds?.(ids);
+        if (!Array.isArray(eligibleIds) || eligibleIds.length !== ids.length
+          || eligibleIds.some(id => !ids.includes(String(id)))) {
+          showToast('La limite de 24 heures a été vérifiée par le serveur. Certains messages ne peuvent plus être supprimés pour tout le monde.');
+          showMessageDeleteChoices();
+          openMessageDeleteDialog();
+          return;
+        }
+      } catch (error) {
+        console.error('Server-side message deletion eligibility failed:', error);
+        showToast('La limite de 24 heures n’a pas pu être vérifiée. Aucun message n’a été supprimé.');
+        return;
+      }
     }
     if (!window.MessageModule?.getState?.()?.ready || !window.MessageModule?.deleteMessage) {
       showToast('La suppression est indisponible tant que la messagerie n’est pas prête.');
@@ -6440,6 +6567,7 @@ async function initMessages() {
   let composerIsComposing = false;
   let composerPress = null;
   let composerLongPressTimer = null;
+  let composerQuickMenuCloseTimer = null;
   let composerClickSuppressionUntil = 0;
   let lastCameraGestureAt = 0;
   const composerTapState = { count: 0, startedAt: 0, lastAt: 0, lastX: 0, lastY: 0, pointerType: '' };
@@ -6467,17 +6595,87 @@ async function initMessages() {
     return press.currentX >= rect.left && press.currentX <= rect.right
       && press.currentY >= rect.top && press.currentY <= rect.bottom;
   };
-  const openComposerStickerPicker = () => {
-    if (!composerPress || composerPress.moved || composerPress.longPressTriggered
-      || !isComposerPointInside(composerPress)
-      || !canUseComposerGesture(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)) return;
-    composerPress.longPressTriggered = true;
+  const closeComposerQuickMenu = (animate = false) => {
+    if (!composerQuickMenu || composerQuickMenu.hidden) return;
+    if (composerQuickMenuCloseTimer) {
+      window.clearTimeout(composerQuickMenuCloseTimer);
+      composerQuickMenuCloseTimer = null;
+    }
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) animate = false;
+    if (!animate) {
+      setComposerQuickActionMenuOpen(composerArea, composerControls, composerQuickMenu, false);
+      return;
+    }
+    composerQuickMenu.classList.add('is-closing');
+    composerQuickMenu.toggleAttribute('inert', true);
+    composerQuickMenu.setAttribute('aria-hidden', 'true');
+    composerQuickMenuCloseTimer = window.setTimeout(() => {
+      composerQuickMenuCloseTimer = null;
+      setComposerQuickActionMenuOpen(composerArea, composerControls, composerQuickMenu, false);
+    }, 160);
+  };
+  const openComposerQuickMenu = () => {
+    const press = composerPress;
+    if (!press || press.moved || press.longPressTriggered) return;
+    if (!composerQuickMenu || !composerArea || !composerControls) {
+      console.error('The message composer quick-action menu is unavailable.');
+      return;
+    }
+    if (!composerQuickMenu.hidden
+      || !isComposerPointInside(press)
+      || !canUseComposerGesture(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)
+      || (voiceRecordingPanel && !voiceRecordingPanel.hidden)
+      || (mediaDraftPanel && !mediaDraftPanel.hidden)) return;
+    if (!setComposerQuickActionMenuOpen(composerArea, composerControls, composerQuickMenu, true)) {
+      console.error('The message composer quick-action menu is unavailable.');
+      return;
+    }
+    press.longPressTriggered = true;
     composerClickSuppressionUntil = Date.now() + 700;
     resetComposerTaps();
+    clearComposerLongPress();
     composer.blur();
-    const stickerTrigger = document.getElementById('chooseMessageStickers');
-    if (stickerTrigger) stickerTrigger.click();
-    else showToast('Le sélecteur de stickers n’est pas disponible.');
+    composerQuickMenu.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+  };
+  const showClipboardUnavailable = () => {
+    composer?.focus({ preventScroll: true });
+    showToast(window.I18n?.t?.('chat.clipboardUnavailable')
+      || 'Le collage direct est indisponible. Utilisez l’icône Presse-papiers de Gboard ou le raccourci Coller du clavier.');
+  };
+  const pasteFromComposerClipboard = async () => {
+    let clipboardRead;
+    try {
+      clipboardRead = readComposerClipboardText(navigator.clipboard);
+    } catch (error) {
+      closeComposerQuickMenu();
+      console.warn('Cannot access the clipboard for message paste:', error);
+      showClipboardUnavailable();
+      return;
+    }
+
+    closeComposerQuickMenu();
+    let text;
+    try {
+      text = await clipboardRead;
+    } catch (error) {
+      console.warn('Cannot read clipboard text for message paste:', error);
+      showClipboardUnavailable();
+      return;
+    }
+    if (typeof text !== 'string') {
+      console.error('The clipboard returned a non-text value for message paste.');
+      showClipboardUnavailable();
+      return;
+    }
+    if (text.length === 0) {
+      composer?.focus({ preventScroll: true });
+      showToast(window.I18n?.t?.('chat.clipboardEmpty') || 'Aucun texte à coller dans le presse-papiers.');
+      return;
+    }
+    if (!insertTextAtComposerSelection(composer, text)) {
+      console.error('Clipboard text could not be inserted into the message composer.');
+      showClipboardUnavailable();
+    }
   };
 
   if (composer) {
@@ -6506,7 +6704,7 @@ async function initMessages() {
       composerPress = press;
       if (!canUseComposerGesture(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)) return;
       composerLongPressTimer = window.setTimeout(() => {
-        if (composerPress === press) openComposerStickerPicker();
+        if (composerPress === press) openComposerQuickMenu();
       }, 540);
     });
     document.addEventListener('pointermove', event => {
@@ -6548,10 +6746,14 @@ async function initMessages() {
       resetComposerTaps();
     }, true);
     composer.addEventListener('contextmenu', event => {
+      if (composerQuickMenu && !composerQuickMenu.hidden) {
+        event.preventDefault();
+        return;
+      }
       if (!composerPress || composerPress.pointerType === 'mouse') return;
       if (!canUseComposerGesture(composer, lastComposerKeyboardActivity, Date.now(), composerIsComposing)) return;
-      event.preventDefault();
-      openComposerStickerPicker();
+      openComposerQuickMenu();
+      if (composerPress?.longPressTriggered) event.preventDefault();
     });
     composer.addEventListener('click', event => {
       if (Date.now() < composerClickSuppressionUntil) {
@@ -6563,6 +6765,7 @@ async function initMessages() {
     composer.addEventListener('compositionstart', () => {
       composerIsComposing = true;
       clearComposerLongPress();
+      closeComposerQuickMenu();
     });
     composer.addEventListener('compositionend', () => { composerIsComposing = false; });
     composer.addEventListener('keydown', async (event) => {
@@ -6578,11 +6781,38 @@ async function initMessages() {
         }
       }
     });
-    composer.addEventListener('input', () => { resizeMessageComposer(composer); updateVoiceButton(); });
+    composer.addEventListener('input', () => {
+      if (composer.value.length > 0) closeComposerQuickMenu();
+      resizeMessageComposer(composer);
+      updateVoiceButton();
+    });
     composer.addEventListener('focus', () => {
       requestAnimationFrame(() => composer.scrollIntoView({ block: 'nearest' }));
     });
   }
+  composerPasteButton?.addEventListener('click', () => { void pasteFromComposerClipboard(); });
+  composerStickersButton?.addEventListener('click', () => {
+    closeComposerQuickMenu();
+    const stickerTrigger = document.getElementById('chooseMessageStickers');
+    if (stickerTrigger) {
+      stickerTrigger.click();
+    } else {
+      console.error('The message sticker picker trigger is unavailable.');
+      showToast(window.I18n?.t?.('chat.stickersUnavailable') || 'Le sélecteur de stickers est indisponible.');
+    }
+  });
+  composerQuickMenu?.addEventListener('click', event => {
+    if (event.target === composerQuickMenu) closeComposerQuickMenu(true);
+  });
+  composerQuickMenu?.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    closeComposerQuickMenu(true);
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!composerQuickMenu || composerQuickMenu.hidden || composerQuickMenu.contains(event.target)) return;
+    closeComposerQuickMenu(true);
+  }, true);
   updateVoiceButton();
 
   const updateMessagesViewportHeight = () => {
@@ -6678,6 +6908,63 @@ async function initMessages() {
     if (messageDeletionInProgress) return;
     pendingDeletionIds = [];
     showMessageDeleteChoices();
+  });
+
+  const updateIncomingConversationDeletionRequest = requests => {
+    const state = window.MessageModule?.getState?.();
+    const pending = (requests || []).find(request => request.status === 'pending'
+      && request.recipient_id === state?.userId);
+    if (!pending) {
+      if (incomingConversationDeletionDialog?.open) incomingConversationDeletionDialog.close();
+      activeIncomingDeletionRequestId = null;
+      return;
+    }
+    activeIncomingDeletionRequestId = String(pending.id);
+    if (!notifiedConversationDeletionRequests.has(activeIncomingDeletionRequestId)) {
+      notifiedConversationDeletionRequests.add(activeIncomingDeletionRequestId);
+      void window.NotificationCenter?.showConversationDeletionRequest?.(pending);
+    }
+    if (incomingConversationDeletionExpiry) {
+      const expiry = formatConversationDeletionExpiry(pending.expires_at);
+      incomingConversationDeletionExpiry.textContent = expiry
+        ? `${window.I18n?.t('chat.deleteConversationConfirmWarning') || 'Aucun contenu ne sera supprimé avant ton accord.'} Expire dans ${expiry}.`
+        : window.I18n?.t('chat.deleteConversationConfirmWarning') || 'Aucun contenu ne sera supprimé avant ton accord.';
+    }
+    if (!incomingConversationDeletionDialog?.open) incomingConversationDeletionDialog.showModal();
+  };
+  window.MessageModule?.onConversationDeletionRequestsUpdated?.(updateIncomingConversationDeletionRequest);
+  updateIncomingConversationDeletionRequest(window.MessageModule?.getState?.()?.deletionRequests || []);
+
+  const respondToIncomingConversationDeletion = async accept => {
+    if (!activeIncomingDeletionRequestId) return;
+    const requestId = activeIncomingDeletionRequestId;
+    const buttons = incomingConversationDeletionDialog?.querySelectorAll('button') || [];
+    buttons.forEach(button => { button.disabled = true; });
+    try {
+      await window.MessageModule?.respondToConversationDeletion?.(requestId, accept);
+      incomingConversationDeletionDialog?.close();
+      showToast(accept
+        ? window.I18n?.t('chat.deleteConversationAccepted') || 'La messagerie a été supprimée pour les deux partenaires.'
+        : window.I18n?.t('chat.deleteConversationRejected') || 'La suppression a été refusée. Aucun contenu n’a été supprimé.');
+    } catch (error) {
+      console.error('Conversation deletion response failed:', error);
+      showToast(window.I18n?.t('chat.deleteConversationFailed') || 'La réponse n’a pas pu être enregistrée.');
+    } finally {
+      buttons.forEach(button => { button.disabled = false; });
+    }
+  };
+  document.getElementById('acceptConversationDeletion')?.addEventListener('click', () => {
+    void respondToIncomingConversationDeletion(true);
+  });
+  document.getElementById('rejectConversationDeletion')?.addEventListener('click', () => {
+    void respondToIncomingConversationDeletion(false);
+  });
+  window.addEventListener('message', event => {
+    if (event.origin !== window.location.origin || event.data?.type !== 'conversation-deletion-response') return;
+    const requestId = String(event.data.requestId || '');
+    if (!requestId) return;
+    activeIncomingDeletionRequestId = requestId;
+    void respondToIncomingConversationDeletion(event.data.accept === true);
   });
 
   if (selectionToolbar) {
@@ -7921,9 +8208,29 @@ function updateSmartNavigation(activeSection = getAppCurrentSection()) {
 function updateNavMenuForActiveSection() {
   const activeSection = getAppCurrentSection();
   document.querySelectorAll('#navLinks a.nav-link[data-section]').forEach(link => {
-    const item = link.closest('li');
-    if (item) item.hidden = link.dataset.section === activeSection;
+    if (link.dataset.section === activeSection) {
+      link.setAttribute('aria-current', 'page');
+    } else {
+      link.removeAttribute('aria-current');
+    }
   });
+}
+
+function setNavDrawerOpen(isOpen) {
+  const navDrawer = document.getElementById('navDrawer');
+  const navLinks = document.getElementById('navLinks');
+  const navToggle = document.getElementById('navToggle');
+  const navBackdrop = document.getElementById('navBackdrop');
+
+  navDrawer?.toggleAttribute('inert', !isOpen);
+  navDrawer?.setAttribute('aria-hidden', String(!isOpen));
+  navLinks?.classList.toggle('open', isOpen);
+  navLinks?.toggleAttribute('inert', !isOpen);
+  navLinks?.setAttribute('aria-hidden', String(!isOpen));
+  navToggle?.setAttribute('aria-expanded', String(isOpen));
+  navBackdrop?.classList.toggle('open', isOpen);
+  navBackdrop?.toggleAttribute('inert', !isOpen);
+  navBackdrop?.setAttribute('aria-hidden', String(!isOpen));
 }
 
 function getOpenBackSurface() {
@@ -7998,8 +8305,7 @@ function closeTopmostBackSurface() {
   } else if (surface.type === 'settings-category') {
     closeSettingsCategoryPage();
   } else {
-    surface.element.classList.remove('open');
-    document.getElementById('navToggle')?.setAttribute('aria-expanded', 'false');
+    setNavDrawerOpen(false);
   }
 
   return true;
@@ -8033,9 +8339,7 @@ function setAppActiveSection(target) {
     }));
   }
 
-  const navLinks = document.getElementById('navLinks');
-  navLinks?.classList.remove('open');
-  document.getElementById('navToggle')?.setAttribute('aria-expanded', 'false');
+  setNavDrawerOpen(false);
   updateAllMediaSelectionUI();
 }
 
@@ -8224,7 +8528,9 @@ function initNavigation() {
   const links = document.querySelectorAll('.nav-link');
   const navLinks = document.getElementById('navLinks');
   const navToggle = document.getElementById('navToggle');
+  const navBackdrop = document.getElementById('navBackdrop');
   appBackSentinelActive = !!history.state?.[APP_BACK_SENTINEL_KEY];
+  setNavDrawerOpen(false);
   updateNavMenuForActiveSection();
   updateSmartNavigation();
   window.addEventListener('carnet:languagechange', () => updateSmartNavigation());
@@ -8287,17 +8593,19 @@ function initNavigation() {
   });
 
   navToggle?.addEventListener('click', () => {
-    const isOpen = navLinks.classList.toggle('open');
-    navToggle.setAttribute('aria-expanded', isOpen);
+    setNavDrawerOpen(!navLinks?.classList.contains('open'));
+  });
+  navBackdrop?.addEventListener('click', () => {
+    setNavDrawerOpen(false);
+    navToggle?.focus();
   });
 
   document.addEventListener('keydown', resumeAppBackNavigation);
   document.addEventListener('pointerdown', event => {
     resumeAppBackNavigation();
     if (!navLinks?.classList.contains('open')) return;
-    if (navLinks.contains(event.target) || navToggle?.contains(event.target)) return;
-    navLinks.classList.remove('open');
-    navToggle?.setAttribute('aria-expanded', 'false');
+    if (navLinks.contains(event.target) || navToggle?.contains(event.target) || navBackdrop?.contains(event.target)) return;
+    setNavDrawerOpen(false);
   });
 }
 

@@ -37,6 +37,8 @@ function createHarness(seedPreferences = {}) {
   const storage = new Map();
   storage.set('carnet_notification_preferences:A1B2', JSON.stringify(seedPreferences));
   const notifications = [];
+  const soundCalls = [];
+  const audioSources = [];
   const document = {
     getElementById(id) { return elements.get(id) || makeElement(id); },
     querySelector(selector) {
@@ -60,6 +62,10 @@ function createHarness(seedPreferences = {}) {
     isSecureContext: true,
     Notification: { permission: 'granted' },
     navigator: { vibrate: () => true, serviceWorker: { getRegistration: async () => ({ showNotification: async (...args) => notifications.push(args) }) } },
+    Audio: class {
+      constructor(source) { this.source = source; this.volume = 1; }
+      play() { audioSources.push(this.source); return Promise.resolve(); }
+    },
     addEventListener() {},
     showToast() {},
     I18n: { t: key => key },
@@ -69,7 +75,7 @@ function createHarness(seedPreferences = {}) {
   vm.runInNewContext(source, { window, document, console, FileReader: class {} });
   let observer;
   window.NotificationCenter.initialize({ getMessages: () => [], onMessagesUpdated: callback => { observer = callback; } });
-  return { elements, types, exceptions, storage, notifications, observer };
+  return { elements, types, exceptions, storage, notifications, soundCalls, audioSources, window, observer };
 }
 
 test('les préférences de notifications texte, vocal et média s’enregistrent par profil et déclenchent les canaux choisis', async () => {
@@ -106,4 +112,24 @@ test('les messages texte reçus restent notifiables après activation et le cont
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0][1].body, 'notification.genericBody');
+});
+
+test('le mode par type utilise CarnetSounds et le son personnalisé reste un choix effectif', async () => {
+  const byType = createHarness({ enabled: true, sound: 'soft' });
+  byType.window.CarnetSounds = { play: async category => byType.soundCalls.push(category) };
+  byType.observer([{ id: 'typed-sound', sender: 'partner', type: 'text', text: 'Bonjour' }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(byType.soundCalls, ['messages']);
+  assert.deepEqual(byType.audioSources, []);
+
+  const custom = createHarness({
+    enabled: true,
+    sound: 'custom',
+    customSound: { name: 'Mon son', dataUrl: 'data:audio/wav;base64,AA==' }
+  });
+  custom.window.CarnetSounds = { play: async category => custom.soundCalls.push(category) };
+  custom.observer([{ id: 'custom-sound', sender: 'partner', type: 'text', text: 'Bonjour' }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(custom.audioSources, ['data:audio/wav;base64,AA==']);
+  assert.deepEqual(custom.soundCalls, []);
 });

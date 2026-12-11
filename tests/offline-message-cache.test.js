@@ -244,7 +244,8 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
   messagesError = null, messagesByUser = {}, deferredInsert = null, deferredUpdate = null,
   deferredMessages = null, insertHandler = null, conversationIds = {}, remoteRowsById = new Map(),
   storageUploadHandler = null, storageDownloadHandler = null, storageRemoveHandler = null, tusUploadHandler = null,
-  receiptRows = [], receiptSelectError = null, receiptRpcHandler = null }) {
+  receiptRows = [], receiptSelectError = null, receiptRpcHandler = null, deletionRpcHandler = null,
+  conversationDeletionRows = [] }) {
   const elements = new Map();
   const documentReadyCallbacks = [];
   const windowListeners = new Map();
@@ -265,6 +266,7 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
   let firstDeferredInsert = deferredInsert;
   const insertedRows = [];
   const messageReceiptRows = structuredClone(receiptRows);
+  const conversationDeletionRequests = structuredClone(conversationDeletionRows);
   const receiptRpcCalls = [];
   const storedMedia = new Map();
   const storageUploads = [];
@@ -320,6 +322,23 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
     async rpc(name, args) {
       receiptRpcCalls.push({ name, args: structuredClone(args) });
       if (receiptRpcHandler) return receiptRpcHandler(name, args, messageReceiptRows, currentSession, messagesByUser);
+      if (deletionRpcHandler && ['get_messages_deletable_for_everyone', 'delete_message_for_everyone'].includes(name)) {
+        return deletionRpcHandler(name, args, remoteRowsById, currentSession);
+      }
+      if (deletionRpcHandler && ['request_conversation_deletion', 'respond_to_conversation_deletion'].includes(name)) {
+        return deletionRpcHandler(name, args, conversationDeletionRequests, currentSession);
+      }
+      if (name === 'get_messages_deletable_for_everyone') {
+        return { data: args.p_message_ids, error: null };
+      }
+      if (name === 'delete_message_for_everyone') {
+        const row = remoteRowsById.get(args.p_message_id);
+        if (!row || row.conversation_id !== args.p_conversation_id || row.sender_id !== currentSession?.user?.id) {
+          return { data: false, error: null };
+        }
+        row.deleted_at = new Date().toISOString();
+        return { data: true, error: null };
+      }
       if (name !== 'record_message_receipts') return { data: null, error: { code: 'PGRST202', message: `function ${name} does not exist` } };
       const readerId = currentSession?.user?.id;
       const messageRows = [
@@ -408,6 +427,7 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
         is(column, value) { query.filters[`is:${column}`] = value; return query; },
         limit(value) { query.limit = value; return query; },
         order() {
+          if (table === 'conversation_deletion_requests') return query;
           if (firstDeferredMessages) {
             const pending = firstDeferredMessages;
             firstDeferredMessages = null;
@@ -428,6 +448,11 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
           return Promise.resolve({ data, error: null });
         },
         then(resolve, reject) {
+          if (table === 'conversation_deletion_requests') {
+            const rows = conversationDeletionRequests.filter(row =>
+              Object.entries(query.filters).every(([key, value]) => row[key] === value));
+            return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
+          }
           if (table === 'message_receipts') {
             const result = receiptSelectError
               ? { data: null, error: receiptSelectError }
@@ -574,6 +599,7 @@ function makeApp({ database, storage = new Map(), online, session, getSessionErr
     signedMediaUrls,
     storageRemovals,
     messageReceiptRows,
+    conversationDeletionRequests,
     receiptRpcCalls,
     realtime(payload) { return window.RealtimeModule.fire(payload); },
     receiptRealtime(payload) { return receiptRealtimeCallback?.(payload); },
@@ -608,6 +634,210 @@ async function seedAccount(database, storage, userId) {
   assert.equal(app.window.localStorage.getItem(CACHE_USER_ID_KEY), userId);
   return app;
 }
+
+function deletionRequestFixture(overrides = {}) {
+  return {
+    id: '11111111-1111-4111-8111-111111111111',
+    conversation_id: 'conversation-user-a',
+    requester_id: 'user-a',
+    recipient_id: 'user-b',
+    status: 'pending',
+    created_at: '2026-12-10T12:00:00.000Z',
+    expires_at: '2026-12-11T12:00:00.000Z',
+    responded_at: null,
+    completed_at: null,
+    ...overrides
+  };
+}
+
+test('une demande de suppression valide est envoyée et reste en attente', async () => {
+  const request = deletionRequestFixture();
+  let requestCalls = 0;
+  const app = makeApp({
+    database: makePersistentIndexedDB(),
+    online: true,
+    session: makeSession('user-a'),
+    conversationIds: { 'user-a': request.conversation_id },
+    deletionRpcHandler(name, args, rows, session) {
+      if (name !== 'request_conversation_deletion') throw new Error(`RPC inattendue: ${name}`);
+      requestCalls += 1;
+      assert.equal(args.p_conversation_id, request.conversation_id);
+      assert.equal(session.user.id, request.requester_id);
+      rows.push({ ...request });
+      return { data: { ...request }, error: null };
+    }
+  });
+  app.domReady();
+  await app.window.MessageModule.initialize();
+  await settle();
+
+  const sent = await app.window.MessageModule.requestConversationDeletion();
+  assert.equal(requestCalls, 1);
+  assert.equal(sent.status, 'pending');
+  assert.equal(app.window.MessageModule.getState().deletionRequests[0].id, request.id);
+  assert.equal(app.window.MessageModule.getState().conversationPurging, false);
+});
+
+test('une erreur RPC ou une réponse invalide ne crée aucune demande locale', async () => {
+  const app = makeApp({
+    database: makePersistentIndexedDB(),
+    online: true,
+    session: makeSession('user-a'),
+    deletionRpcHandler(name) {
+      if (name === 'request_conversation_deletion') {
+        return { data: null, error: { code: '42501', message: 'Conversation unavailable' } };
+      }
+      throw new Error(`RPC inattendue: ${name}`);
+    }
+  });
+  app.domReady();
+  await app.window.MessageModule.initialize();
+  await settle();
+
+  await assert.rejects(
+    () => app.window.MessageModule.requestConversationDeletion(),
+    error => error?.message === 'Conversation unavailable'
+  );
+  assert.deepEqual(app.window.MessageModule.getState().deletionRequests, []);
+});
+
+test('une demande concurrente est refusée par le serveur sans modifier les contenus', async () => {
+  const request = deletionRequestFixture();
+  let requestCalls = 0;
+  const app = makeApp({
+    database: makePersistentIndexedDB(),
+    online: true,
+    session: makeSession('user-a'),
+    conversationIds: { 'user-a': request.conversation_id },
+    messagesByUser: {
+      'user-a': [{
+        id: 'message-kept',
+        conversation_id: request.conversation_id,
+        sender_id: 'user-a',
+        content: 'conservé',
+        message_type: 'text',
+        created_at: '2026-12-10T11:00:00.000Z'
+      }]
+    },
+    deletionRpcHandler(name, args, rows) {
+      if (name !== 'request_conversation_deletion') throw new Error(`RPC inattendue: ${name}`);
+      requestCalls += 1;
+      if (rows.some(row => row.status === 'pending')) {
+        return { data: null, error: { code: '23505', message: 'A deletion request is already pending' } };
+      }
+      rows.push({ ...request });
+      return { data: { ...request }, error: null };
+    }
+  });
+  app.domReady();
+  await app.window.MessageModule.initialize();
+  await settle();
+
+  await app.window.MessageModule.requestConversationDeletion();
+  await assert.rejects(
+    () => app.window.MessageModule.requestConversationDeletion(),
+    error => error?.message === 'A deletion request is already pending'
+  );
+  assert.equal(requestCalls, 2);
+  assert.equal(app.window.MessageModule.getMessages().length, 1);
+  assert.equal(app.window.MessageModule.getMessage('message-kept').deletedForEveryone, false);
+});
+
+test('le partenaire reçoit une demande et peut accepter ou refuser sans supprimer avant l’accord', async () => {
+  const request = deletionRequestFixture();
+  const app = makeApp({
+    database: makePersistentIndexedDB(),
+    online: true,
+    session: makeSession('user-b'),
+    conversationIds: { 'user-b': request.conversation_id },
+    conversationDeletionRows: [request],
+    deletionRpcHandler(name, args, rows, session) {
+      const current = rows.find(row => row.id === args.p_request_id);
+      if (!current || current.recipient_id !== session.user.id) {
+        return { data: null, error: { code: '42501', message: 'Only the recipient can respond' } };
+      }
+      current.status = args.p_accept ? 'accepted' : 'rejected';
+      current.responded_at = '2026-12-10T12:10:00.000Z';
+      return { data: { ...current }, error: null };
+    }
+  });
+  app.domReady();
+  await app.window.MessageModule.initialize();
+  await settle();
+
+  assert.equal(app.window.MessageModule.getState().deletionRequests[0].status, 'pending');
+  assert.equal(app.window.MessageModule.getState().conversationPurging, false);
+  const refused = await app.window.MessageModule.respondToConversationDeletion(request.id, false);
+  assert.equal(refused.status, 'rejected');
+  assert.equal(app.window.MessageModule.getState().deletionRequests[0].status, 'rejected');
+  assert.equal(app.window.MessageModule.getState().conversationPurging, false);
+});
+
+test('un partenaire non autorisé ne peut pas répondre à une demande', async () => {
+  const request = deletionRequestFixture({ recipient_id: 'user-b' });
+  const app = makeApp({
+    database: makePersistentIndexedDB(),
+    online: true,
+    session: makeSession('user-a'),
+    conversationIds: { 'user-a': request.conversation_id },
+    conversationDeletionRows: [request],
+    deletionRpcHandler(name, args, rows, session) {
+      const current = rows.find(row => row.id === args.p_request_id);
+      if (!current || current.recipient_id !== session.user.id) {
+        return { data: null, error: { code: '42501', message: 'Only the recipient can respond' } };
+      }
+      return { data: current, error: null };
+    }
+  });
+  app.domReady();
+  await app.window.MessageModule.initialize();
+  await settle();
+
+  await assert.rejects(
+    () => app.window.MessageModule.respondToConversationDeletion(request.id, true),
+    error => error?.message === 'Only the recipient can respond'
+  );
+  assert.equal(app.window.MessageModule.getState().deletionRequests[0].status, 'pending');
+});
+
+test('l’acceptation conserve les contenus jusqu’à une purge serveur séparée', async () => {
+  const request = deletionRequestFixture();
+  const app = makeApp({
+    database: makePersistentIndexedDB(),
+    online: true,
+    session: makeSession('user-b'),
+    conversationIds: { 'user-b': request.conversation_id },
+    conversationDeletionRows: [request],
+    messagesByUser: {
+      'user-b': [{
+        id: 'message-kept-after-acceptance',
+        conversation_id: request.conversation_id,
+        sender_id: 'user-a',
+        content: 'toujours présent',
+        message_type: 'text',
+        created_at: '2026-12-10T11:00:00.000Z'
+      }]
+    },
+    deletionRpcHandler(name, args, rows, session) {
+      const current = rows.find(row => row.id === args.p_request_id);
+      if (!current || current.recipient_id !== session.user.id || current.status !== 'pending') {
+        return { data: null, error: { code: 'P0001', message: 'Deletion request is no longer pending' } };
+      }
+      current.status = 'accepted';
+      current.responded_at = '2026-12-10T12:10:00.000Z';
+      return { data: { ...current }, error: null };
+    }
+  });
+  app.domReady();
+  await app.window.MessageModule.initialize();
+  await settle();
+
+  const accepted = await app.window.MessageModule.respondToConversationDeletion(request.id, true);
+  assert.equal(accepted.status, 'accepted');
+  assert.equal(app.window.MessageModule.getState().conversationPurging, false);
+  assert.equal(app.window.MessageModule.getMessages().length, 1);
+  assert.equal(app.window.MessageModule.getMessage('message-kept-after-acceptance').deletedForEveryone, false);
+});
 
 test('démarrage hors ligne après erreur réseau restaure le cache en lecture seule', async () => {
   const database = makePersistentIndexedDB();
@@ -1114,7 +1344,7 @@ test('supprimer pour tout le monde conserve la mise à jour distante existante',
     deleted_at: null
   });
   const deleted = await app.window.MessageModule.deleteMessage(messageId, true);
-  assert.equal(app.counters().updateCalls, 1);
+  assert.equal(app.counters().updateCalls, 0);
   assert.equal(deleted.deletedForEveryone, true);
 });
 
@@ -1950,6 +2180,7 @@ async function initializedStorageMessage(kind, options = {}) {
     messagesByUser: { 'user-a': [row, ...(options.extraRows || [])] },
     remoteRowsById: new Map([[row.id, row], ...(options.extraRows || []).map(extra => [extra.id, extra])]),
     deferredUpdate: options.deferredUpdate || null,
+    deletionRpcHandler: options.deletionRpcHandler || null,
     storageRemoveHandler: options.storageRemoveHandler || null
   });
   await app.window.MessageModule.initialize();
@@ -2033,20 +2264,24 @@ test('une suppression refusée par les permissions distantes restaure le message
     session: makeSession('user-a'),
     messagesByUser: { 'user-a': [row] },
     remoteRowsById: new Map([[row.id, { ...row }]]),
-    deferredUpdate: { promise: Promise.resolve({ data: null, error: null }) }
+    deletionRpcHandler: name => name === 'get_messages_deletable_for_everyone'
+      ? { data: [row.id], error: null }
+      : { data: false, error: null }
   });
   await app.window.MessageModule.initialize();
   await settle();
 
   assert.equal(await app.window.MessageModule.deleteMessage(row.id, true), null);
-  assert.equal(app.counters().updateCalls, 1);
+  assert.equal(app.counters().updateCalls, 0);
   assert.equal(app.remoteRowsById.get(row.id).deleted_at, null);
   assert.equal(app.window.MessageModule.getMessage(row.id).deletedForEveryone, false);
 });
 
 test('un refus distant pour un média retire sa tâche préparée et restaure le message', async () => {
   const { app, database, row } = await initializedStorageMessage('image', {
-    deferredUpdate: { promise: Promise.resolve({ data: null, error: null }) }
+    deletionRpcHandler: (name, args) => name === 'get_messages_deletable_for_everyone'
+      ? { data: args.p_message_ids, error: null }
+      : { data: false, error: null }
   });
 
   assert.equal(await app.window.MessageModule.deleteMessage(row.id, true), null);
@@ -2066,7 +2301,9 @@ test('supprimer pour vous reste local et ne crée aucune tâche ni suppression S
 
 test('un échec de suppression distante conserve le message et retire la tâche préparée', async () => {
   const { app, database, row } = await initializedStorageMessage('music', {
-    deferredUpdate: { promise: Promise.resolve({ data: null, error: { message: 'remote update failed' } }) }
+    deletionRpcHandler: (name, args) => name === 'get_messages_deletable_for_everyone'
+      ? { data: args.p_message_ids, error: null }
+      : { data: false, error: { message: 'remote delete failed' } }
   });
   assert.equal(await app.window.MessageModule.deleteMessage(row.id, true), null);
   assert.equal(app.remoteRowsById.get(row.id).deleted_at, null);

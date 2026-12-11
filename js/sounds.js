@@ -29,23 +29,21 @@
     callAmbienceVolume: 0.35,
     incomingCallVolume: 0.7
   });
+  function createRingtoneNotes(frequencies, phraseInterval) {
+    const notes = [];
+    for (let phrase = 0; phrase < 9; phrase += 1) {
+      frequencies.forEach((frequency, index) => {
+        notes.push({ frequency, delay: phrase * phraseInterval + index * 0.18 });
+      });
+    }
+    return notes;
+  }
+
   const DEFAULT_RINGTONES = Object.freeze([
-    Object.freeze({ id: 'builtin-romance', name: 'Romance', notes: [
-      { frequency: 523.25 }, { frequency: 659.25, delay: 0.16 },
-      { frequency: 783.99, delay: 0.32 }, { frequency: 659.25, delay: 0.48 }
-    ] }),
-    Object.freeze({ id: 'builtin-heartbeat', name: 'Heartbeat', notes: [
-      { frequency: 392 }, { frequency: 392, delay: 0.18 },
-      { frequency: 523.25, delay: 0.46 }, { frequency: 659.25, delay: 0.62 }
-    ] }),
-    Object.freeze({ id: 'builtin-bell', name: 'Classic Bell', notes: [
-      { frequency: 659.25 }, { frequency: 880, delay: 0.18 },
-      { frequency: 659.25, delay: 0.36 }
-    ] }),
-    Object.freeze({ id: 'builtin-soft', name: 'Soft Chime', notes: [
-      { frequency: 587.33 }, { frequency: 698.46, delay: 0.14 },
-      { frequency: 783.99, delay: 0.28 }
-    ] })
+    Object.freeze({ id: 'builtin-romance', name: 'Romance', nameKey: 'sound.ringtoneRomance', duration: 21, notes: createRingtoneNotes([523.25, 659.25, 783.99, 659.25], 2.5) }),
+    Object.freeze({ id: 'builtin-heartbeat', name: 'Heartbeat', nameKey: 'sound.ringtoneHeartbeat', duration: 21, notes: createRingtoneNotes([392, 392, 523.25, 659.25], 2.5) }),
+    Object.freeze({ id: 'builtin-bell', name: 'Classic Bell', nameKey: 'sound.ringtoneBell', duration: 20, notes: createRingtoneNotes([659.25, 880, 659.25], 2.4) }),
+    Object.freeze({ id: 'builtin-soft', name: 'Soft Chime', nameKey: 'sound.ringtoneSoft', duration: 20, notes: createRingtoneNotes([587.33, 698.46, 783.99], 2.4) })
   ]);
 
   let preferences = null;
@@ -54,13 +52,31 @@
   let activeRing = null;
   let ringTimer = null;
   let previewAudio = null;
+  let previewTimer = null;
+  let previewObjectUrl = null;
+  const tonePlaybacks = { ring: null, preview: null };
   let ringAudio = null;
+  let ringObjectUrl = null;
   let ambienceAudio = null;
+  let ambienceObjectUrl = null;
   let clipDatabase = null;
   let clipDatabaseGeneration = null;
   let editorCategory = null;
   let editorSource = null;
   let editorDecoded = null;
+  let editorDecodeFailed = false;
+
+  function t(key, values = {}) {
+    let message = window.I18n?.t?.(key) || key;
+    Object.entries(values).forEach(([name, value]) => {
+      message = message.replaceAll(`{${name}}`, String(value));
+    });
+    return message;
+  }
+
+  function ringtoneName(ringtone) {
+    return t(ringtone.nameKey);
+  }
 
   function getContext() {
     const context = window.LocalDataScope?.getContext?.();
@@ -134,12 +150,32 @@
     }
   }
 
-  function playTone(notes, duration = 0.12) {
+  function stopTone(target) {
+    const playback = tonePlaybacks[target];
+    if (!playback) return;
+    tonePlaybacks[target] = null;
+    if (playback.timer !== null) window.clearTimeout(playback.timer);
+    playback.oscillators.forEach(oscillator => {
+      try {
+        oscillator.stop();
+      } catch {
+        // An oscillator may already have stopped naturally.
+      }
+    });
+    void playback.context.close().catch(() => {});
+  }
+
+  function playTone(notes, duration = 0.12, volume = preferences?.volume, target = null) {
     if (!preferences?.enabled) return Promise.resolve(false);
     const AudioContext = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContext) return Promise.reject(new Error('La synthèse audio n’est pas prise en charge.'));
+    if (!AudioContext) return Promise.reject(new Error(t('sound.synthesisUnsupported')));
+    if (target) stopTone(target);
     const context = new AudioContext();
-    return context.resume?.().catch(() => {}).then(() => {
+    const playback = target ? { context, oscillators: [], timer: null } : null;
+    if (playback) tonePlaybacks[target] = playback;
+    const resumed = context.resume ? context.resume().catch(() => {}) : Promise.resolve();
+    return resumed.then(() => {
+      if (playback && tonePlaybacks[target] !== playback) return false;
       const now = context.currentTime;
       notes.forEach((note, index) => {
         const oscillator = context.createOscillator();
@@ -148,13 +184,20 @@
         oscillator.type = note.type || 'sine';
         oscillator.frequency.setValueAtTime(note.frequency, start);
         gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.exponentialRampToValueAtTime(0.18 * preferences.volume, start + 0.025);
+        gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, 0.18 * Math.max(0, Math.min(1, Number(volume) || 0))), start + 0.025);
         gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
         oscillator.connect(gain).connect(context.destination);
         oscillator.start(start);
         oscillator.stop(start + duration + 0.03);
+        playback?.oscillators.push(oscillator);
       });
-      window.setTimeout(() => context.close().catch?.(() => {}), (duration + 1) * 1000);
+      const lastNoteDelay = Math.max(0, ...notes.map((note, index) => note.delay ?? index * 0.12));
+      const timer = window.setTimeout(() => {
+        if (playback && tonePlaybacks[target] === playback) tonePlaybacks[target] = null;
+        if (playback) playback.timer = null;
+        context.close().catch?.(() => {});
+      }, (lastNoteDelay + duration + 1) * 1000);
+      if (playback) playback.timer = timer;
       return true;
     });
   }
@@ -174,14 +217,21 @@
   }
 
   function stopPreview() {
-    if (!previewAudio) return;
-    previewAudio.pause();
-    previewAudio.src = '';
-    previewAudio.load?.();
+    stopTone('preview');
+    if (previewTimer !== null) window.clearTimeout(previewTimer);
+    previewTimer = null;
+    if (previewAudio) {
+      previewAudio.pause();
+      previewAudio.src = '';
+      previewAudio.load?.();
+    }
     previewAudio = null;
+    if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+    previewObjectUrl = null;
   }
 
   function stopIncomingRing() {
+    stopTone('ring');
     if (ringTimer !== null) window.clearInterval(ringTimer);
     ringTimer = null;
     activeRing = null;
@@ -191,14 +241,19 @@
       ringAudio.load?.();
       ringAudio = null;
     }
+    if (ringObjectUrl) URL.revokeObjectURL(ringObjectUrl);
+    ringObjectUrl = null;
   }
 
   function stopAmbience() {
-    if (!ambienceAudio) return;
-    ambienceAudio.pause();
-    ambienceAudio.src = '';
-    ambienceAudio.load?.();
-    ambienceAudio = null;
+    if (ambienceAudio) {
+      ambienceAudio.pause();
+      ambienceAudio.src = '';
+      ambienceAudio.load?.();
+      ambienceAudio = null;
+    }
+    if (ambienceObjectUrl) URL.revokeObjectURL(ambienceObjectUrl);
+    ambienceObjectUrl = null;
   }
 
   function stopRing() {
@@ -208,11 +263,12 @@
   function stopAll() {
     stopRing();
     stopAmbience();
+    stopPreview();
   }
 
   async function openClipDatabase() {
     const context = getContext();
-    if (!context) throw new Error('Le compte n’est pas disponible.');
+    if (!context) throw new Error(t('sound.accountUnavailable'));
     if (clipDatabase && clipDatabaseGeneration === context.generation) return clipDatabase;
     if (clipDatabase) clipDatabase.close();
     const name = `carnet-sound-clips-v1-${encodeURIComponent(context.userId)}`;
@@ -224,7 +280,7 @@
         }
       };
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error || new Error('Impossible d’ouvrir le stockage des sons.'));
+      request.onerror = () => reject(request.error || new Error(t('sound.storageOpenFailed')));
     });
     clipDatabaseGeneration = context.generation;
     return clipDatabase;
@@ -260,7 +316,7 @@
         getAll.onsuccess = () => {
           const tracks = (getAll.result || []).map(track => ({
             id: `library:${track.id}`,
-            name: track.name || 'Musique',
+            name: track.name || t('sound.defaultTrackName'),
             type: track.type || 'audio/*',
             file: track.file
           }));
@@ -279,7 +335,12 @@
     if (!selection) return null;
     if (selection.startsWith('builtin-')) {
       const ringtone = DEFAULT_RINGTONES.find(item => item.id === selection);
-      return ringtone ? { builtIn: true, name: ringtone.name, notes: ringtone.notes } : null;
+      return ringtone ? {
+        builtIn: true,
+        name: ringtoneName(ringtone),
+        duration: ringtone.duration,
+        notes: ringtone.notes
+      } : null;
     }
     if (selection.startsWith('clip:')) {
       const clip = await getClip(selection);
@@ -299,7 +360,9 @@
     if (!preferences?.enabled) return false;
     const resolved = await resolveSelection(selection);
     if (resolved?.builtIn) {
-      await playTone(resolved.notes, 0.36);
+      const volume = options.volume ?? (options.target === 'ring'
+        ? preferences.incomingCallVolume : preferences.volume);
+      await playTone(resolved.notes, options.noteDuration ?? 0.36, volume, options.target);
       return true;
     }
     if (resolved?.blob) {
@@ -307,27 +370,42 @@
         : options.target === 'ambience' ? 'ambience' : 'preview';
       if (target === 'ring') {
         stopIncomingRing();
-        ringAudio = new window.Audio(URL.createObjectURL(resolved.blob));
+        ringObjectUrl = URL.createObjectURL(resolved.blob);
+        ringAudio = new window.Audio(ringObjectUrl);
         ringAudio.volume = preferences.incomingCallVolume;
         ringAudio.loop = true;
       } else if (target === 'ambience') {
         stopAmbience();
-        ambienceAudio = new window.Audio(URL.createObjectURL(resolved.blob));
+        ambienceObjectUrl = URL.createObjectURL(resolved.blob);
+        ambienceAudio = new window.Audio(ambienceObjectUrl);
         ambienceAudio.volume = preferences.callAmbienceVolume;
         ambienceAudio.loop = true;
       } else {
         stopPreview();
-        previewAudio = new window.Audio(URL.createObjectURL(resolved.blob));
-        previewAudio.volume = preferences.volume;
+        previewObjectUrl = URL.createObjectURL(resolved.blob);
+        previewAudio = new window.Audio(previewObjectUrl);
+        previewAudio.volume = options.volume ?? preferences.volume;
         previewAudio.loop = !!options.loop;
+        if (!previewAudio.loop) previewAudio.addEventListener('ended', stopPreview, { once: true });
       }
       const audio = target === 'ring' ? ringAudio : target === 'ambience' ? ambienceAudio : previewAudio;
       const promise = audio.play();
       if (options.duration) {
-        window.setTimeout(() => target === 'ring' ? stopIncomingRing()
-          : target === 'ambience' ? stopAmbience() : stopPreview(), options.duration * 1000);
+        const stop = target === 'ring' ? stopIncomingRing
+          : target === 'ambience' ? stopAmbience : stopPreview;
+        if (target === 'preview') {
+          if (previewTimer !== null) window.clearTimeout(previewTimer);
+          previewTimer = window.setTimeout(stop, options.duration * 1000);
+        } else {
+          window.setTimeout(stop, options.duration * 1000);
+        }
       }
-      await promise;
+      try {
+        await promise;
+      } catch (error) {
+        if (target === 'preview') stopPreview();
+        throw error;
+      }
       return true;
     }
     await playTone(ambientPreset(selection), options.duration ? Math.min(options.duration, 0.45) : 0.12);
@@ -343,16 +421,21 @@
       if (activeRing.startsWith('builtin-')) {
         const ringtone = DEFAULT_RINGTONES.find(item => item.id === activeRing);
         if (ringtone) {
-          await playTone(ringtone.notes, 0.36);
-          ringTimer = window.setInterval(() => {
-            if (activeRing === ringtone.id) void playTone(ringtone.notes, 0.36).catch(() => {});
-          }, 1700);
+          const started = await playTone(ringtone.notes, 0.36, preferences.incomingCallVolume, 'ring');
+          if (started && activeRing === ringtone.id) {
+            ringTimer = window.setInterval(() => {
+              if (activeRing === ringtone.id) void playTone(ringtone.notes, 0.36, preferences.incomingCallVolume, 'ring').catch(() => {});
+            }, ringtone.duration * 1000);
+          }
         }
       } else if (activeRing.startsWith('preset:')) {
-        await playTone(ambientPreset(activeRing), 0.45);
-        ringTimer = window.setInterval(() => {
-          if (activeRing) void playTone(ambientPreset(activeRing), 0.45).catch(() => {});
-        }, 800);
+        const preset = activeRing;
+        const started = await playTone(ambientPreset(preset), 0.45, preferences.incomingCallVolume, 'ring');
+        if (started && activeRing === preset) {
+          ringTimer = window.setInterval(() => {
+            if (activeRing === preset) void playTone(ambientPreset(preset), 0.45, preferences.incomingCallVolume, 'ring').catch(() => {});
+          }, 800);
+        }
       } else {
         await playSelection(activeRing, { loop: true, target: 'ring' });
       }
@@ -420,16 +503,18 @@
       if (select) select.value = preferences.selections[category];
     });
     const current = document.getElementById('ringtoneCurrent');
+    const trimButton = document.getElementById('ringtoneTrim');
     if (current) {
       const selection = preferences.selections.incomingCall;
       const builtin = DEFAULT_RINGTONES.find(ringtone => ringtone.id === selection);
-      current.textContent = builtin ? builtin.name : selection === 'none'
-        ? 'No ringtone selected'
+      if (trimButton) trimButton.disabled = !selection.startsWith('clip:') && !selection.startsWith('library:');
+      current.textContent = builtin ? t('sound.ringtoneSelected', { name: ringtoneName(builtin) }) : selection === 'none'
+        ? t('sound.noRingtoneSelected')
         : selection.startsWith('clip:')
-          ? 'Custom ringtone'
+          ? t('sound.customRingtoneSelected')
           : selection.startsWith('library:')
-            ? 'Music from My music'
-            : 'Ringtone';
+            ? t('sound.legacyLibraryRingtone')
+            : t('sound.noRingtoneSelected');
     }
   }
 
@@ -439,7 +524,7 @@
       const transaction = db.transaction('clips', 'readonly');
       const request = transaction.objectStore('clips').getAll();
       request.onsuccess = () => resolve(request.result || []);
-      request.onerror = () => reject(request.error || new Error('Impossible de lire les extraits enregistrés.'));
+      request.onerror = () => reject(request.error || new Error(t('sound.clipReadFailed')));
     });
   }
 
@@ -456,8 +541,8 @@
       if (!CATEGORIES.includes(category)) return;
       const previous = preferences?.selections?.[category];
       const options = [category === 'callAmbience'
-        ? '<option value="none">Désactivée</option>'
-        : `<option value="${DEFAULTS.selections[category]}">Son intégré</option>`]
+        ? `<option value="none">${escapeHtml(t('sound.optionDisabled'))}</option>`
+        : `<option value="${DEFAULTS.selections[category]}">${escapeHtml(t('sound.optionBuiltin'))}</option>`]
         .concat(tracks.map(track => `<option value="${track.id}">${escapeHtml(track.name)}</option>`))
         .concat(clips.filter(clip => clip.category === category).map(clip =>
           `<option value="clip:${clip.id}">${escapeHtml(clip.name)}</option>`));
@@ -470,56 +555,78 @@
   async function renderRingtoneLibrary() {
     const defaultList = document.getElementById('ringtoneDefaultList');
     const customList = document.getElementById('ringtoneCustomList');
+    const customGroup = document.getElementById('ringtoneCustomGroup');
     if (defaultList) {
       defaultList.innerHTML = '';
       DEFAULT_RINGTONES.forEach(ringtone => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.dataset.ringtoneId = ringtone.id;
-        button.className = 'ringtone-choice';
-        button.textContent = ringtone.name;
-        button.setAttribute('aria-pressed', String(preferences.selections.incomingCall === ringtone.id));
-        button.addEventListener('click', () => {
+        const row = document.createElement('div');
+        row.className = 'ringtone-choice-row';
+        const chooseButton = document.createElement('button');
+        chooseButton.type = 'button';
+        chooseButton.dataset.ringtoneId = ringtone.id;
+        chooseButton.className = 'ringtone-choice';
+        chooseButton.textContent = ringtoneName(ringtone);
+        chooseButton.setAttribute('aria-pressed', String(preferences.selections.incomingCall === ringtone.id));
+        chooseButton.addEventListener('click', () => {
+          stopPreview();
           preferences.selections.incomingCall = ringtone.id;
           persistPreferences();
           void renderRingtoneLibrary();
         });
-        defaultList.appendChild(button);
+        const previewButton = document.createElement('button');
+        previewButton.type = 'button';
+        previewButton.className = 'ringtone-choice-preview';
+        previewButton.textContent = t('sound.preview');
+        previewButton.setAttribute('aria-label', `${t('sound.preview')}: ${ringtoneName(ringtone)}`);
+        previewButton.addEventListener('click', () => {
+          void playSelection(ringtone.id, { volume: preferences.incomingCallVolume, target: 'preview' })
+            .catch(error => window.showToast?.(error.message || t('sound.previewFailed')));
+        });
+        row.append(chooseButton, previewButton);
+        defaultList.appendChild(row);
       });
     }
     if (customList) {
       customList.innerHTML = '';
-      const tracks = await getLibraryTracks();
       let clips = [];
       try {
         clips = await getSavedClips();
       } catch {
         clips = [];
       }
-      const items = tracks.map(track => ({ id: track.id, name: track.name }))
-        .concat(clips.filter(clip => clip.category === 'incomingCall').map(clip => ({
+      const items = clips.filter(clip => clip.category === 'incomingCall').map(clip => ({
           id: `clip:${clip.id}`,
           name: clip.name
-        })));
-      if (!items.length) {
-        const empty = document.createElement('p');
-        empty.textContent = 'My music';
-        customList.appendChild(empty);
-        return;
-      }
+        }));
+      if (customGroup) customGroup.hidden = !items.length;
       items.forEach(item => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.dataset.ringtoneId = item.id;
-        button.className = 'ringtone-choice';
-        button.textContent = item.name;
-        button.setAttribute('aria-pressed', String(preferences.selections.incomingCall === item.id));
-        button.addEventListener('click', () => {
+        const row = document.createElement('div');
+        row.className = 'ringtone-choice-row';
+        const chooseButton = document.createElement('button');
+        chooseButton.type = 'button';
+        chooseButton.dataset.ringtoneId = item.id;
+        chooseButton.className = 'ringtone-choice';
+        chooseButton.textContent = item.name;
+        chooseButton.setAttribute('aria-pressed', String(preferences.selections.incomingCall === item.id));
+        chooseButton.addEventListener('click', () => {
+          stopPreview();
           preferences.selections.incomingCall = item.id;
           persistPreferences();
           void renderRingtoneLibrary();
         });
-        customList.appendChild(button);
+        const previewButton = document.createElement('button');
+        previewButton.type = 'button';
+        previewButton.className = 'ringtone-choice-preview';
+        previewButton.textContent = t('sound.preview');
+        previewButton.setAttribute('aria-label', `${t('sound.preview')}: ${item.name}`);
+        previewButton.addEventListener('click', () => {
+          void playSelection(item.id, {
+            duration: LIMITS.incomingCall[1],
+            volume: preferences.incomingCallVolume
+          }).catch(error => window.showToast?.(error.message || t('sound.previewFailed')));
+        });
+        row.append(chooseButton, previewButton);
+        customList.appendChild(row);
       });
     }
   }
@@ -533,7 +640,7 @@
 
   async function saveClip(category, name, blob) {
     const context = getContext();
-    if (!context) throw new Error('Le compte n’est pas disponible.');
+    if (!context) throw new Error(t('sound.accountUnavailable'));
     const db = await openClipDatabase();
     const id = `${category}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const record = { id, name, blob, category, createdAt: Date.now() };
@@ -541,8 +648,8 @@
       const transaction = db.transaction('clips', 'readwrite');
       transaction.objectStore('clips').put(record);
       transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error || new Error('Impossible d’enregistrer l’extrait.'));
-      transaction.onabort = () => reject(transaction.error || new Error('Enregistrement de l’extrait interrompu.'));
+      transaction.onerror = () => reject(transaction.error || new Error(t('sound.clipSaveFailed')));
+      transaction.onabort = () => reject(transaction.error || new Error(t('sound.clipSaveInterrupted')));
     });
     preferences.selections[category] = `clip:${id}`;
     persistPreferences();
@@ -575,20 +682,32 @@
   }
 
   async function openEditor(category, selection) {
+    return openEditorWithSource(category, await resolveSelection(selection));
+  }
+
+  async function openEditorWithSource(category, source) {
     const dialog = document.getElementById('soundEditorDialog');
     if (!dialog) return;
     editorCategory = CATEGORIES.includes(category) ? category : 'messages';
-    editorSource = await resolveSelection(selection);
+    editorSource = source;
+    editorDecoded = null;
+    editorDecodeFailed = false;
     if (!editorSource?.blob) {
-      window.showToast?.('Sélectionnez une musique de la bibliothèque pour ouvrir l’éditeur.');
+      window.showToast?.(t('sound.selectAudioFile'));
       return;
     }
     const decodedSource = document.getElementById('soundEditorSource');
     const status = document.getElementById('soundEditorStatus');
     const limits = LIMITS[editorCategory];
-    document.getElementById('soundEditorCategory').textContent =
-      { incomingCall: 'Appel entrant', callAmbience: 'Musique pendant les appels', messages: 'Messages écrits', voice: 'Messages vocaux',
-        media: 'Médias', confirmation: 'Confirmations', endCall: 'Fin d’appel' }[editorCategory];
+    document.getElementById('soundEditorCategory').textContent = t({
+      incomingCall: 'sound.categoryIncomingCall',
+      callAmbience: 'sound.categoryCallAmbience',
+      messages: 'sound.categoryMessages',
+      voice: 'sound.categoryVoice',
+      media: 'sound.categoryMedia',
+      confirmation: 'sound.categoryConfirmation',
+      endCall: 'sound.categoryEndCall'
+    }[editorCategory]);
     decodedSource.textContent = editorSource.name;
     try {
       const arrayBuffer = await editorSource.blob.arrayBuffer();
@@ -606,11 +725,12 @@
       const initialLength = Math.min(limits[1], duration);
       start.value = '0';
       end.value = String(initialLength);
-      status.textContent = `Extrait conseillé : ${limits[0]} à ${limits[1]} secondes.`;
+      status.textContent = t('sound.recommendedDuration', { min: limits[0], max: limits[1] });
       updateEditorStatus();
     } catch (error) {
       editorDecoded = null;
-      status.textContent = 'Ce format audio ne peut pas être découpé dans ce navigateur. Choisissez un MP3, WAV ou OGG compatible.';
+      editorDecodeFailed = true;
+      status.textContent = t('sound.formatUnsupported');
       window.showToast?.(status.textContent);
     }
     if (typeof dialog.showModal === 'function') dialog.showModal();
@@ -624,43 +744,51 @@
     const limits = LIMITS[editorCategory];
     if (end <= start) end = Math.min(editorDecoded.duration, start + 0.1);
     const message = document.getElementById('soundEditorStatus');
-    message.textContent = `Durée sélectionnée : ${duration.toFixed(1)} s · durée adaptée : ${duration >= limits[0] && duration <= limits[1] ? 'oui' : `entre ${limits[0]} et ${limits[1]} s`}.`;
+    const status = duration >= limits[0] && duration <= limits[1]
+      ? t('sound.durationSuitable')
+      : t('sound.durationOutOfRange', { min: limits[0], max: limits[1] });
+    message.textContent = t('sound.durationSelected', { duration: duration.toFixed(1), status });
     drawWaveform(document.getElementById('soundEditorWaveform'), editorDecoded, start, end);
   }
 
   async function previewEditor() {
-    if (!editorDecoded) {
-      window.showToast?.('Aucun extrait décodable n’est disponible.');
+    if (!editorSource?.blob) {
+      window.showToast?.(t('sound.noPreviewAvailable'));
       return;
     }
-    const blob = await trimEditorBlob();
+    const canRenderSelection = editorDecoded
+      && (window.OfflineAudioContext || window.webkitOfflineAudioContext);
+    const blob = canRenderSelection ? await trimEditorBlob(false) : editorSource.blob;
     if (!blob) return;
     stopPreview();
-    previewAudio = new window.Audio(URL.createObjectURL(blob));
-    previewAudio.volume = preferences.volume;
+    previewObjectUrl = URL.createObjectURL(blob);
+    previewAudio = new window.Audio(previewObjectUrl);
+    previewAudio.volume = editorCategory === 'incomingCall'
+      ? preferences.incomingCallVolume : preferences.volume;
+    previewAudio.addEventListener('ended', stopPreview, { once: true });
     try {
       await previewAudio.play();
     } catch (error) {
-      window.showToast?.('La prévisualisation audio a été refusée par le navigateur.');
+      window.showToast?.(t('sound.previewBlocked'));
     }
   }
 
-  async function trimEditorBlob() {
+  async function trimEditorBlob(validateDuration = true) {
     if (!editorDecoded) return null;
     const start = Number(document.getElementById('soundEditorStart').value);
     const end = Number(document.getElementById('soundEditorEnd').value);
     if (!(end > start)) {
-      window.showToast?.('Choisissez une fin postérieure au début.');
+      window.showToast?.(t('sound.invalidRange'));
       return null;
     }
     const limits = LIMITS[editorCategory];
     const duration = end - start;
-    if (duration < limits[0] || duration > limits[1]) {
-      window.showToast?.(`Cet extrait doit durer entre ${limits[0]} et ${limits[1]} secondes.`);
+    if (validateDuration && (duration < limits[0] || duration > limits[1])) {
+      window.showToast?.(t('sound.durationOutOfRange', { min: limits[0], max: limits[1] }));
       return null;
     }
     if (!window.OfflineAudioContext && !window.webkitOfflineAudioContext) {
-      window.showToast?.('Le découpage audio n’est pas pris en charge par ce navigateur.');
+      window.showToast?.(t('sound.trimUnsupported'));
       return null;
     }
     const OfflineAudioContext = window.OfflineAudioContext || window.webkitOfflineAudioContext;
@@ -681,7 +809,7 @@
       const wavBlob = await encodeWav(rendered);
       return wavBlob;
     } catch (error) {
-      window.showToast?.('Le découpage a échoué. Le format source peut être incompatible.');
+      window.showToast?.(t('sound.trimFailed'));
       return null;
     }
   }
@@ -744,9 +872,6 @@
     document.getElementById('ringtoneChooseDevice')?.addEventListener('click', () => {
       document.getElementById('ringtoneDeviceFile')?.click();
     });
-    document.getElementById('ringtoneChoose')?.addEventListener('click', () => {
-      document.getElementById('ringtoneDefaultList')?.querySelector('button')?.focus();
-    });
     document.getElementById('ringtoneDeviceFile')?.addEventListener('change', async event => {
       const file = event.target.files?.[0];
       event.target.value = '';
@@ -754,39 +879,31 @@
       const supported = (file.type || '').startsWith('audio/')
         || /\.(mp3|wav|m4a|aac|ogg|flac|opus)$/i.test(file.name);
       if (!supported) {
-        window.showToast?.('Format audio non pris en charge. Choisissez MP3, WAV, M4A, AAC, OGG ou FLAC.');
+        window.showToast?.(t('sound.fileTypeUnsupported'));
         return;
       }
       if (file.size > 100 * 1024 * 1024) {
-        window.showToast?.('Ce fichier est trop volumineux pour être copié comme ringtone.');
+        window.showToast?.(t('sound.fileTooLarge'));
         return;
       }
       try {
-        const selection = await saveClip('incomingCall', file.name, file);
-        await renderRingtoneLibrary();
-        await openEditor('incomingCall', selection);
+        await openEditorWithSource('incomingCall', { name: file.name, blob: file });
       } catch (error) {
-        window.showToast?.(error.message || 'Impossible de copier ce fichier.');
+        window.showToast?.(error.message || t('sound.copyFailed'));
       }
     });
     document.getElementById('ringtonePreview')?.addEventListener('click', () => {
       void playSelection(preferences.selections.incomingCall, {
-        duration: 4,
-        target: 'ring'
-      }).catch(error => window.showToast?.(error.message || 'Impossible de prévisualiser le ringtone.'));
+        duration: LIMITS.incomingCall[1],
+        target: 'preview',
+        volume: preferences.incomingCallVolume
+      }).catch(error => window.showToast?.(error.message || t('sound.previewFailed')));
     });
     document.getElementById('ringtoneTrim')?.addEventListener('click', () => {
       void openEditor('incomingCall', preferences.selections.incomingCall);
     });
-    document.getElementById('ringtoneSave')?.addEventListener('click', () => {
-      const dialog = document.getElementById('soundEditorDialog');
-      if (dialog?.open) {
-        document.getElementById('soundEditorSave')?.click();
-      } else {
-        void openEditor('incomingCall', preferences.selections.incomingCall);
-      }
-    });
     document.getElementById('ringtoneReset')?.addEventListener('click', () => {
+      stopPreview();
       preferences.selections.incomingCall = 'builtin-romance';
       preferences.incomingCallVolume = 0.7;
       persistPreferences();
@@ -821,7 +938,7 @@
       button.addEventListener('click', () => {
         const category = button.dataset.soundPreview;
         void playSelection(preferences.selections[category], { duration: LIMITS[category][1] }).catch(error => {
-          window.showToast?.(error.message || 'Impossible de prévisualiser ce son.');
+          window.showToast?.(error.message || t('sound.previewFailed'));
         });
       });
     });
@@ -837,7 +954,7 @@
     document.getElementById('soundEditorPreview')?.addEventListener('click', () => { void previewEditor(); });
     document.getElementById('soundEditorSave')?.addEventListener('click', async () => {
       if (!editorDecoded) {
-        window.showToast?.('Ce format ne peut pas être découpé dans ce navigateur.');
+        window.showToast?.(t('sound.clipFormatUnsupported'));
         return;
       }
       const blob = await trimEditorBlob();
@@ -845,13 +962,19 @@
       try {
         await saveClip(editorCategory, `Extrait ${editorSource?.name || 'audio'}`, blob);
         document.getElementById('soundEditorDialog')?.close?.();
-        window.showToast?.('Extrait enregistré comme son personnalisé.');
+        if (editorCategory === 'incomingCall') await renderRingtoneLibrary();
+        await populateLibrarySelects();
+        window.showToast?.(t('sound.excerptSaved'));
       } catch (error) {
-        window.showToast?.(error.message || 'Impossible d’enregistrer l’extrait.');
+        window.showToast?.(error.message || t('sound.saveFailed'));
       }
     });
     document.getElementById('soundSystemReset')?.addEventListener('click', () => {
+      const { incomingCall } = preferences.selections;
+      const incomingCallVolume = preferences.incomingCallVolume;
       preferences = getDefaultPreferences();
+      preferences.selections.incomingCall = incomingCall;
+      preferences.incomingCallVolume = incomingCallVolume;
       persistPreferences();
       void populateLibrarySelects();
     });
@@ -868,6 +991,28 @@
   window.addEventListener('carnet:local-data-scope', () => {
     loadPreferences();
     void populateLibrarySelects();
+  });
+  window.addEventListener('carnet:languagechange', () => {
+    renderControls();
+    void populateLibrarySelects();
+    const dialog = document.getElementById('soundEditorDialog');
+    if (dialog?.open) {
+      const categoryKey = {
+        incomingCall: 'sound.categoryIncomingCall',
+        callAmbience: 'sound.categoryCallAmbience',
+        messages: 'sound.categoryMessages',
+        voice: 'sound.categoryVoice',
+        media: 'sound.categoryMedia',
+        confirmation: 'sound.categoryConfirmation',
+        endCall: 'sound.categoryEndCall'
+      }[editorCategory];
+      if (categoryKey) document.getElementById('soundEditorCategory').textContent = t(categoryKey);
+      document.getElementById('soundEditorSource').textContent =
+        editorSource?.name || t('sound.editorNoSource');
+      if (editorDecoded) updateEditorStatus();
+      else document.getElementById('soundEditorStatus').textContent = editorDecodeFailed
+        ? t('sound.formatUnsupported') : t('sound.editorInitialStatus');
+    }
   });
   window.addEventListener('carnet:call-action', handleCallAction);
   window.addEventListener('carnet:call-statechange', handleCallState);

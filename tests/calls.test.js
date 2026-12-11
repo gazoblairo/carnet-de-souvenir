@@ -94,12 +94,24 @@ function makeElement(id, document) {
   };
 }
 
-function createTrack(kind = 'audio') {
+function createTrack(kind = 'audio', settings = {}, capabilities = {}) {
   return {
     kind,
     enabled: true,
     muted: false,
     readyState: 'live',
+    settings,
+    capabilities,
+    getSettingsCalls: 0,
+    getCapabilitiesCalls: 0,
+    getSettings() {
+      this.getSettingsCalls += 1;
+      return this.settings;
+    },
+    getCapabilities() {
+      this.getCapabilitiesCalls += 1;
+      return this.capabilities;
+    },
     stopCount: 0,
     stop() {
       this.stopCount += 1;
@@ -123,6 +135,25 @@ function createHarness({
   callsSubscriptionStatuses = ['SUBSCRIBED'],
   callsSubscriptionError = null,
   callsSubscribeError = null,
+  mediaConstraintError = null,
+  mobilePlatform = false,
+  supportsNoiseSuppression = true,
+  wakeLockSupported = true,
+  wakeLockError = null,
+  getStatsSupported = true,
+  audioStats = [],
+  audioTrackSettings = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: false,
+    channelCount: 1,
+    deviceId: 'mic-default'
+  },
+  audioTrackCapabilities = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true
+  },
   turnServers = null,
   callReadError = null
 } = {}) {
@@ -135,12 +166,16 @@ function createHarness({
   const channels = [];
   const removedChannels = [];
   const consoleErrors = [];
+  const consoleInfos = [];
+  const consoleWarnings = [];
   const callStartDiagnostics = [];
-  const callsSubscriptionDiagnostics = [];
   let callRowReadCount = 0;
   const peerConnections = [];
   const localStreams = [];
   const mediaDeviceConstraints = [];
+  const wakeLockRequests = [];
+  const wakeLockSentinels = [];
+  let pendingMediaConstraintError = mediaConstraintError;
   const clipboardWrites = [];
   const callActions = [];
   const windowListeners = new Map();
@@ -149,6 +184,7 @@ function createHarness({
   const document = {
     elements: new Map(),
     activeElement: null,
+    visibilityState: 'visible',
     createElement(tagName) {
       const element = makeElement(`created-${createdElements.length + 1}`, this);
       element.tagName = tagName.toUpperCase();
@@ -164,6 +200,9 @@ function createHarness({
     getElementById(id) { return this.elements.get(id) || null; },
     querySelector(selector) { return selector === '.messages-call-menu' ? this.elements.get('messages-call-menu') : null; }
   };
+  Object.defineProperty(document, 'hidden', {
+    get() { return this.visibilityState === 'hidden'; }
+  });
   const ids = [
     'callScreen', 'messages-call-menu', 'messagesCallTrigger', 'messagesCallOptions', 'callStatus',
     'callDuration', 'callPartnerName', 'callPartnerPhoto', 'callPartnerAvatar', 'callVideoStage',
@@ -172,8 +211,7 @@ function createHarness({
     'callBackgroundPhoto', 'callPartnerInitials', 'callConnectionQuality', 'callMinimizeButton',
     'callMini', 'callMiniPhoto', 'callMiniInitials', 'callMiniName', 'callMiniStatus',
     'callMiniDuration', 'callMiniRestore', 'callMiniHangup', 'callSpeakerButton',
-    'call-screen-card', 'call-partner', 'callsRealtimeDiagnosticRun',
-    'callsRealtimeDiagnosticMode', 'callsRealtimeDiagnosticSteps'
+    'callWakeLockStatus', 'call-screen-card', 'call-partner'
   ];
   for (const id of ids) document.elements.set(id, makeElement(id, document));
   const screen = document.elements.get('callScreen');
@@ -181,7 +219,7 @@ function createHarness({
   const callPartner = document.elements.get('call-partner');
   screen.appendChild(card);
   card.appendChild(callPartner);
-  for (const id of ['callPartnerPhoto', 'callPartnerName', 'callStatus', 'callDuration']) {
+  for (const id of ['callPartnerPhoto', 'callPartnerName', 'callStatus', 'callWakeLockStatus', 'callDuration']) {
     callPartner.appendChild(document.elements.get(id));
   }
   const microphoneLabel = { textContent: 'Micro actif' };
@@ -213,9 +251,15 @@ function createHarness({
       this.createdAnswers = 0;
       this.restartIceCalls = 0;
       this.closeCalls = 0;
+      this.getStatsCalls = 0;
+      if (!getStatsSupported) this.getStats = undefined;
       peerConnections.push(this);
     }
     addTrack(track, stream) { this.addedTracks.push({ track, stream }); }
+    async getStats() {
+      this.getStatsCalls += 1;
+      return new Map(audioStats.map(stat => [stat.id, stat]));
+    }
     async createOffer(options) {
       this.createdOffers.push(options || null);
       return { type: 'offer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' };
@@ -397,12 +441,64 @@ function createHarness({
       || (shortCallsSubscriptionTimeout && delay === 20_000);
     return setTimeout(callback, shouldShorten ? 1 : delay, ...args);
   };
+  class FakeWakeLockSentinel {
+    constructor() {
+      this.released = false;
+      this.listeners = new Map();
+    }
+    addEventListener(name, callback) {
+      const callbacks = this.listeners.get(name) || [];
+      callbacks.push(callback);
+      this.listeners.set(name, callbacks);
+    }
+    removeEventListener(name, callback) {
+      this.listeners.set(name, (this.listeners.get(name) || []).filter(listener => listener !== callback));
+    }
+    async release() {
+      if (this.released) return;
+      this.released = true;
+      for (const callback of this.listeners.get('release') || []) callback({ target: this });
+    }
+  }
+  const wakeLock = wakeLockSupported ? {
+    async request(type) {
+      wakeLockRequests.push(type);
+      if (wakeLockError) throw wakeLockError;
+      const sentinel = new FakeWakeLockSentinel();
+      wakeLockSentinels.push(sentinel);
+      return sentinel;
+    }
+  } : null;
   window.navigator = {
+    userAgentData: { mobile: mobilePlatform },
+    wakeLock,
     mediaDevices: {
+      getSupportedConstraints() {
+        return {
+          echoCancellation: true,
+          noiseSuppression: supportsNoiseSuppression,
+          autoGainControl: true,
+          channelCount: true
+        };
+      },
+      async enumerateDevices() {
+        return [
+          { kind: 'audioinput', deviceId: 'mic-default', label: 'Microphone par défaut' },
+          { kind: 'audioinput', deviceId: 'mic-headset', label: 'Casque USB' },
+          { kind: 'audiooutput', deviceId: 'speaker-default', label: 'Sortie par défaut' }
+        ];
+      },
       async getUserMedia(constraints) {
         mediaDeviceConstraints.push(constraints);
+        if (pendingMediaConstraintError) {
+          const error = pendingMediaConstraintError;
+          pendingMediaConstraintError = null;
+          throw error;
+        }
         if (mediaPermissionError) throw mediaPermissionError;
-        const stream = new FakeMediaStream([createTrack('audio')]);
+        const stream = new FakeMediaStream([
+          createTrack('audio', audioTrackSettings, audioTrackCapabilities)
+        ]);
         localStreams.push(stream);
         return stream;
       }
@@ -420,11 +516,10 @@ function createHarness({
       error: (...args) => {
         consoleErrors.push(args.map(value => String(value)));
         if (args[0] === 'Call startup failed.') callStartDiagnostics.push(args[1]);
-        if (args[0] === 'Calls Postgres Changes subscription failed.') {
-          callsSubscriptionDiagnostics.push(args[1]);
-        }
       },
-      warn() {}, log() {}
+      info: (...args) => consoleInfos.push(args),
+      warn: (...args) => consoleWarnings.push(args),
+      log() {}
     },
     setTimeout, clearTimeout, setInterval, clearInterval,
     TypeError, Error, Promise, Set, Map, Date, String, Math
@@ -440,13 +535,26 @@ function createHarness({
     screen.dispatch('click', { target: { closest: selector => selector === 'button[data-call-action]' ? button : null } });
   }
 
+  function setVisibility(visibilityState) {
+    document.visibilityState = visibilityState;
+    for (const { callback } of documentListeners.get('visibilitychange') || []) {
+      callback({ type: 'visibilitychange', target: document });
+    }
+  }
+
+  function dispatchWindowEvent(name) {
+    for (const callback of windowListeners.get(name) || []) callback({ type: name });
+  }
+
   return {
     window, document, client, calls, rpcCalls, channels, removedChannels, consoleErrors,
-    callStartDiagnostics, callsSubscriptionDiagnostics,
-    peerConnections, localStreams, mediaDeviceConstraints, createdElements, clipboardWrites,
+    callStartDiagnostics,
+    peerConnections, localStreams, mediaDeviceConstraints, consoleInfos, consoleWarnings,
+    wakeLockRequests, wakeLockSentinels,
+    createdElements, clipboardWrites,
     microphoneLabel, callActions, windowListeners,
     get callRowReadCount() { return callRowReadCount; },
-    clickAction, get authCallback() { return authCallback; },
+    clickAction, setVisibility, dispatchWindowEvent, get authCallback() { return authCallback; },
     userId, partnerId, callId
   };
 }
@@ -468,6 +576,20 @@ async function establishOutgoingMedia(harness) {
   callsChannel.emit('postgres_changes', { new: row });
   await settle();
   return { row, signalChannel: signalChannelFor(harness, row.id) };
+}
+
+async function connectOutgoingMedia(harness) {
+  const { row, signalChannel } = await establishOutgoingMedia(harness);
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'answer',
+    description: { type: 'answer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+  });
+  await settle();
+  harness.peerConnections[0].connect();
+  await settle();
+  return { row, signalChannel, connection: harness.peerConnections[0] };
 }
 
 async function establishIncomingMedia(harness, callId = 'incoming-media') {
@@ -539,164 +661,11 @@ test('les échecs de souscription Postgres Changes gardent leur statut et empêc
       testContext.after(() => harness.window.CarnetCalls.cleanup());
       await harness.window.CarnetCalls.begin('audio');
       assert.equal(harness.rpcCalls.some(call => call.name === 'start_call'), false);
-      assert.equal(harness.callStartDiagnostics[0].realtimeStatus, status);
-      assert.equal(harness.callsSubscriptionDiagnostics[0].status, status);
-      assert.match(harness.document.getElementById('callStatus').textContent, new RegExp(status));
-      if (status === 'CHANNEL_ERROR') {
-        assert.match(harness.document.getElementById('callStatus').textContent, /42501/);
-        assert.equal(harness.consoleErrors.flat().join(' ').includes('détail serveur non journalisable'), false);
-      }
+      assert.equal(harness.callStartDiagnostics.length, 0);
+      assert.match(harness.document.getElementById('callStatus').textContent, /Supabase|service des appels|canal/i);
+      assert.equal(harness.consoleErrors.flat().join(' ').includes('détail serveur non journalisable'), false);
     });
   }
-});
-
-test('le diagnostic visible et copié expose les détails filtrés de l’erreur Realtime', async t => {
-  const privateMessage = 'private row detail and access_token=do-not-copy';
-  const harness = createHarness({
-    callsSubscriptionStatuses: ['CHANNEL_ERROR'],
-    callsSubscriptionError: Object.assign(new Error(privateMessage), { code: '42501' })
-  });
-  t.after(() => harness.window.CarnetCalls.cleanup());
-  await harness.window.CarnetCalls.begin('audio');
-
-  const panel = harness.createdElements.find(element => element.id === 'callRealtimeDiagnostic');
-  const fields = harness.createdElements.find(element => element.id === 'callRealtimeDiagnosticFields');
-  const copyButton = harness.createdElements.find(element => element.id === 'callRealtimeDiagnosticCopy');
-  assert.ok(panel && !panel.hidden);
-  const callPartner = harness.document.elements.get('call-partner');
-  assert.equal(harness.document.getElementById('callScreen').hidden, false);
-  assert.equal(panel.parent, callPartner);
-  assert.equal(callPartner.children.indexOf(panel), callPartner.children.indexOf(harness.document.getElementById('callDuration')) - 1);
-  assert.equal(panel.open, true);
-  const diagnostic = JSON.parse(fields.textContent);
-  assert.deepEqual(Object.keys(diagnostic).slice(0, 4), ['status', 'code', 'errorName', 'category']);
-  assert.equal(diagnostic.status, 'CHANNEL_ERROR');
-  assert.equal(diagnostic.code, '42501');
-  assert.equal(diagnostic.errorName, 'Error');
-  assert.equal(diagnostic.category, 'authorization');
-  assert.equal(diagnostic.message, 'private row detail and access_token=[masqué]');
-
-  await copyButton.listeners.get('click')[0]();
-  assert.equal(harness.clipboardWrites.length, 1);
-  assert.equal(harness.clipboardWrites[0], fields.textContent);
-  assert.deepEqual(JSON.parse(harness.clipboardWrites[0]), diagnostic);
-  assert.equal(harness.clipboardWrites[0].includes('do-not-copy'), false);
-});
-
-test('le diagnostic inspecte cause et context puis masque UUID, jetons, téléphone et ICE', async t => {
-  const personalId = '123e4567-e89b-12d3-a456-426614174000';
-  const token = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature';
-  const phone = '+1 555 123 4567';
-  const error = new Error('channel error: transport failure', {
-    cause: {
-      code: 403,
-      reason: `Unauthorized for ${personalId}; access_token=${token}; contact ${phone}; endpoint wss://rt.example.test/socket; sb_secret_example_key`,
-      details: 'candidate:1 1 UDP 12345 192.0.2.1 5000 typ host'
-    }
-  });
-  error.context = { status: 403, statusText: 'Forbidden', url: 'https://private.example.test/path' };
-  const harness = createHarness({
-    callsSubscriptionStatuses: ['CHANNEL_ERROR'],
-    callsSubscriptionError: error
-  });
-  t.after(() => harness.window.CarnetCalls.cleanup());
-  await harness.window.CarnetCalls.begin('audio');
-
-  const fields = harness.createdElements.find(element => element.id === 'callRealtimeDiagnosticFields');
-  const diagnostic = JSON.parse(fields.textContent);
-  assert.equal(diagnostic.code, 403);
-  assert.equal(diagnostic.category, 'authorization');
-  assert.match(diagnostic.reason, /\[identifiant masqué\]/);
-  assert.match(diagnostic.reason, /access_token=\[masqué\]/);
-  assert.match(diagnostic.reason, /\[numéro masqué\]/);
-  assert.match(diagnostic.reason, /\[URL masquée\]/);
-  assert.match(diagnostic.reason, /\[clé masquée\]/);
-  assert.equal(diagnostic.details, '[données SDP/ICE masquées]');
-  assert.deepEqual(diagnostic.context, {
-    status: 403,
-    statusText: 'Forbidden',
-    properties: ['status', 'statusText']
-  });
-  for (const secret of [personalId, token, phone, 'candidate:', '192.0.2.1', 'private.example.test', 'sb_secret_example_key']) {
-    assert.equal(fields.textContent.includes(secret), false);
-  }
-});
-
-test('le diagnostic identifie une fermeture WebSocket et signale une erreur sans détail exploitable', async t => {
-  const harness = createHarness({
-    callsSubscriptionStatuses: ['CHANNEL_ERROR'],
-    callsSubscriptionError: Object.assign(new Error('socket closed: 1006 (abnormal closure)'), {
-      cause: { code: 1006, reason: 'abnormal closure' }
-    })
-  });
-  t.after(() => harness.window.CarnetCalls.cleanup());
-  await harness.window.CarnetCalls.begin('audio');
-  let diagnostic = JSON.parse(harness.createdElements
-    .find(element => element.id === 'callRealtimeDiagnosticFields').textContent);
-  assert.equal(diagnostic.code, 1006);
-  assert.equal(diagnostic.category, 'websocket');
-
-  await harness.window.CarnetCalls.cleanup();
-  const emptyErrorHarness = createHarness({
-    callsSubscriptionStatuses: ['CHANNEL_ERROR'],
-    callsSubscriptionError: new Error('')
-  });
-  t.after(() => emptyErrorHarness.window.CarnetCalls.cleanup());
-  await emptyErrorHarness.window.CarnetCalls.begin('audio');
-  diagnostic = JSON.parse(emptyErrorHarness.createdElements
-    .find(element => element.id === 'callRealtimeDiagnosticFields').textContent);
-  assert.equal(diagnostic.category, 'unclassified');
-  assert.equal(diagnostic.message, null);
-  assert.match(diagnostic.detailNote, /aucun détail exploitable/i);
-});
-
-test('le diagnostic distingue configuration Realtime, connexion et autre erreur identifiable', async t => {
-  const cases = [
-    {
-      error: new Error('public.calls is not enabled in the supabase_realtime publication'),
-      category: 'realtime_configuration'
-    },
-    { error: Object.assign(new Error('socket setup failed'), { cause: { code: 'ECONNREFUSED' } }), category: 'connection' },
-    { error: new Error('server returned an unknown protocol fault'), category: 'other_identified' }
-  ];
-
-  for (const { error, category } of cases) {
-    const harness = createHarness({
-      callsSubscriptionStatuses: ['CHANNEL_ERROR'],
-      callsSubscriptionError: error
-    });
-    try {
-      await harness.window.CarnetCalls.begin('audio');
-      const diagnostic = JSON.parse(harness.createdElements
-        .find(element => element.id === 'callRealtimeDiagnosticFields').textContent);
-      assert.equal(diagnostic.category, category);
-      assert.equal(diagnostic.message, error.message);
-    } finally {
-      await harness.window.CarnetCalls.cleanup();
-    }
-  }
-});
-
-test('le diagnostic automatisé indique explicitement le mode simulé et ne prétend pas avoir testé Supabase', async () => {
-  const harness = createHarness();
-  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-  for (const id of [
-    'callsRealtimeDiagnosticRun',
-    'callsRealtimeDiagnosticMode',
-    'callsRealtimeDiagnosticSteps'
-  ]) {
-    assert.match(html, new RegExp(`id="${id}"`));
-  }
-  const runButton = harness.document.getElementById('callsRealtimeDiagnosticRun');
-  runButton.dispatch('click');
-  await settle();
-  const result = await harness.window.CarnetCalls.runRealtimeDiagnostic();
-  assert.equal(result.execution, 'simulated');
-  assert.equal(result.status, 'not-run');
-  assert.equal(result.steps.every(step => step.status === 'not-run'), true);
-  assert.match(harness.document.getElementById('callsRealtimeDiagnosticMode').textContent, /simulé\/non réel/i);
-  assert.equal(harness.channels.length, 0);
-  assert.equal(harness.document.getElementById('callsRealtimeDiagnosticRun').disabled, false);
 });
 
 test('le timeout local de confirmation est distinct de TIMED_OUT et ne lance pas start_call', async t => {
@@ -707,31 +676,24 @@ test('le timeout local de confirmation est distinct de TIMED_OUT et ne lance pas
   t.after(() => harness.window.CarnetCalls.cleanup());
   await harness.window.CarnetCalls.begin('audio');
   assert.equal(harness.rpcCalls.some(call => call.name === 'start_call'), false);
-  assert.equal(harness.callStartDiagnostics[0].realtimeStatus, 'LOCAL_TIMEOUT');
-  assert.equal(harness.callsSubscriptionDiagnostics[0].status, 'LOCAL_TIMEOUT');
+  assert.equal(harness.callStartDiagnostics.length, 0);
   assert.match(harness.document.getElementById('callStatus').textContent, /20 secondes/);
-  const fields = harness.createdElements.find(element => element.id === 'callRealtimeDiagnosticFields');
-  const diagnostic = JSON.parse(fields.textContent);
-  assert.deepEqual(
-    { status: diagnostic.status, code: diagnostic.code, errorName: diagnostic.errorName, category: diagnostic.category },
-    { status: null, code: null, errorName: null, category: null }
-  );
-  assert.match(diagnostic.detailNote, /aucun détail exploitable/i);
 });
 
-test('un refus de binding Postgres Changes est distingué d’une absence de changements de lignes', async t => {
+test('les erreurs Realtime de binding n’exposent aucun panneau ni détail interne', async t => {
   const harness = createHarness({
     callsSubscriptionStatuses: ['CHANNEL_ERROR'],
-    callsSubscriptionError: new Error('mismatch between server and client bindings for postgres changes')
+    callsSubscriptionError: new Error('private binding detail')
   });
   t.after(() => harness.window.CarnetCalls.cleanup());
   await harness.window.CarnetCalls.begin('audio');
   assert.equal(harness.rpcCalls.some(call => call.name === 'start_call'), false);
-  assert.equal(harness.callsSubscriptionDiagnostics[0].category, 'postgres_binding_mismatch');
-  assert.match(harness.document.getElementById('callStatus').textContent, /binding Postgres Changes/);
+  assert.match(harness.document.getElementById('callStatus').textContent, /abonnement aux appels/i);
+  assert.equal(harness.document.getElementById('callWakeLockStatus').hidden, true);
+  assert.equal(harness.consoleErrors.flat().join(' ').includes('private binding detail'), false);
 });
 
-test('une exception du SDK pendant subscribe est diagnostiquée sans laisser le canal actif', async t => {
+test('une exception du SDK pendant subscribe ne démarre pas l’appel et garde la reconnexion', async t => {
   const harness = createHarness({
     callsSubscriptionStatuses: [],
     callsSubscribeError: Object.assign(new TypeError('secret SDK detail'), { code: 'SDK_ERROR' })
@@ -739,9 +701,26 @@ test('une exception du SDK pendant subscribe est diagnostiquée sans laisser le 
   t.after(() => harness.window.CarnetCalls.cleanup());
   await harness.window.CarnetCalls.begin('audio');
   assert.equal(harness.rpcCalls.some(call => call.name === 'start_call'), false);
-  assert.equal(harness.callStartDiagnostics[0].realtimeStatus, 'SUBSCRIBE_THROWN');
-  assert.equal(harness.callsSubscriptionDiagnostics[0].status, 'SUBSCRIBE_THROWN');
+  assert.equal(harness.callStartDiagnostics.length, 0);
+  assert.ok(harness.removedChannels.includes(`calls:${harness.userId}`));
   assert.equal(harness.consoleErrors.flat().join(' ').includes('secret SDK detail'), false);
+});
+
+test('le diagnostic Realtime a disparu sans supprimer les abonnements ni la signalisation WebRTC', async t => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const styles = fs.readFileSync(path.join(__dirname, '..', 'css/style.css'), 'utf8');
+  assert.doesNotMatch(source, /RealtimeDiagnostic|callsDiagnostic|realtimeDiagnostic|runRealtimeDiagnostic/);
+  assert.doesNotMatch(html, /callsRealtimeDiagnostic|realtime-diagnostic-step/);
+  assert.doesNotMatch(styles, /app-realtime-diagnostic|realtime-diagnostic-step/);
+
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await harness.window.CarnetCalls.begin('audio');
+  const callsChannel = harness.channels.find(channel => channel.name === `calls:${harness.userId}`);
+  const signalChannel = harness.channels.find(channel => channel.name === `call:${harness.callId}`);
+  assert.ok(callsChannel?.handlers.some(handler => handler.type === 'postgres_changes'));
+  assert.ok(signalChannel?.handlers.some(handler => handler.type === 'broadcast'));
+  assert.equal(typeof harness.window.CarnetCalls.runRealtimeDiagnostic, 'undefined');
 });
 
 test('une ligne complète retournée par start_call confirme l’appel sans dépendre d’un SELECT séparé', async t => {
@@ -984,9 +963,42 @@ test('l’appelant crée une offre audio uniquement après la disponibilité du 
   t.after(() => harness.window.CarnetCalls.cleanup());
   const { row, signalChannel } = await establishOutgoingMedia(harness);
   assert.equal(harness.peerConnections.length, 1);
-  assert.equal(harness.mediaDeviceConstraints[0].audio, true);
-  assert.equal(harness.mediaDeviceConstraints[0].video, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(harness.mediaDeviceConstraints[0])), {
+    audio: {
+      echoCancellation: { ideal: true },
+      noiseSuppression: true,
+      autoGainControl: { ideal: false },
+      channelCount: { ideal: 1 }
+    },
+    video: false
+  });
+  const microphoneTrack = harness.localStreams[0].getAudioTracks()[0];
+  assert.ok(microphoneTrack.getSettingsCalls >= 1);
+  assert.equal(microphoneTrack.getCapabilitiesCalls, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(harness.consoleInfos[0][1])), {
+    settings: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: false,
+      channelCount: 1
+    },
+    capabilities: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true
+    },
+    selectedInputIdentified: true
+  });
+  assert.equal(harness.peerConnections[0].addedTracks[0].track, microphoneTrack);
+  assert.equal(harness.peerConnections[0].addedTracks[0].stream, harness.localStreams[0]);
   assert.equal(harness.peerConnections[0].createdOffers.length, 0);
+  assert.deepEqual(harness.wakeLockRequests, []);
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(harness.consoleInfos.find(([label]) =>
+    label === 'Available microphone inputs.')[1])), {
+    count: 2,
+    selectedInputAvailable: true
+  });
 
   emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
   await settle();
@@ -996,6 +1008,159 @@ test('l’appelant crée une offre audio uniquement après la disponibilité du 
   assert.equal(signalChannel.lastSent.event, 'sdp');
   assert.equal(signalChannel.lastSent.payload.type, 'offer');
   assert.equal(harness.window.CarnetCalls.getState().state, 'connecting');
+});
+
+test('des contraintes refusées réessaient avec les réglages natifs sans bloquer l’appel', async t => {
+  const constraintError = Object.assign(new Error('unsupported noise processing constraint'), {
+    name: 'OverconstrainedError',
+    constraint: 'noiseSuppression'
+  });
+  const harness = createHarness({
+    mediaConstraintError: constraintError,
+    audioTrackSettings: { echoCancellation: false, noiseSuppression: false }
+  });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await establishIncomingMedia(harness, 'incoming-audio-constraint-fallback');
+
+  assert.equal(harness.mediaDeviceConstraints.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(harness.mediaDeviceConstraints[1])), {
+    audio: {
+      echoCancellation: { ideal: true },
+      noiseSuppression: { ideal: true },
+      autoGainControl: { ideal: false },
+      channelCount: { ideal: 1 }
+    },
+    video: false
+  });
+  assert.equal(harness.peerConnections.length, 1);
+  assert.equal(harness.localStreams[0].getAudioTracks()[0].readyState, 'live');
+  assert.equal(harness.consoleInfos[0][1].settings.noiseSuppression, false);
+  assert.equal(harness.consoleWarnings[0][1].constraint, 'noiseSuppression');
+});
+
+test('les métriques WebRTC exposent concealment, pertes et jitter audio sans identifiants réseau', async t => {
+  const harness = createHarness({
+    audioStats: [
+      {
+        id: 'inbound-audio',
+        type: 'inbound-rtp',
+        kind: 'audio',
+        timestamp: 1234,
+        packetsReceived: 500,
+        packetsLost: 4,
+        jitter: 0.025,
+        concealedSamples: 960,
+        concealmentEvents: 2,
+        totalSamplesDecoded: 24000,
+        ssrc: 456,
+        address: '192.0.2.1'
+      },
+      {
+        id: 'outbound-audio',
+        type: 'outbound-rtp',
+        mediaType: 'audio',
+        packetsSent: 400,
+        bytesSent: 32000,
+        totalSamplesSent: 24000
+      },
+      {
+        id: 'selected-pair',
+        type: 'candidate-pair',
+        selected: true,
+        currentRoundTripTime: 0.04,
+        availableOutgoingBitrate: 64000,
+        localAddress: '192.0.2.2'
+      },
+      {
+        id: 'video',
+        type: 'inbound-rtp',
+        kind: 'video',
+        packetsLost: 99
+      },
+      {
+        id: 'unselected-pair',
+        type: 'candidate-pair',
+        state: 'succeeded',
+        packetsLost: 99
+      }
+    ]
+  });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await establishIncomingMedia(harness, 'incoming-audio-stats');
+
+  const stats = await harness.window.CarnetCalls.getAudioStats();
+  assert.equal(harness.peerConnections[0].getStatsCalls, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(stats)), [
+    {
+      type: 'inbound-rtp',
+      timestamp: 1234,
+      packetsReceived: 500,
+      packetsLost: 4,
+      jitter: 0.025,
+      concealedSamples: 960,
+      concealmentEvents: 2,
+      totalSamplesDecoded: 24000
+    },
+    {
+      type: 'outbound-rtp',
+      packetsSent: 400,
+      bytesSent: 32000,
+      totalSamplesSent: 24000
+    },
+    {
+      type: 'candidate-pair',
+      currentRoundTripTime: 0.04,
+      availableOutgoingBitrate: 64000,
+      selected: true
+    }
+  ]);
+});
+
+test('les métriques restent facultatives pour ne pas empêcher un appel sans getStats', async t => {
+  const harness = createHarness({ getStatsSupported: false });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await establishIncomingMedia(harness, 'incoming-audio-no-stats');
+  assert.deepEqual(JSON.parse(JSON.stringify(await harness.window.CarnetCalls.getAudioStats())), []);
+  assert.equal(harness.window.CarnetCalls.getState().state, 'connecting');
+});
+
+test('Android conserve ses contraintes audio idéales et l’appel reste possible sans suppression native', async t => {
+  const androidHarness = createHarness({
+    mobilePlatform: true,
+    audioTrackSettings: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      channelCount: 1,
+      deviceId: 'mic-default'
+    }
+  });
+  t.after(() => androidHarness.window.CarnetCalls.cleanup());
+  await establishOutgoingMedia(androidHarness);
+  assert.deepEqual(JSON.parse(JSON.stringify(androidHarness.mediaDeviceConstraints[0].audio)), {
+    echoCancellation: { ideal: true },
+    noiseSuppression: { ideal: true },
+    autoGainControl: { ideal: true },
+    channelCount: { ideal: 1 }
+  });
+
+  const unsupportedHarness = createHarness({
+    supportsNoiseSuppression: false,
+    audioTrackSettings: {
+      echoCancellation: true,
+      autoGainControl: true,
+      channelCount: 1
+    },
+    audioTrackCapabilities: {
+      echoCancellation: true,
+      autoGainControl: true
+    }
+  });
+  t.after(() => unsupportedHarness.window.CarnetCalls.cleanup());
+  await establishIncomingMedia(unsupportedHarness, 'incoming-no-native-noise-suppression');
+  assert.equal('noiseSuppression' in unsupportedHarness.mediaDeviceConstraints[0].audio, false);
+  assert.equal(unsupportedHarness.peerConnections.length, 1);
+  assert.equal(unsupportedHarness.localStreams[0].getAudioTracks()[0].readyState, 'live');
 });
 
 test('la configuration ICE utilise STUN et accepte des identifiants TURN fournis à durée limitée', async t => {
@@ -1090,6 +1255,68 @@ test('le flux audio distant est lu et la durée ne démarre qu’après une conn
   assert.equal(harness.document.getElementById('callDuration').hidden, false);
 });
 
+test('onglet masqué, fermeture de l’écran et retour conservent WebRTC et réacquièrent le Wake Lock', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, connection } = await connectOutgoingMedia(harness);
+  const localTrack = harness.localStreams[0].getAudioTracks()[0];
+  assert.deepEqual(harness.wakeLockRequests, ['screen']);
+  assert.equal(harness.wakeLockSentinels[0].released, false);
+
+  await harness.window.CarnetCalls.close();
+  harness.setVisibility('hidden');
+  harness.dispatchWindowEvent('pagehide');
+  assert.equal(harness.peerConnections[0].closed, false);
+  assert.equal(localTrack.readyState, 'live');
+  assert.equal(harness.document.getElementById('callRemoteAudio').srcObject.getAudioTracks()[0].readyState, 'live');
+  assert.equal(harness.wakeLockSentinels[0].released, true);
+  assert.equal(harness.removedChannels.includes(`call:${row.id}`), false);
+
+  harness.setVisibility('visible');
+  harness.dispatchWindowEvent('pageshow');
+  await settle();
+  assert.deepEqual(harness.wakeLockRequests, ['screen', 'screen']);
+  assert.equal(harness.wakeLockSentinels[1].released, false);
+  await harness.wakeLockSentinels[1].release();
+  assert.equal(harness.document.getElementById('callWakeLockStatus').hidden, false);
+  harness.setVisibility('visible');
+  await settle();
+  assert.equal(harness.wakeLockRequests.length, 3);
+
+  connection.setIceState('disconnected');
+  await settle();
+  assert.equal(harness.wakeLockSentinels[2].released, true);
+  assert.equal(localTrack.readyState, 'live');
+  connection.connect();
+  await settle();
+  assert.equal(harness.wakeLockRequests.length, 4);
+
+  harness.clickAction('hangup');
+  await settle();
+  assert.equal(connection.closed, true);
+  assert.equal(localTrack.readyState, 'ended');
+  assert.equal(harness.wakeLockSentinels[3].released, true);
+  assert.equal(harness.document.getElementById('callWakeLockStatus').hidden, true);
+});
+
+test('une indisponibilité ou un refus du Wake Lock est signalé sans interrompre l’appel', async t => {
+  for (const options of [
+    { wakeLockSupported: false },
+    { wakeLockError: Object.assign(new Error('not allowed'), { name: 'NotAllowedError' }) }
+  ]) {
+    const harness = createHarness(options);
+    try {
+      await connectOutgoingMedia(harness);
+      assert.equal(harness.window.CarnetCalls.getState().state, 'in-progress');
+      assert.equal(harness.peerConnections[0].closed, false);
+      assert.equal(harness.document.getElementById('callWakeLockStatus').hidden, false);
+      assert.match(harness.document.getElementById('callWakeLockStatus').textContent, /écran (?:allumé|peut s’éteindre)/i);
+    } finally {
+      await harness.window.CarnetCalls.cleanup();
+    }
+  }
+});
+
 test('la commande microphone coupe et réactive effectivement la piste locale', async t => {
   const harness = createHarness();
   t.after(() => harness.window.CarnetCalls.cleanup());
@@ -1125,6 +1352,22 @@ test('un refus de permission microphone échoue explicitement et termine l’app
   assert.ok(harness.rpcCalls.some(call => call.name === 'end_call' && call.parameters.p_call_id === row.id));
 });
 
+test('un échec audio pendant un appel connecté libère immédiatement le Wake Lock', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  await connectOutgoingMedia(harness);
+  const localTrack = harness.localStreams[0].getAudioTracks()[0];
+  assert.equal(harness.wakeLockSentinels[0].released, false);
+
+  localTrack.onended();
+  await settle();
+  assert.equal(harness.window.CarnetCalls.getState().state, 'failed');
+  assert.equal(harness.peerConnections[0].closed, true);
+  assert.equal(localTrack.readyState, 'ended');
+  assert.equal(harness.wakeLockSentinels[0].released, true);
+  assert.equal(harness.document.getElementById('callWakeLockStatus').hidden, true);
+});
+
 test('une description vidéo reçue ne lance jamais une négociation média vidéo', async t => {
   const harness = createHarness();
   t.after(() => harness.window.CarnetCalls.cleanup());
@@ -1156,6 +1399,8 @@ test('raccrocher ferme la connexion et libère les pistes et le lecteur audio', 
   assert.equal(harness.peerConnections[0].closed, true);
   assert.equal(harness.peerConnections[0].closeCalls, 1);
   assert.equal(harness.localStreams[0].getAudioTracks()[0].readyState, 'ended');
+  assert.equal(harness.localStreams[0].getAudioTracks()[0].stopCount, 1);
+  assert.equal(harness.wakeLockSentinels[0].released, true);
   assert.equal(harness.document.getElementById('callRemoteAudio').srcObject, null);
   assert.ok(harness.rpcCalls.some(call => call.name === 'end_call' && call.parameters.p_call_id === row.id));
   assert.equal(harness.window.CarnetCalls.getState().state, 'ended');
@@ -1178,6 +1423,7 @@ test('une déconnexion ICE déclenche un redémarrage borné et le nettoyage ne 
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.equal(connection.restartIceCalls, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(connection.createdOffers.at(-1))), { iceRestart: true });
+  assert.equal(harness.wakeLockSentinels[0].released, true);
 
   await harness.window.CarnetCalls.cleanup();
   assert.equal(connection.closed, true);

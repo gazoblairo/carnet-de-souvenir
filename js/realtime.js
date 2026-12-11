@@ -175,6 +175,15 @@
             console.debug('📨 Realtime message event received:', payload?.eventType || 'change', conversationId);
           }
           callback(payload);
+        })
+        .on('postgres_changes', {
+          event: '*',
+          schema: 'public',
+          table: 'conversation_deletion_requests',
+          filter: `conversation_id=eq.${conversationId}`
+        }, payload => {
+          if (channel !== candidate || operationVersion !== version) return;
+          callback(payload);
         });
     } catch (error) {
       scheduleReconnect(conversationId, callback, version, `Channel creation failed: ${error?.message || error}`);

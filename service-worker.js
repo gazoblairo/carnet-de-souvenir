@@ -141,11 +141,27 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const targetUrl = new URL(event.notification.data?.url || '/', self.location.origin).href;
+  const deletionRequestId = event.notification.data?.conversationDeletionRequestId;
+  const deletionAction = event.action === 'accept-conversation-deletion'
+    ? true
+    : event.action === 'reject-conversation-deletion'
+      ? false
+      : null;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       const appClient = clients.find((client) => new URL(client.url).origin === self.location.origin);
       if (appClient) {
-        return appClient.navigate(targetUrl).then((navigatedClient) => (navigatedClient || appClient).focus());
+        return appClient.navigate(targetUrl).then((navigatedClient) => {
+          const target = navigatedClient || appClient;
+          if (deletionRequestId && deletionAction !== null) {
+            target.postMessage({
+              type: 'conversation-deletion-response',
+              requestId: deletionRequestId,
+              accept: deletionAction
+            });
+          }
+          return target.focus();
+        });
       }
       return self.clients.openWindow(targetUrl);
     })

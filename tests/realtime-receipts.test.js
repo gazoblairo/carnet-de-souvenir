@@ -54,17 +54,24 @@ function createRealtimeHarness() {
 test('les reçus utilisent un canal Realtime indépendant du canal de messages', async () => {
   const harness = createRealtimeHarness();
   let messageEvents = 0;
+  let deletionEvents = 0;
   let receiptEvents = 0;
 
-  await harness.window.RealtimeModule.subscribeToConversation('conversation-a', () => { messageEvents += 1; });
+  await harness.window.RealtimeModule.subscribeToConversation('conversation-a', payload => {
+    if (payload.table === 'conversation_deletion_requests') deletionEvents += 1;
+    else messageEvents += 1;
+  });
   await harness.window.RealtimeModule.subscribeToMessageReceipts('conversation-a', () => { receiptEvents += 1; });
 
   const [messages, receipts] = harness.channels;
   assert.equal(messages.handlers[0].filter.table, 'messages');
+  assert.equal(messages.handlers[1].filter.table, 'conversation_deletion_requests');
   assert.equal(receipts.handlers[0].filter.table, 'message_receipts');
   messages.handlers[0].callback({ eventType: 'INSERT', new: {} });
+  messages.handlers[1].callback({ eventType: 'UPDATE', table: 'conversation_deletion_requests', new: {} });
   receipts.handlers[0].callback({ eventType: 'INSERT', new: {} });
   assert.equal(messageEvents, 1);
+  assert.equal(deletionEvents, 1);
   assert.equal(receiptEvents, 1);
 
   receipts.statusCallback('CHANNEL_ERROR');

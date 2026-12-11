@@ -191,16 +191,17 @@
   }
 
   async function playSound(channel = 'messages') {
-    if (window.CarnetSounds) {
-      const category = channel === 'voice' ? 'voice' : channel === 'media' ? 'media' : 'messages';
-      await window.CarnetSounds.play(category);
-      return;
-    }
     if (preferences.sound === 'custom') {
       if (!preferences.customSound?.dataUrl) throw new Error(t('notification.customNoFile'));
       const audio = new window.Audio(preferences.customSound.dataUrl);
       audio.volume = 0.75;
       await audio.play();
+      return;
+    }
+
+    if (preferences.sound === 'soft' && window.CarnetSounds) {
+      const category = channel === 'voice' ? 'voice' : channel === 'media' ? 'media' : 'messages';
+      await window.CarnetSounds.play(category);
       return;
     }
 
@@ -210,7 +211,7 @@
     try {
       if (context.state === 'suspended') await context.resume();
       const start = context.currentTime;
-      SOUND_PRESETS[preferences.sound].forEach(note => {
+      (SOUND_PRESETS[preferences.sound] || SOUND_PRESETS.soft).forEach(note => {
         const oscillator = context.createOscillator();
         const gain = context.createGain();
         const noteStart = start + note.delay;
@@ -265,12 +266,57 @@
           await registration.showNotification(title, options);
           return;
         }
+
       } catch (error) {
         console.warn('Service-worker notification failed; falling back to the browser API.', error);
       }
     }
 
     const notification = new window.Notification(title, options);
+    notification.onclick = () => {
+      window.focus();
+      window.location.hash = 'messages';
+      notification.close();
+    };
+  }
+
+  async function showConversationDeletionRequest(request) {
+    if (!request?.id || getNotificationPermission() !== 'granted') return;
+    const options = {
+      body: t('chat.deleteConversationIncomingBody') || 'Ton partenaire demande la suppression de tous les contenus de votre conversation.',
+      icon: '/assets/icons/app-icon-192.png',
+      badge: '/assets/icons/app-icon-192.png',
+      tag: `carnet-conversation-deletion-${request.id}`,
+      renotify: false,
+      silent: false,
+      actions: [
+        { action: 'accept-conversation-deletion', title: t('chat.deleteConversationAccept') || 'Accepter' },
+        { action: 'reject-conversation-deletion', title: t('chat.deleteConversationReject') || 'Refuser' }
+      ],
+      data: {
+        url: '/#messages',
+        conversationDeletionRequestId: request.id
+      }
+    };
+
+    if ('serviceWorker' in window.navigator) {
+      try {
+        const registration = await window.navigator.serviceWorker.getRegistration('/');
+        if (registration?.showNotification) {
+          await registration.showNotification(
+            t('chat.deleteConversationIncomingTitle') || 'Demande de suppression de la messagerie',
+            options
+          );
+          return;
+        }
+      } catch (error) {
+        console.warn('Conversation deletion notification failed:', error);
+      }
+    }
+    const notification = new window.Notification(
+      t('chat.deleteConversationIncomingTitle') || 'Demande de suppression de la messagerie',
+      options
+    );
     notification.onclick = () => {
       window.focus();
       window.location.hash = 'messages';
@@ -416,5 +462,5 @@
     messageModule?.onMessagesUpdated?.(observeMessages);
   }
 
-  window.NotificationCenter = { initialize, removeCustomSound };
+  window.NotificationCenter = { initialize, removeCustomSound, showConversationDeletionRequest };
 })(window, document);

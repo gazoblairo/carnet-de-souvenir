@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'css/style.css'), 'utf8');
 const script = fs.readFileSync(path.join(root, 'js/script.js'), 'utf8');
+const translations = fs.readFileSync(path.join(root, 'js/i18n.js'), 'utf8');
 const calls = fs.readFileSync(path.join(root, 'js/calls.js'), 'utf8');
 const stickers = fs.readFileSync(path.join(root, 'js/stickers.js'), 'utf8');
 const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
@@ -151,7 +152,7 @@ test('le compositeur contient un contrôle vocal et une préécoute annulable', 
   assert.match(script, /btn\.dataset\.mode = 'voice-sending'/);
 });
 
-test('les gestes du compositeur ouvrent les stickers ou la caméra sans envoyer avant confirmation', () => {
+test('les gestes du compositeur ouvrent le menu rapide ou la caméra sans envoi implicite', () => {
   assert.match(html, /id="messageCameraDialog"[^>]*aria-labelledby="messageCameraTitle"/);
   assert.doesNotMatch(html, /id="messageCameraInput"/);
   assert.match(script, /composer\.addEventListener\('pointerdown'/);
@@ -225,6 +226,122 @@ test('les gestes du compositeur ouvrent les stickers ou la caméra sans envoyer 
   assert.equal(context.gestureTestResult.slowFirstTap, false);
   assert.equal(context.gestureTestResult.slowSecondTap, false);
   assert.equal(context.gestureTestResult.slowThirdTap, false);
+});
+
+test('le menu rapide remplace tous les contrôles du compositeur et garde les deux actions accessibles', () => {
+  const composerMarkup = html.match(/<div class="composer-area" id="composerArea">[\s\S]*?<div class="message-heartburst"/)?.[0];
+  assert.ok(composerMarkup, 'la zone du compositeur doit exister');
+  assert.match(composerMarkup, /<div class="composer-controls" id="composerControls">[\s\S]*id="messageComposer"[\s\S]*id="messageSendBtn"/);
+  assert.match(composerMarkup, /id="composerQuickMenu"[^>]*aria-hidden="true" inert hidden/);
+  assert.match(composerMarkup, /id="composerPasteButton"[^>]*type="button"/);
+  assert.match(composerMarkup, /id="composerStickersButton"[^>]*type="button"/);
+  assert.equal((composerMarkup.match(/class="composer-quick-action /g) || []).length, 2);
+  assert.match(composerMarkup, /data-i18n="chat\.paste"/);
+  assert.match(composerMarkup, /data-i18n="chat\.stickers"/);
+  assert.match(css, /#messages \.composer-area\.has-quick-actions \.composer-controls\s*\{[^}]*visibility:\s*hidden/);
+  assert.match(css, /#messages \.composer-quick-menu\s*\{[^}]*position:\s*absolute[^}]*grid-template-columns:\s*repeat\(2/);
+  assert.match(css, /#messages \.composer-quick-action--stickers svg/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?#messages \.composer-quick-menu/);
+  assert.match(script, /composerLongPressTimer = window\.setTimeout\(\(\) => \{\s*if \(composerPress === press\) openComposerQuickMenu\(\);\s*\}, 540\)/);
+  assert.match(script, /composer\.addEventListener\('contextmenu'[\s\S]*?openComposerQuickMenu\(\)[\s\S]*?composerPress\?\.longPressTriggered/);
+  assert.match(script, /composerStickersButton\?\.addEventListener\('click'[\s\S]*?stickerTrigger\.click\(\)/);
+
+  for (const key of [
+    'chat.composerQuickActions',
+    'chat.paste',
+    'chat.stickers',
+    'chat.clipboardEmpty',
+    'chat.clipboardUnavailable',
+    'chat.stickersUnavailable'
+  ]) {
+    assert.equal(Array.from(translations.matchAll(new RegExp(`'${key}':`, 'g'))).length, 8, `${key} doit exister dans les huit langues`);
+  }
+});
+
+test('l’ouverture et la fermeture du menu rapide masquent les contrôles et les retirent du parcours clavier', () => {
+  function createNode() {
+    const attributes = new Map();
+    const classes = new Set();
+    return {
+      attributes,
+      classes,
+      hidden: true,
+      classList: {
+        toggle(name, force) {
+          if (force) classes.add(name);
+          else classes.delete(name);
+        },
+        remove(name) { classes.delete(name); }
+      },
+      toggleAttribute(name, force) {
+        if (force) attributes.set(name, '');
+        else attributes.delete(name);
+      },
+      setAttribute(name, value) { attributes.set(name, value); }
+    };
+  }
+  const composerArea = createNode();
+  const controls = createNode();
+  const menu = createNode();
+  const context = {};
+  vm.runInNewContext(getFunctionSource('setComposerQuickActionMenuOpen'), context);
+
+  assert.equal(context.setComposerQuickActionMenuOpen(composerArea, controls, menu, true), true);
+  assert.equal(composerArea.classes.has('has-quick-actions'), true);
+  assert.equal(controls.attributes.has('inert'), true);
+  assert.equal(menu.hidden, false);
+  assert.equal(menu.attributes.has('inert'), false);
+  assert.equal(menu.attributes.get('aria-hidden'), 'false');
+
+  assert.equal(context.setComposerQuickActionMenuOpen(composerArea, controls, menu, false), true);
+  assert.equal(composerArea.classes.has('has-quick-actions'), false);
+  assert.equal(controls.attributes.has('inert'), false);
+  assert.equal(menu.hidden, true);
+  assert.equal(menu.attributes.has('inert'), true);
+  assert.equal(menu.attributes.get('aria-hidden'), 'true');
+});
+
+test('le collage insère uniquement du texte à la sélection et gère les refus du presse-papiers', async () => {
+  const composer = {
+    value: 'Bonjour monde',
+    selectionStart: 8,
+    selectionEnd: 13,
+    setRangeText(text, start, end, selectionMode) {
+      this.value = `${this.value.slice(0, start)}${text}${this.value.slice(end)}`;
+      this.selectionStart = start + text.length;
+      this.selectionEnd = this.selectionStart;
+      this.range = { text, start, end, selectionMode };
+    },
+    dispatchEvent(event) { this.dispatchedEvent = event; },
+    focus(options) { this.focusOptions = options; }
+  };
+  const context = vm.createContext({ Event });
+  vm.runInContext(getFunctionSource('insertTextAtComposerSelection'), context);
+  assert.equal(context.insertTextAtComposerSelection(composer, 'tout le monde'), true);
+  assert.equal(composer.value, 'Bonjour tout le monde');
+  assert.deepEqual(composer.range, { text: 'tout le monde', start: 8, end: 13, selectionMode: 'end' });
+  assert.equal(composer.dispatchedEvent.type, 'input');
+  assert.equal(composer.dispatchedEvent.bubbles, true);
+  assert.equal(composer.focusOptions.preventScroll, true);
+
+  const unchanged = { value: 'Texte conservé', selectionStart: 5, selectionEnd: 5 };
+  assert.equal(context.insertTextAtComposerSelection(unchanged, ''), false);
+  assert.equal(unchanged.value, 'Texte conservé');
+
+  vm.runInContext(getFunctionSource('readComposerClipboardText'), context);
+  assert.equal(await context.readComposerClipboardText({ async readText() { return 'collé'; } }), 'collé');
+  assert.equal(await context.readComposerClipboardText({ async readText() { return ''; } }), '');
+  await assert.rejects(() => context.readComposerClipboardText({
+    async readText() { throw new Error('permission refusée'); }
+  }), /permission refusée/);
+  assert.throws(() => context.readComposerClipboardText(null), /unavailable/);
+  const pasteHandlerStart = script.indexOf('const pasteFromComposerClipboard = async () => {');
+  const pasteHandlerEnd = script.indexOf('\n  };', pasteHandlerStart);
+  const pasteHandler = script.slice(pasteHandlerStart, pasteHandlerEnd);
+  assert.match(pasteHandler, /chat\.clipboardEmpty/);
+  assert.match(pasteHandler, /showClipboardUnavailable\(\)/);
+  assert.match(script, /chat\.clipboardUnavailable/);
+  assert.doesNotMatch(pasteHandler, /sendTextMessage|sendMediaFiles/);
 });
 
 test('la caméra gère les permissions, les appareils absents et les contextes non sécurisés', () => {
@@ -1109,16 +1226,17 @@ test('le mode de sélection met à jour plusieurs éléments puis restaure l’i
 });
 
 test('la suppression globale est réservée aux messages propres déjà envoyés', () => {
+  const recentCreatedAt = Date.now();
   const context = {};
   vm.runInNewContext(`
     ${getFunctionSource('canDeleteMessageForEveryone')}
     globalThis.globalDeleteEligibility = [
-      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'sent' }),
-      canDeleteMessageForEveryone({ sender: 'partner', deliveryState: 'sent' }),
-      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'queued' }),
-      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'failed' }),
-      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'sent', deletedForMe: true }),
-      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'sent', type: 'document', metadata: { bucket: 'unknown', path: 'file.bin' } })
+      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'sent', createdAt: ${recentCreatedAt} }),
+      canDeleteMessageForEveryone({ sender: 'partner', deliveryState: 'sent', createdAt: ${recentCreatedAt} }),
+      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'queued', createdAt: ${recentCreatedAt} }),
+      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'failed', createdAt: ${recentCreatedAt} }),
+      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'sent', createdAt: ${recentCreatedAt}, deletedForMe: true }),
+      canDeleteMessageForEveryone({ sender: 'me', deliveryState: 'sent', createdAt: ${recentCreatedAt}, type: 'document', metadata: { bucket: 'unknown', path: 'file.bin' } })
     ];
   `, context);
   assert.deepEqual(Array.from(context.globalDeleteEligibility), [true, false, false, false, false, false]);
@@ -1131,6 +1249,113 @@ test('la navigation garde son gestionnaire normal sans intercepteur du menu cont
   const navigationLinks = script.slice(navigationLinksStart, navigationLinksEnd);
   assert.match(navigationLinks, /link\.addEventListener\('click'/);
   assert.doesNotMatch(script, /interceptOutsideMessageMenuPress|messageMenuBackConsumed|message-more-actions/);
+});
+
+test('le tiroir de navigation présente les six destinations avec des icônes et des libellés traduits', () => {
+  const drawer = html.match(/<nav class="nav-drawer"[\s\S]*?<\/nav>/)?.[0];
+  assert.ok(drawer, 'le menu latéral doit être présent');
+  const routes = Array.from(drawer.matchAll(/<a href="#([^"]+)" class="nav-link[^"]*" data-section="([^"]+)"/g), match => [match[1], match[2]]);
+  assert.deepEqual(routes, [
+    ['accueil', 'accueil'],
+    ['messages', 'messages'],
+    ['souvenirs', 'souvenirs'],
+    ['multimedia', 'multimedia'],
+    ['jeux', 'jeux'],
+    ['plus', 'plus']
+  ]);
+  assert.equal((drawer.match(/class="nav-link-icon"/g) || []).length, 6);
+  assert.equal((drawer.match(/class="nav-link-label" data-i18n=/g) || []).length, 6);
+  assert.match(drawer, /id="navBackdrop"/);
+  assert.match(css, /#navLinks\.nav-links\.open/);
+  assert.match(css, /color-mix\(in srgb, var\(--bg-card\).*var\(--primary\)/);
+  assert.match(css, /@media \(max-width: 480px\)[\s\S]*?#navLinks\.nav-links/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?#navLinks\.nav-links/);
+});
+
+test('les libellés du menu sont disponibles dans toutes les langues prises en charge', () => {
+  for (const key of [
+    'nav.menuHome',
+    'nav.menuMessages',
+    'nav.menuMemories',
+    'nav.menuMedia',
+    'nav.menuGames',
+    'nav.menuSettings',
+    'nav.closeMenu'
+  ]) {
+    assert.equal(Array.from(translations.matchAll(new RegExp(`'${key}':`, 'g'))).length, 8, `${key} doit exister dans les huit langues`);
+  }
+});
+
+test('l’ouverture du tiroir synchronise le voile, l’inertie et les attributs accessibles', () => {
+  function createNode() {
+    const attributes = new Map();
+    const classes = new Set();
+    return {
+      attributes,
+      classes,
+      classList: {
+        toggle(name, force) {
+          if (force) classes.add(name);
+          else classes.delete(name);
+          return force;
+        }
+      },
+      setAttribute(name, value) { attributes.set(name, value); },
+      toggleAttribute(name, force) {
+        if (force) attributes.set(name, '');
+        else attributes.delete(name);
+      }
+    };
+  }
+
+  const nodes = new Map([
+    ['navDrawer', createNode()],
+    ['navLinks', createNode()],
+    ['navToggle', createNode()],
+    ['navBackdrop', createNode()]
+  ]);
+  const context = vm.createContext({ document: { getElementById: id => nodes.get(id) } });
+  vm.runInContext(getFunctionSource('setNavDrawerOpen'), context);
+
+  vm.runInContext('setNavDrawerOpen(true)', context);
+  assert.equal(nodes.get('navDrawer').attributes.has('inert'), false);
+  assert.equal(nodes.get('navDrawer').attributes.get('aria-hidden'), 'false');
+  assert.equal(nodes.get('navLinks').classes.has('open'), true);
+  assert.equal(nodes.get('navLinks').attributes.has('inert'), false);
+  assert.equal(nodes.get('navLinks').attributes.get('aria-hidden'), 'false');
+  assert.equal(nodes.get('navToggle').attributes.get('aria-expanded'), 'true');
+  assert.equal(nodes.get('navBackdrop').classes.has('open'), true);
+  assert.equal(nodes.get('navBackdrop').attributes.has('inert'), false);
+
+  vm.runInContext('setNavDrawerOpen(false)', context);
+  assert.equal(nodes.get('navDrawer').attributes.has('inert'), true);
+  assert.equal(nodes.get('navDrawer').attributes.get('aria-hidden'), 'true');
+  assert.equal(nodes.get('navLinks').classes.has('open'), false);
+  assert.equal(nodes.get('navLinks').attributes.has('inert'), true);
+  assert.equal(nodes.get('navLinks').attributes.get('aria-hidden'), 'true');
+  assert.equal(nodes.get('navToggle').attributes.get('aria-expanded'), 'false');
+  assert.equal(nodes.get('navBackdrop').classes.has('open'), false);
+  assert.equal(nodes.get('navBackdrop').attributes.has('inert'), true);
+});
+
+test('la rubrique active reste visible et est annoncée comme page courante', () => {
+  const links = ['accueil', 'messages', 'souvenirs'].map(section => ({
+    dataset: { section },
+    attributes: new Map(),
+    setAttribute(name, value) { this.attributes.set(name, value); },
+    removeAttribute(name) { this.attributes.delete(name); }
+  }));
+  const context = vm.createContext({
+    document: { querySelectorAll: () => links },
+    getAppCurrentSection: () => 'messages'
+  });
+  vm.runInContext(getFunctionSource('updateNavMenuForActiveSection'), context);
+  vm.runInContext('updateNavMenuForActiveSection()', context);
+
+  assert.equal(links[0].attributes.has('aria-current'), false);
+  assert.equal(links[1].attributes.get('aria-current'), 'page');
+  assert.equal(links[2].attributes.has('aria-current'), false);
+  assert.doesNotMatch(getFunctionSource('updateNavMenuForActiveSection'), /\.hidden\s*=/);
 });
 
 test('le dernier message est affiché au rendu et un contrôle permet d’y revenir', () => {
