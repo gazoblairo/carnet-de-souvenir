@@ -11,6 +11,8 @@
   const ICE_RECONNECT_GRACE_MS = 12_000;
   const MAX_ICE_RESTARTS = 2;
   const MAX_PENDING_ICE_CANDIDATES = 128;
+  const MAX_SEEN_SIGNAL_MESSAGES = 512;
+  const FAILED_ICE_GRACE_MS = 45_000;
   const STUN_ICE_SERVERS = Object.freeze([
     Object.freeze({ urls: 'stun:stun.l.google.com:19302' })
   ]);
@@ -94,6 +96,7 @@
   let signalReconnectAttempts = 0;
   let signalHandlers = new Set();
   let activeCall = null;
+  let finishedCallIds = new Set();
   let localOutboundCallPending = false;
   let pendingLocalAcceptCallId = null;
   let locallyAuthorizedCallIds = new Set();
@@ -103,6 +106,7 @@
   let mediaCallId = null;
   let mediaSetupPromise = null;
   let pendingIceCandidates = [];
+  let seenSignalMessages = new Set();
   let mediaReady = false;
   let remoteMediaReady = false;
   let readyReplySent = false;
@@ -1118,6 +1122,7 @@
     mediaCallId = null;
     mediaSetupPromise = null;
     pendingIceCandidates = [];
+    seenSignalMessages = new Set();
     mediaReady = false;
     remoteMediaReady = false;
     readyReplySent = false;
@@ -1131,7 +1136,8 @@
   }
 
   function finishCallMediaFailure(call, message) {
-    if (!call || activeCall?.id !== call.id) return;
+    if (!call || activeCall?.id !== call.id || mediaCallId !== call.id
+      || locallyStoppedCallId === call.id || mediaFailureCallId === call.id) return;
     mediaFailureCallId = call.id;
     mediaFailureMessage = message;
     stopWebRtcResources(call.id);
@@ -1183,12 +1189,13 @@
     iceReconnectTimer = null;
     iceRestartAttempts = 0;
     if (state !== 'in-progress') setUiState('in-progress', call.type);
+    else render();
   }
 
   async function createAndSendOffer(call, restartIce = false) {
     const connection = peerConnection;
     if (!connection || !isCurrentMediaCall(call.id) || currentUserId !== call.callerId) return;
-    if (connection.signalingState !== 'stable') return;
+    if (!restartIce && connection.signalingState !== 'stable') return;
     if (!restartIce && initialOfferCreated) return;
     if (restartIce) {
       if (iceRestartAttempts >= MAX_ICE_RESTARTS) {
@@ -1196,6 +1203,7 @@
         return;
       }
       iceRestartAttempts += 1;
+      if (connection.signalingState !== 'stable') return;
       connection.restartIce?.();
     } else {
       initialOfferCreated = true;
@@ -1213,22 +1221,27 @@
   }
 
   function scheduleIceRecovery(call, connection) {
-    if (iceReconnectTimer !== null || !isCurrentMediaCall(call.id) || peerConnection !== connection) return;
+    if (iceReconnectTimer !== null || !isCurrentMediaCall(call.id) || peerConnection !== connection
+      || connection.connectionState === 'connected') return;
     statusElement.textContent = 'Connexion interrompue · tentative de rétablissement…';
-    const gracePeriod = currentUserId === call.callerId
-      ? ICE_RECONNECT_GRACE_MS
-      : ICE_RECONNECT_GRACE_MS * 2;
+    const isCaller = currentUserId === call.callerId;
+    const hardFailure = connection.connectionState === 'failed' || connection.iceConnectionState === 'failed';
+    if (!isCaller && !hardFailure) {
+      statusElement.textContent = 'Réseau interrompu · attente de reprise par l’appelant…';
+      return;
+    }
+    const gracePeriod = isCaller ? ICE_RECONNECT_GRACE_MS : FAILED_ICE_GRACE_MS;
     iceReconnectTimer = window.setTimeout(() => {
       iceReconnectTimer = null;
       if (!isCurrentMediaCall(call.id) || peerConnection !== connection
         || connection.connectionState === 'connected') return;
-      if (currentUserId !== call.callerId) {
+      if (!isCaller) {
         finishCallMediaFailure(call, 'La connexion audio a été interrompue.');
         return;
       }
-      void createAndSendOffer(call, true).catch(() => {
-        finishCallMediaFailure(call, 'La connexion audio n’a pas pu être rétablie.');
-      });
+      void createAndSendOffer(call, true).then(() => {
+        scheduleIceRecovery(call, connection);
+      }).catch(() => finishCallMediaFailure(call, 'La connexion audio n’a pas pu être rétablie.'));
     }, gracePeriod);
   }
 
@@ -1436,6 +1449,20 @@
     if (!call || !CALL_TYPES.has(call.type) || !isCurrentMediaCall(call.id)
       || !matchesRemoteSignal(payload, call)) return;
     const connection = peerConnection;
+    let signalKey = null;
+    if (eventName === 'sdp' && ['offer', 'answer'].includes(payload?.type)
+      && typeof payload?.description?.sdp === 'string') {
+      signalKey = `sdp:${payload.type}:${payload.description.sdp}`;
+    } else if (eventName === 'ice' && payload?.candidate && typeof payload.candidate === 'object') {
+      try { signalKey = `ice:${JSON.stringify(payload.candidate)}`; } catch { signalKey = null; }
+    }
+    if (signalKey) {
+      if (seenSignalMessages.has(signalKey)) return;
+      if (seenSignalMessages.size >= MAX_SEEN_SIGNAL_MESSAGES) {
+        seenSignalMessages.delete(seenSignalMessages.values().next().value);
+      }
+      seenSignalMessages.add(signalKey);
+    }
     try {
       if (eventName === 'ready') {
         remoteMediaReady = true;
@@ -1443,8 +1470,8 @@
           readyReplySent = true;
           await sendSignal('ready', localSignalIdentity(call.id));
         }
-        if (currentUserId === call.callerId && mediaReady) {
-          await createAndSendOffer(call, initialOfferCreated);
+        if (currentUserId === call.callerId && mediaReady && !initialOfferCreated) {
+          await createAndSendOffer(call);
         }
         return;
       }
@@ -1493,6 +1520,8 @@
         await flushPendingIceCandidates(call, connection);
       }
     } catch {
+      if (!isCurrentMediaCall(call.id) || peerConnection !== connection
+        || locallyStoppedCallId === call.id || mediaFailureCallId === call.id) return;
       finishCallMediaFailure(call, `La négociation ${call.type === 'video' ? 'vidéo' : 'audio'} a échoué.`);
       console.error('Private WebRTC signaling failed.');
     }
@@ -1668,7 +1697,7 @@
   }
 
   function setCallFromServer(call, generation = accountGeneration) {
-    if (generation !== accountGeneration || !isParticipant(call)) return;
+    if (generation !== accountGeneration || !isParticipant(call) || finishedCallIds.has(call.id)) return;
     if (activeCall?.id === call.id && activeCall.status === 'accepted' && call.status === 'ringing') return;
     const previousStatus = activeCall?.id === call.id ? activeCall.status : null;
     const isIncoming = call.calleeId === currentUserId;
@@ -1710,6 +1739,7 @@
     } else if (call.status === 'accepted') {
       window.clearTimeout(ringingTimer);
       ringingTimer = null;
+      if (locallyStoppedCallId === call.id || mediaFailureCallId === call.id) return;
       if (previousStatus === 'ringing') dispatchAction('accepted', call.id);
       if (!locallyAuthorizedCallIds.has(call.id)) {
         setUiState('connecting', call.type, 'Appel accepté sur un autre appareil · microphone inactif ici.');
@@ -1752,6 +1782,7 @@
     const row = payload?.new || payload?.old;
     const call = normalizeCallRow(row);
     if (!call || !isParticipant(call, userId)) return;
+    if (finishedCallIds.has(call.id)) return;
     if ((call.callerId === userId && localOutboundCallPending
       && call.calleeId === partnerUserId && CALL_TYPES.has(call.type))
       || (call.calleeId === userId && pendingLocalAcceptCallId === call.id)) {
@@ -1949,6 +1980,7 @@
     partnerUserId = null;
     coupleId = null;
     activeCall = null;
+    finishedCallIds = new Set();
     locallyAuthorizedCallIds.clear();
     localOutboundCallPending = false;
     pendingLocalAcceptCallId = null;
@@ -2010,6 +2042,10 @@
 
   function finishCall(callStatus, callType = type) {
     const finishedCallId = activeCall?.id || null;
+    if (finishedCallId) {
+      finishedCallIds.add(finishedCallId);
+      if (finishedCallIds.size > 128) finishedCallIds.delete(finishedCallIds.values().next().value);
+    }
     const callFailure = finishedCallId && mediaFailureCallId === finishedCallId
       ? mediaFailureMessage
       : null;

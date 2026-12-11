@@ -854,7 +854,9 @@ test('un appel vidéo entrant accepte la caméra et négocie les pistes vidéo',
   const { row, signalChannel } = await establishIncomingMedia(harness, 'incoming-video', 'video');
   assert.equal(harness.window.CarnetCalls.getState().type, 'video');
   assert.equal(harness.mediaDeviceConstraints.length, 2);
+  assert.equal(harness.localStreams[0].getAudioTracks().length, 1);
   assert.equal(harness.localStreams[0].getVideoTracks().length, 1);
+  assert.deepEqual(harness.peerConnections[0].addedTracks.map(item => item.track.kind), ['audio', 'video']);
 
   emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
     type: 'offer',
@@ -867,6 +869,35 @@ test('un appel vidéo entrant accepte la caméra et négocie les pistes vidéo',
   const connection = harness.peerConnections[0];
   assert.equal(connection.createdAnswers, 1);
   assert.match(connection.localDescription.sdp, /m=video/);
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'offer',
+    description: {
+      type: 'offer',
+      sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'
+    }
+  });
+  await settle();
+  assert.equal(connection.createdAnswers, 1, 'une même offre Realtime ne doit pas être traitée deux fois');
+});
+
+test('les signaux ready dupliqués ne lancent pas de redémarrage ICE ni de fin d’appel', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishOutgoingMedia(harness);
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+  const connection = harness.peerConnections[0];
+  assert.equal(connection.createdOffers.length, 1);
+
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  emitSignal(signalChannel, 'ready', row.id, harness.partnerId);
+  await settle();
+
+  assert.equal(connection.createdOffers.length, 1);
+  assert.equal(connection.restartIceCalls, 0);
+  assert.equal(connection.closed, false);
+  assert.equal(harness.rpcCalls.some(call => call.name === 'end_call'), false);
 });
 
 test('un appel vidéo demande audio et caméra puis affiche les deux flux', async t => {
@@ -1602,6 +1633,26 @@ test('raccrocher ferme la connexion et libère les pistes et le lecteur audio', 
   assert.equal(harness.window.CarnetCalls.getState().state, 'ended');
 });
 
+test('une ancienne ligne Realtime ringing reçue en double ne réouvre pas un appel terminé', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row } = await connectOutgoingMedia(harness);
+  harness.clickAction('hangup');
+  await settle();
+  assert.equal(harness.window.CarnetCalls.getState().state, 'ended');
+  const channel = harness.channels.find(item => item.name === `calls:${harness.userId}`);
+  const staleRingingRow = { ...row, status: 'ringing' };
+
+  channel.emit('postgres_changes', { new: staleRingingRow });
+  channel.emit('postgres_changes', { new: staleRingingRow });
+  await settle();
+
+  assert.equal(harness.window.CarnetCalls.getState().state, 'ended');
+  assert.equal(harness.window.CarnetCalls.getState().callId, null);
+  assert.equal(harness.peerConnections.length, 1);
+  assert.equal(harness.peerConnections[0].closed, true);
+});
+
 test('raccrocher un appel vidéo libère les pistes vidéo locales et distantes', async t => {
   const harness = createHarness();
   t.after(() => harness.window.CarnetCalls.cleanup());
@@ -1746,6 +1797,35 @@ test('le retour réseau déclenche une reprise WebRTC côté appelant', async t 
   await settle();
   assert.equal(connection.restartIceCalls, 1);
   assert.match(harness.document.getElementById('callStatus').textContent, /réseau rétabli|connexion/i);
+});
+
+test('une déconnexion ICE temporaire côté destinataire ne raccroche pas et attend la reprise', async t => {
+  const harness = createHarness({ shortIceTimers: true });
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { row, signalChannel } = await establishIncomingMedia(harness, 'incoming-ice-disconnect');
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'offer',
+    description: { type: 'offer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+  });
+  await settle();
+  const connection = harness.peerConnections[0];
+  connection.connect();
+  connection.setIceState('disconnected');
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  assert.equal(harness.window.CarnetCalls.getState().state, 'in-progress');
+  assert.equal(connection.closed, false);
+  assert.equal(harness.localStreams[0].getAudioTracks()[0].readyState, 'live');
+  assert.equal(harness.rpcCalls.some(call => call.name === 'end_call'), false);
+
+  emitSignal(signalChannel, 'sdp', row.id, harness.partnerId, {
+    type: 'offer',
+    description: { type: 'offer', sdp: 'v=0\r\na=ice-ufrag:restart\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' }
+  });
+  await settle();
+  connection.connect();
+  assert.equal(harness.window.CarnetCalls.getState().state, 'in-progress');
+  assert.equal(connection.closed, false);
 });
 
 test('réduire puis restaurer l’écran conserve la connexion audio active', async t => {
