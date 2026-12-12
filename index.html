@@ -62,7 +62,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261211g">
+  <link rel="stylesheet" href="css/style.css?v=20261212i">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -959,6 +959,11 @@
                     <option value="compact" data-i18n="mediaSettings.compact">Compacte</option>
                   </select>
                 </div>
+                <div class="media-preference-row personal-page-background-setting">
+                  <div class="media-preference-copy"><strong>🎨 Personnaliser l’arrière-plan de mon espace</strong><span class="media-preference-hint">Choisissez une photo personnelle pour la page des trois cercles.</span></div>
+                  <div class="personal-page-background-controls"><img id="personalPageBackgroundPreview" alt="Photo d’arrière-plan actuelle" hidden><span id="personalPageBackgroundEmpty">Aucune photo personnalisée</span><button class="btn-secondary btn-sm" id="personalPageBackgroundChoose" type="button">📸 Choisir une photo</button><button class="btn-secondary btn-sm" id="personalPageBackgroundRemove" type="button" disabled>Retirer la photo</button></div>
+                  <p id="personalPageBackgroundStatus" class="personal-page-background-status" role="status" aria-live="polite"></p>
+                </div>
               </section>
               <section class="media-settings-panel" id="mediaSettingsPhotos" role="tabpanel" aria-labelledby="mediaSettingsPhotosTab" data-media-settings-panel="photos" hidden>
                 <div class="media-settings-panel-heading">
@@ -1121,6 +1126,7 @@
             </footer>
           </div>
         </dialog>
+        <input id="personalPageBackgroundInput" type="file" accept="image/*" hidden>
         <div class="media-pages-viewport">
           <div class="media-pages-track" id="mediaPagesTrack" data-active-page="photos">
             <section class="media-page is-active" id="mediaPhotosPage" role="tabpanel" aria-labelledby="mediaPhotosTab">
@@ -1246,6 +1252,29 @@
             </section>
           </div>
         </div>
+        <button class="personal-media-fab" id="personalMediaFab" type="button" aria-label="Ouvrir la page des outils personnels Médias" aria-expanded="false" aria-controls="personalMediaQuickMenu" title="Outils personnels"><svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><path d="M24 3.5 28.7 18l14.8 6-14.8 6L24 44.5 19.3 30 4.5 24l14.8-6L24 3.5Z"/><path d="m38 3 1.7 5.3L45 10l-5.3 1.7L38 17l-1.7-5.3L31 10l5.3-1.7L38 3Z"/></svg></button>
+        <section class="personal-media-page" id="personalMediaQuickMenu" aria-labelledby="personalMediaPageTitle" hidden>
+          <div class="personal-media-page-background" id="personalMediaPageBackground" aria-hidden="true" hidden></div>
+          <header class="personal-media-page-header"><button type="button" id="personalMediaClose" aria-label="Retour à Médias">← <span>Retour à Médias</span></button><div class="personal-media-page-brand">NOTRE CARNET <span aria-hidden="true">♥</span></div><span class="personal-media-header-spacer" aria-hidden="true"></span></header>
+          <main class="personal-media-page-main">
+            <section class="personal-media-menu-view" id="personalMediaMenuView">
+              <aside class="personal-media-customize-prompt" id="personalMediaCustomizePrompt" aria-labelledby="personalMediaCustomizeTitle" hidden><span class="personal-media-customize-icon" aria-hidden="true">📷</span><h2 id="personalMediaCustomizeTitle">✨ Ton espace mérite une touche personnelle !</h2><p>Choisis une photo de ta galerie pour créer un univers qui te ressemble.</p><button class="btn-primary" id="personalMediaCustomizeButton" type="button">📸 Personnaliser mon espace</button><span id="personalMediaCustomizeStatus" role="status" aria-live="polite"></span></aside>
+              <div class="personal-media-feature-grid">
+                <button class="personal-media-feature-circle" type="button" data-open-personal-feature="chest" aria-label="Ouvrir le Coffre à souvenirs"><span aria-hidden="true">🎁</span><small>Coffre à souvenirs</small></button>
+                <button class="personal-media-feature-circle" type="button" data-open-personal-feature="slideshow" aria-label="Ouvrir le Diaporama automatique"><span aria-hidden="true">🎞️</span><small>Diaporama automatique</small></button>
+                <button class="personal-media-feature-circle" type="button" data-open-personal-feature="private" aria-label="Ouvrir les Albums privés"><span aria-hidden="true">🔒</span><small>Albums privés</small></button>
+              </div>
+            </section>
+            <section class="personal-media-feature-view" id="personalMediaFeatureView" hidden>
+              <button class="personal-media-feature-back" type="button" id="personalMediaBack">← Retour aux cercles</button>
+              <div id="personalMediaFeatureContent">
+              <article class="personal-media-card" data-personal-feature-card="chest" hidden><h3 id="personalMediaChestTitle">🎁 Coffres à souvenirs</h3><form id="memoryChestForm"><label>Nom<input name="name" maxlength="60" required placeholder="Nos beaux moments"></label><label>Mode<select name="mode"><option value="free">Libre</option><option value="timed">Ouverture à une date</option></select></label><label data-chest-date hidden>Date d’ouverture<input name="openAt" type="datetime-local"></label><label>Souvenir<textarea name="note" maxlength="1000" placeholder="Un mot à garder…"></textarea></label><button class="btn-primary btn-sm">Créer le coffre</button></form><div id="memoryChests" class="personal-media-list" aria-live="polite"></div></article>
+              <article class="personal-media-card" data-personal-feature-card="slideshow" hidden><h3 id="personalMediaSlideshowTitle">🎞️ Diaporama</h3><p>Choisissez des photos ou laissez la sélection vide pour utiliser toute la galerie visible.</p><label>Photos<select id="slidePhotoChoices" multiple size="4"></select></label><label>Durée<select id="slideDuration"><option value="3">3 secondes</option><option value="5" selected>5 secondes</option><option value="8">8 secondes</option><option value="12">12 secondes</option></select></label><label>Transition<select id="slideTransition"><option value="fade">Fondu</option><option value="slide">Glissement</option></select></label><button id="startSlideshow" class="btn-primary btn-sm" type="button">Lancer le diaporama</button></article>
+              <article class="personal-media-card" data-personal-feature-card="private" hidden><h3 id="personalMediaPrivateTitle">🔒 Albums privés chiffrés</h3><form id="privateAlbumForm"><label>Nom de l’album<input name="name" maxlength="60" required placeholder="Mes instants précieux"></label><label>Mot de passe (8 caractères minimum)<input name="password" type="password" minlength="8" required autocomplete="new-password"></label><label>Photos à déplacer<select name="photoIds" id="privatePhotoChoices" multiple size="4"></select></label><button class="btn-primary btn-sm">Créer et chiffrer</button></form><div id="privateAlbums" class="personal-media-list" aria-live="polite"></div><p class="personal-media-note">Les photos sont chiffrées. Le mot de passe ne peut pas être récupéré.</p></article>
+            </div>
+            </section>
+          </main>
+        </section>
       </section>
 
       <div class="media-bulk-action-bar" id="galleryBulkActionBar" role="toolbar" aria-label="Actions sur les photos" data-i18n-attr="aria-label" data-i18n-aria-label="selection.photosToolbar" hidden>
@@ -2432,7 +2461,9 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261211c"></script>
+  <script src="js/script.js?v=20261212b"></script>
+  <script src="js/personal-media.js?v=20261212g"></script>
+  <script src="js/personal-media-floating.js?v=20261212f"></script>
   <script src="js/calls.js?v=20261211c"></script>
 </body>
 </html>

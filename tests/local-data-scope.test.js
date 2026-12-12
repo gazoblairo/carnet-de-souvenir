@@ -51,6 +51,17 @@ test('every required personal collection is namespaced by the Supabase user ID',
   }
 });
 
+test('private media features stay separate when two accounts switch on the same device', () => {
+  const { api } = createScope();
+  api.activateUser('account-a');
+  api.write('mediaFeatures', { chests: [{ id: 'a-chest', memories: [{ kind: 'photo', id: 'memory-a', photoId: 'photo-a', name: 'A', ambience: { trackId: 'track-a', name: 'A song' } }, { kind: 'letter', id: 'letter-a', title: 'A letter', text: 'Private text' }] }], privateAlbums: [{ id: 'a-album' }], personalPageBackgroundPhotoId: 'a-background' });
+  api.activateUser('account-b');
+  assert.deepEqual(JSON.parse(JSON.stringify(api.read('mediaFeatures', {}))), {});
+  api.write('mediaFeatures', { chests: [{ id: 'b-chest' }] });
+  api.activateUser('account-a');
+  assert.deepEqual(JSON.parse(JSON.stringify(api.read('mediaFeatures', {}))), { chests: [{ id: 'a-chest', memories: [{ kind: 'photo', id: 'memory-a', photoId: 'photo-a', name: 'A', ambience: { trackId: 'track-a', name: 'A song' } }, { kind: 'letter', id: 'letter-a', title: 'A letter', text: 'Private text' }] }], privateAlbums: [{ id: 'a-album' }], personalPageBackgroundPhotoId: 'a-background' });
+});
+
 test('two members of one couple remain separate because local collections are not synced', () => {
   const { api } = createScope();
   api.activateUser('partner-a');

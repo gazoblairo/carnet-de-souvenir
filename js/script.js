@@ -8917,7 +8917,8 @@ function blobToGalleryDataUrl(blob) {
 }
 
 function renderGallery() {
-  const photos = getGallery();
+  const hiddenPrivateIds = new Set(window.LocalDataScope?.read?.('mediaFeatures', {})?.privatePhotoIds || []);
+  const photos = getGallery().filter(photo => !hiddenPrivateIds.has(String(photo.id)));
   const grid = document.getElementById('galleryGrid');
   const empty = document.getElementById('galleryEmpty');
 
@@ -8935,6 +8936,91 @@ function renderGallery() {
   photos.forEach(photo => grid.appendChild(createGalleryItem(photo)));
   updateMediaSelectionUI('photos');
 }
+
+window.PersonalMediaGallery = Object.freeze({
+  list: () => getGallery().map(photo => ({ ...photo })),
+  findPhoto: photoId => {
+    const scope = window.LocalDataScope?.getContext?.();
+    if (!scope || galleryDatabaseScopeKey !== `${scope.kind}:${scope.userId}`) return null;
+    return getGallery().find(photo => String(photo.id) === String(photoId)) || null;
+  },
+  importFiles: async (files, input) => {
+    const scope = window.LocalDataScope?.getContext?.();
+    if (!scope || !window.LocalDataScope.isCurrent(scope)) throw new Error('La Galerie est verrouillée.');
+    const previousIds = new Set(getGallery().map(photo => String(photo.id)));
+    const selectedFiles = Array.from(files || []);
+    const fingerprint = async blob => {
+      if (!window.crypto?.subtle || !(blob instanceof Blob)) return null;
+      const digest = new Uint8Array(await window.crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
+      return [...digest].map(byte => byte.toString(16).padStart(2, '0')).join('');
+    };
+    const existing = getGallery().filter(photo => photo.blob instanceof Blob);
+    const existingByHash = new Map();
+    const candidateCache = new Map();
+    const uniqueFiles = [];
+    const pendingHashes = new Set();
+    const selectedHashes = [];
+    for (const file of selectedFiles) {
+      const hash = await fingerprint(file);
+      if (!hash) { uniqueFiles.push(file); selectedHashes.push(null); continue; }
+      if (!existingByHash.has(hash)) {
+        const candidates = existing.filter(photo => photo.blob.size === file.size && photo.blob.type === file.type);
+        for (const photo of candidates) {
+          let photoHash = candidateCache.get(String(photo.id));
+          if (!photoHash) { photoHash = await fingerprint(photo.blob); candidateCache.set(String(photo.id), photoHash); }
+          if (photoHash) existingByHash.set(photoHash, photo);
+        }
+      }
+      selectedHashes.push(hash);
+      if (!existingByHash.has(hash) && !pendingHashes.has(hash)) { uniqueFiles.push(file); pendingHashes.add(hash); }
+    }
+    await importGalleryFiles(uniqueFiles, input, null);
+    if (input) input.value = '';
+    if (!window.LocalDataScope.isCurrent(scope)) throw new Error('Le compte a changé pendant l’import des photos.');
+    const imported = getGallery().filter(photo => !previousIds.has(String(photo.id)));
+    const importedByHash = new Map();
+    for (const photo of imported) { const hash = await fingerprint(photo.blob); if (hash) importedByHash.set(hash, photo); }
+    const result = new Map();
+    for (const hash of selectedHashes) {
+      const photo = hash ? existingByHash.get(hash) || importedByHash.get(hash) : imported.shift();
+      if (photo) result.set(String(photo.id), photo);
+    }
+    return [...result.values()];
+  },
+  delete: deleteGalleryRecord,
+  refresh: refreshGalleryForLocalScope,
+  restore: async (photo, blob) => { await persistGalleryPhoto(photo, blob); return refreshGalleryForLocalScope(); }
+});
+
+window.PersonalMediaLibrary = Object.freeze({
+  listPhotos: () => getGallery().map(photo => ({ id: String(photo.id), name: photo.name || '', favorite: photo.favorite === true })),
+  listAudioTracks: async () => {
+    const scope = window.LocalDataScope?.getContext?.();
+    if (!scope) throw new Error('La bibliothèque Médias est verrouillée.');
+    const tracks = await getStoredAudios();
+    if (!window.LocalDataScope.isCurrent(scope)) throw new Error('Le compte a changé pendant la lecture de la bibliothèque audio.');
+    return tracks.map(track => ({ id: String(track.id), name: track.name || 'Fichier audio', type: track.type || 'Audio' }));
+  },
+  playAudioTrack: async trackId => {
+    const scope = window.LocalDataScope?.getContext?.();
+    if (!scope) throw new Error('La bibliothèque musicale est verrouillée.');
+    if (await renderPlaylist() !== true) throw new Error('La bibliothèque musicale n’a pas pu être chargée.');
+    if (!window.LocalDataScope.isCurrent(scope)) throw new Error('Le compte a changé avant la lecture.');
+    const index = playlistTracks.findIndex(track => String(track.id) === String(trackId));
+    if (index < 0) throw new Error('Cette piste n’est plus disponible dans la bibliothèque musicale.');
+    await playTrack(index);
+  },
+  pauseAudioTrack: async trackId => {
+    const current = playlistTracks[currentTrackIndex];
+    if (!currentAudio || (trackId != null && String(current?.id) !== String(trackId))) return;
+    currentAudio.pause();
+    try { currentAudio.currentTime = 0; } catch {}
+    updatePlayerUI();
+  },
+  isAudioTrackPlaying: trackId => !!currentAudio && !currentAudio.paused && String(playlistTracks[currentTrackIndex]?.id) === String(trackId),
+  setAudioVolume: volume => { getAudioPlayer().volume = Math.max(0, Math.min(1, Number(volume) || 0)); },
+  getAudioVolume: () => currentAudio?.volume ?? 1
+});
 
 function createGalleryItem(photo) {
   const item = document.createElement('article');
@@ -9265,10 +9351,17 @@ function updateGalleryImportProgress(current, total) {
 
 async function importGalleryFiles(files, input, addPhotoButton) {
   if (!files.length || galleryImportInProgress) return;
+  const importScope = window.LocalDataScope?.getContext?.();
+  if (!importScope) throw new Error('La Galerie est verrouillée.');
   galleryImportInProgress = true;
   input.value = '';
   if (addPhotoButton) addPhotoButton.disabled = true;
   await galleryReadyPromise;
+  if (!window.LocalDataScope?.isCurrent?.(importScope)) {
+    galleryImportInProgress = false;
+    if (addPhotoButton) addPhotoButton.disabled = false;
+    throw new Error('Le compte a changé avant l’import des photos.');
+  }
   updateGalleryImportProgress(0, files.length);
 
   const photos = getGallery().slice();
@@ -9281,8 +9374,10 @@ async function importGalleryFiles(files, input, addPhotoButton) {
       const file = files[index];
       try {
         const blob = await readGalleryFile(file);
+        if (!window.LocalDataScope?.isCurrent?.(importScope)) throw new Error('Le compte a changé pendant l’import des photos.');
         const photo = { id: generateId(), blob, size: blob.size, type: blob.type, src: URL.createObjectURL(blob), name: file.name, added: Date.now() };
         await persistGalleryPhoto(photo, blob);
+        if (!window.LocalDataScope?.isCurrent?.(importScope)) { URL.revokeObjectURL(photo.src); throw new Error('Le compte a changé pendant l’import des photos.'); }
         photos.push(photo);
         galleryPhotosCache = photos;
         savedPhotoCount += 1;
@@ -9297,7 +9392,7 @@ async function importGalleryFiles(files, input, addPhotoButton) {
       await new Promise(resolve => setTimeout(resolve, 0));
     }
 
-    renderGallery();
+    if (window.LocalDataScope?.isCurrent?.(importScope)) renderGallery();
     if (failedCount) {
       showToast(`${window.I18n?.t('gallery.importSummary', { count: savedPhotoCount, failed: failedCount }) || `${savedPhotoCount} image(s) enregistrée(s), ${failedCount} échec(s).`} ${failedFiles.join(', ')}`);
     } else if (savedPhotoCount) {

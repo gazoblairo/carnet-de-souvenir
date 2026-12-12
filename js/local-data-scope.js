@@ -15,7 +15,8 @@
     challengeHistory: { key: 'carnet_challenge_history', kind: 'array' },
     gameState: { key: 'carnet_game_state', kind: 'object' },
     messageHeader: { key: 'carnet_message_header', kind: 'object' },
-    bubbleColors: { key: 'carnet_message_bubble_colors', kind: 'object' }
+    bubbleColors: { key: 'carnet_message_bubble_colors', kind: 'object' },
+    mediaFeatures: { key: 'carnet_media_features', kind: 'object' }
   });
   const LEGACY_KEYS = Object.freeze(Object.fromEntries(Object.entries(COLLECTIONS).map(([name, entry]) => [entry.key, name])));
   const SETTINGS_PROFILE_FIELDS = Object.freeze([

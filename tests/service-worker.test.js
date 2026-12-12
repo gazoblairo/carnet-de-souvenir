@@ -29,7 +29,7 @@ function loadWorker({ cachedResponses = new Map(), fetchImpl } = {}) {
     console,
     caches: {
       async open(name) {
-        assert.equal(name, 'carnet-v160');
+        assert.equal(name, 'carnet-v168');
         return cache;
       },
       async keys() { return []; },
@@ -72,7 +72,7 @@ async function runFetch(fetchHandler, { url, mode = 'cors', method = 'GET' }) {
 }
 
 test('a cached resource is returned as a Response', async () => {
-  const cachedUrl = 'https://notrecarnet.example/css/style.css?v=20261211g';
+  const cachedUrl = 'https://notrecarnet.example/css/style.css?v=20261212i';
   const { fetchHandler } = loadWorker({
     cachedResponses: new Map([[cachedUrl, new Response('cached-css', { status: 200 })]]),
     fetchImpl: async () => new Response('fresh-css', { status: 200 })
@@ -85,9 +85,12 @@ test('a cached resource is returned as a Response', async () => {
 });
 
 test('the current offline shell precaches the login fix and the no-zoom stylesheet', () => {
-  assert.match(source, /CACHE_NAME = 'carnet-v160'/);
+  assert.match(source, /CACHE_NAME = 'carnet-v168'/);
   assert.match(source, /'\/index\.html'/);
-  assert.match(source, /'\/css\/style\.css\?v=20261211g'/);
+  assert.match(source, /'\/css\/style\.css\?v=20261212i'/);
+  assert.match(source, /'\/js\/personal-media-floating\.js\?v=20261212f'/);
+  assert.match(source, /'\/js\/script\.js\?v=20261212b'/);
+  assert.match(source, /'\/js\/personal-media\.js\?v=20261212g'/);
   assert.match(source, /'\/js\/phone-auth\.js\?v=20261211a'/);
   assert.match(source, /'\/js\/sounds\.js\?v=20261211a'/);
   assert.match(source, /'\/js\/call-audio\.js\?v=20261211b'/);
@@ -96,7 +99,7 @@ test('the current offline shell precaches the login fix and the no-zoom styleshe
 });
 
 test('an uncached resource is fetched and cached as a versioned Response', async () => {
-  const scriptUrl = 'https://notrecarnet.example/js/script.js?v=20261211c';
+  const scriptUrl = 'https://notrecarnet.example/js/script.js?v=20261212b';
   let requestedUrl = null;
   const { fetchHandler, putCalls } = loadWorker({
     fetchImpl: async (request) => {
