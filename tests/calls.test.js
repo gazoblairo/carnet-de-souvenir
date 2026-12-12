@@ -905,6 +905,25 @@ test('les signaux ready dupliqués ne lancent pas de redémarrage ICE ni de fin 
   assert.equal(harness.rpcCalls.some(call => call.name === 'end_call'), false);
 });
 
+test('un événement ontrack audio répété conserve une piste et une seule lecture distante', async t => {
+  const harness = createHarness();
+  t.after(() => harness.window.CarnetCalls.cleanup());
+  const { connection } = await connectOutgoingMedia(harness);
+  const remoteAudio = harness.document.getElementById('callRemoteAudio');
+  const remoteTrack = remoteAudio.srcObject.getAudioTracks()[0];
+
+  connection.ontrack({ track: remoteTrack, streams: [] });
+  connection.ontrack({ track: remoteTrack, streams: [] });
+
+  assert.equal(harness.peerConnections.length, 1);
+  assert.equal(connection.addedTracks.filter(item => item.track.kind === 'audio').length, 1);
+  assert.equal(remoteAudio.srcObject.getAudioTracks().length, 1);
+  assert.equal(remoteAudio.playCount, 1);
+  assert.ok(harness.consoleInfos.some(([label, details]) => label === 'Call audio topology.'
+    && details.phase === 'duplicate-track-event'
+    && details.remoteAudioTracks.length === 1));
+});
+
 test('un appel vidéo demande audio et caméra puis affiche les deux flux', async t => {
   const harness = createHarness();
   t.after(() => harness.window.CarnetCalls.cleanup());

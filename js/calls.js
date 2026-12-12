@@ -960,6 +960,28 @@
     });
   }
 
+  function reportAudioTopology(phase, call, connection = peerConnection) {
+    const localTracks = localMediaStream?.getAudioTracks?.() || [];
+    const remoteTracks = remoteAudioStream?.getAudioTracks?.() || [];
+    const audioElements = Array.from(document.querySelectorAll?.('audio') || []);
+    console.info('Call audio topology.', {
+      phase,
+      callType: call?.type || type,
+      peerConnectionActive: !!connection && connection === peerConnection
+        && connection.connectionState !== 'closed',
+      localAudioTracks: localTracks.map(track => ({
+        enabled: track.enabled, muted: track.muted, readyState: track.readyState
+      })),
+      remoteAudioTracks: remoteTracks.map(track => ({
+        enabled: track.enabled, muted: track.muted, readyState: track.readyState
+      })),
+      remoteAudioElementsReadingStream: remoteAudioStream ? audioElements.filter(element =>
+        element.srcObject === remoteAudioStream && element.paused !== true).length : 0,
+      remoteAudioPaused: remoteAudio?.paused ?? null,
+      remoteVideoMuted: remoteVideo?.muted ?? null
+    });
+  }
+
   async function reportAvailableMicrophones(mediaDevices, track) {
     if (typeof mediaDevices.enumerateDevices !== 'function') return;
     try {
@@ -1081,6 +1103,9 @@
 
   function stopWebRtcResources(callId = mediaCallId) {
     if (callId && mediaCallId && callId !== mediaCallId) return;
+    if (peerConnection || localMediaStream || remoteMediaStream) {
+      reportAudioTopology('teardown', activeCall, peerConnection);
+    }
     window.clearTimeout(iceReconnectTimer);
     iceReconnectTimer = null;
     remoteMediaStream?.getTracks?.().forEach(track => {
@@ -1323,6 +1348,7 @@
     audioTracks.forEach(reportMicrophoneSettings);
     void reportAvailableMicrophones(mediaDevices, audioTracks[0]);
     localMediaStream = stream;
+    reportAudioTopology('microphone-captured', call);
     audioTracks.forEach(track => {
       track.enabled = !microphoneMuted;
       track.onended = () => {
@@ -1373,6 +1399,7 @@
 
     const connection = new window.RTCPeerConnection(configuration);
     peerConnection = connection;
+    reportAudioTopology('peer-connection-created', call, connection);
     remoteMediaStream = new window.MediaStream();
     remoteAudioStream = new window.MediaStream();
     connection.onicecandidate = event => {
@@ -1418,6 +1445,7 @@
             }
           });
         }
+        reportAudioTopology(isNewRemoteTrack ? 'remote-audio-track-added' : 'duplicate-track-event', call, connection);
       }
       if (incomingTrack?.kind === 'video') syncVideoElements();
       if (incomingTrack?.kind === 'video' && remoteVideo) {
@@ -1430,6 +1458,7 @@
     connection.oniceconnectionstatechange = () => handlePeerConnectionState(call, connection);
     localMediaStream.getAudioTracks().forEach(track => connection.addTrack(track, localMediaStream));
     localMediaStream.getVideoTracks?.().forEach(track => connection.addTrack(track, localMediaStream));
+    reportAudioTopology('local-tracks-added-to-peer-connection', call, connection);
 
     mediaReady = true;
     await sendSignal('ready', localSignalIdentity(call.id));
@@ -1706,6 +1735,7 @@
   async function hangupActiveCall() {
     if (!activeCall || callActionInFlight) return;
     const call = activeCall;
+    dispatchAction('hangup', call.id);
     const functionName = call.status === 'ringing' && call.callerId === currentUserId
       ? 'cancel_call'
       : 'end_call';
@@ -2172,6 +2202,7 @@
       locallyAuthorizedCallIds.add(call.id);
       setCallFromServer(call, generation);
       dispatchAction('start', call.id);
+      void window.CarnetCallPush?.notify(call.id);
     } catch (error) {
       if (operationGeneration !== accountGeneration) return;
       const diagnostic = stage === 'RPC response validation'

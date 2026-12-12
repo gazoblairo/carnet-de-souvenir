@@ -114,9 +114,9 @@ test('les messages texte reçus restent notifiables après activation et le cont
   assert.equal(notifications[0][1].body, 'notification.genericBody');
 });
 
-test('le mode par type utilise CarnetSounds et le son personnalisé reste un choix effectif', async () => {
+test('le mode par type utilise le module des sons généraux et le son personnalisé reste un choix effectif', async () => {
   const byType = createHarness({ enabled: true, sound: 'soft' });
-  byType.window.CarnetSounds = { play: async category => byType.soundCalls.push(category) };
+  byType.window.CarnetAppSounds = { play: async category => byType.soundCalls.push(category) };
   byType.observer([{ id: 'typed-sound', sender: 'partner', type: 'text', text: 'Bonjour' }]);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(byType.soundCalls, ['messages']);
@@ -127,7 +127,7 @@ test('le mode par type utilise CarnetSounds et le son personnalisé reste un cho
     sound: 'custom',
     customSound: { name: 'Mon son', dataUrl: 'data:audio/wav;base64,AA==' }
   });
-  custom.window.CarnetSounds = { play: async category => custom.soundCalls.push(category) };
+  custom.window.CarnetAppSounds = { play: async category => custom.soundCalls.push(category) };
   custom.observer([{ id: 'custom-sound', sender: 'partner', type: 'text', text: 'Bonjour' }]);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(custom.audioSources, ['data:audio/wav;base64,AA==']);

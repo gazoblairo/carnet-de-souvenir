@@ -2,10 +2,8 @@
   'use strict';
 
   const PREFIX = 'carnet_sounds_v1';
-  const CATEGORIES = ['incomingCall', 'callAmbience', 'messages', 'voice', 'media', 'confirmation', 'endCall'];
+  const CATEGORIES = ['messages', 'voice', 'media', 'confirmation', 'endCall'];
   const LIMITS = Object.freeze({
-    incomingCall: [15, 30],
-    callAmbience: [15, 30],
     messages: [2, 4],
     voice: [2, 4],
     media: [2, 4],
@@ -17,48 +15,20 @@
     volume: 0.7,
     ambience: 'romantic',
     selections: Object.freeze({
-      incomingCall: 'builtin-romance',
-      callAmbience: 'none',
       messages: 'preset:discrete:message',
       voice: 'preset:discrete:voice',
       media: 'preset:discrete:message',
       confirmation: 'preset:classic:confirmation',
       endCall: 'preset:classic:end'
     }),
-    callAmbienceEnabled: false,
-    callAmbienceVolume: 0.35,
-    incomingCallVolume: 0.7
   });
-  function createRingtoneNotes(frequencies, phraseInterval) {
-    const notes = [];
-    for (let phrase = 0; phrase < 9; phrase += 1) {
-      frequencies.forEach((frequency, index) => {
-        notes.push({ frequency, delay: phrase * phraseInterval + index * 0.18 });
-      });
-    }
-    return notes;
-  }
-
-  const DEFAULT_RINGTONES = Object.freeze([
-    Object.freeze({ id: 'builtin-romance', name: 'Romance', nameKey: 'sound.ringtoneRomance', duration: 21, notes: createRingtoneNotes([523.25, 659.25, 783.99, 659.25], 2.5) }),
-    Object.freeze({ id: 'builtin-heartbeat', name: 'Heartbeat', nameKey: 'sound.ringtoneHeartbeat', duration: 21, notes: createRingtoneNotes([392, 392, 523.25, 659.25], 2.5) }),
-    Object.freeze({ id: 'builtin-bell', name: 'Classic Bell', nameKey: 'sound.ringtoneBell', duration: 20, notes: createRingtoneNotes([659.25, 880, 659.25], 2.4) }),
-    Object.freeze({ id: 'builtin-soft', name: 'Soft Chime', nameKey: 'sound.ringtoneSoft', duration: 20, notes: createRingtoneNotes([587.33, 698.46, 783.99], 2.4) })
-  ]);
-
   let preferences = null;
   let scopeGeneration = null;
   let userId = null;
-  let activeRing = null;
-  let ringTimer = null;
   let previewAudio = null;
   let previewTimer = null;
   let previewObjectUrl = null;
-  const tonePlaybacks = { ring: null, preview: null };
-  let ringAudio = null;
-  let ringObjectUrl = null;
-  let ambienceAudio = null;
-  let ambienceObjectUrl = null;
+  const tonePlaybacks = { preview: null };
   let clipDatabase = null;
   let clipDatabaseGeneration = null;
   let editorCategory = null;
@@ -72,10 +42,6 @@
       message = message.replaceAll(`{${name}}`, String(value));
     });
     return message;
-  }
-
-  function ringtoneName(ringtone) {
-    return t(ringtone.nameKey);
   }
 
   function getContext() {
@@ -93,9 +59,6 @@
       volume: DEFAULTS.volume,
       ambience: DEFAULTS.ambience,
       selections: { ...DEFAULTS.selections },
-      callAmbienceEnabled: DEFAULTS.callAmbienceEnabled,
-      callAmbienceVolume: DEFAULTS.callAmbienceVolume,
-      incomingCallVolume: DEFAULTS.incomingCallVolume
     };
   }
 
@@ -104,9 +67,6 @@
     if (!value || typeof value !== 'object' || Array.isArray(value)) return next;
     if (typeof value.enabled === 'boolean') next.enabled = value.enabled;
     if (Number.isFinite(Number(value.volume))) next.volume = Math.max(0, Math.min(1, Number(value.volume)));
-    if (typeof value.callAmbienceEnabled === 'boolean') next.callAmbienceEnabled = value.callAmbienceEnabled;
-    if (Number.isFinite(Number(value.callAmbienceVolume))) next.callAmbienceVolume = Math.max(0, Math.min(1, Number(value.callAmbienceVolume)));
-    if (Number.isFinite(Number(value.incomingCallVolume))) next.incomingCallVolume = Math.max(0, Math.min(1, Number(value.incomingCallVolume)));
     if (['romantic', 'discrete', 'classic'].includes(value.ambience)) next.ambience = value.ambience;
     if (value.selections && typeof value.selections === 'object') {
       CATEGORIES.forEach(category => {
@@ -230,39 +190,7 @@
     previewObjectUrl = null;
   }
 
-  function stopIncomingRing() {
-    stopTone('ring');
-    if (ringTimer !== null) window.clearInterval(ringTimer);
-    ringTimer = null;
-    activeRing = null;
-    if (ringAudio) {
-      ringAudio.pause();
-      ringAudio.src = '';
-      ringAudio.load?.();
-      ringAudio = null;
-    }
-    if (ringObjectUrl) URL.revokeObjectURL(ringObjectUrl);
-    ringObjectUrl = null;
-  }
-
-  function stopAmbience() {
-    if (ambienceAudio) {
-      ambienceAudio.pause();
-      ambienceAudio.src = '';
-      ambienceAudio.load?.();
-      ambienceAudio = null;
-    }
-    if (ambienceObjectUrl) URL.revokeObjectURL(ambienceObjectUrl);
-    ambienceObjectUrl = null;
-  }
-
-  function stopRing() {
-    stopIncomingRing();
-  }
-
   function stopAll() {
-    stopRing();
-    stopAmbience();
     stopPreview();
   }
 
@@ -414,74 +342,9 @@
 
   async function play(category, options = {}) {
     loadPreferences();
-    if (!preferences.enabled) return false;
-    if (category === 'incomingCall') {
-      stopIncomingRing();
-      activeRing = preferences.selections.incomingCall;
-      if (activeRing.startsWith('builtin-')) {
-        const ringtone = DEFAULT_RINGTONES.find(item => item.id === activeRing);
-        if (ringtone) {
-          const started = await playTone(ringtone.notes, 0.36, preferences.incomingCallVolume, 'ring');
-          if (started && activeRing === ringtone.id) {
-            ringTimer = window.setInterval(() => {
-              if (activeRing === ringtone.id) void playTone(ringtone.notes, 0.36, preferences.incomingCallVolume, 'ring').catch(() => {});
-            }, ringtone.duration * 1000);
-          }
-        }
-      } else if (activeRing.startsWith('preset:')) {
-        const preset = activeRing;
-        const started = await playTone(ambientPreset(preset), 0.45, preferences.incomingCallVolume, 'ring');
-        if (started && activeRing === preset) {
-          ringTimer = window.setInterval(() => {
-            if (activeRing === preset) void playTone(ambientPreset(preset), 0.45, preferences.incomingCallVolume, 'ring').catch(() => {});
-          }, 800);
-        }
-      } else {
-        await playSelection(activeRing, { loop: true, target: 'ring' });
-      }
-      return true;
-    }
-    if (category === 'callAmbience') {
-      if (!preferences.callAmbienceEnabled || preferences.selections.callAmbience === 'none') return false;
-      stopAmbience();
-      await playSelection(preferences.selections.callAmbience, { loop: true, target: 'ambience' });
-      return true;
-    }
+    if (!preferences.enabled || !CATEGORIES.includes(category)) return false;
     const selection = preferences.selections[category] || preferences.selections.messages;
     return playSelection(selection, options);
-  }
-
-  function stopForCallAction(action) {
-    if (['accepted', 'rejected', 'cancelled', 'missed', 'ended', 'failed', 'hangup'].includes(action)) {
-      activeRing = null;
-      stopRing();
-    }
-  }
-
-  function handleCallAction(event) {
-    const action = event.detail?.action;
-    if (action === 'incoming') void play('incomingCall');
-    else if (action === 'accepted') {
-      stopForCallAction(action);
-      void play('confirmation');
-    } else if (['rejected', 'cancelled', 'missed', 'ended', 'failed'].includes(action)) {
-      stopForCallAction(action);
-      stopAmbience();
-      void play(action === 'missed' ? 'endCall' : 'endCall');
-    }
-  }
-
-  function handleCallState(event) {
-    const nextState = event.detail?.state;
-    if (nextState === 'in-progress') {
-      stopIncomingRing();
-      void play('callAmbience');
-    } else if (['ended', 'failed'].includes(nextState)) {
-      stopIncomingRing();
-      stopAmbience();
-    } else if (nextState === 'incoming') {
-      stopAmbience();
-    }
   }
 
   function renderControls() {
@@ -495,12 +358,14 @@
     if (enabled) enabled.checked = preferences.enabled;
     if (volume) volume.value = String(Math.round(preferences.volume * 100));
     if (ambience) ambience.value = preferences.ambience;
+    window.CarnetSelectMenus?.refresh(ambience);
     if (incomingVolume) incomingVolume.value = String(Math.round(preferences.incomingCallVolume * 100));
     if (callAmbienceEnabled) callAmbienceEnabled.checked = preferences.callAmbienceEnabled;
     if (callAmbienceVolume) callAmbienceVolume.value = String(Math.round(preferences.callAmbienceVolume * 100));
     CATEGORIES.forEach(category => {
       const select = document.getElementById(`soundSelect-${category}`);
       if (select) select.value = preferences.selections[category];
+      window.CarnetSelectMenus?.refresh(select);
     });
     const current = document.getElementById('ringtoneCurrent');
     const trimButton = document.getElementById('ringtoneTrim');
@@ -1014,19 +879,12 @@
         ? t('sound.formatUnsupported') : t('sound.editorInitialStatus');
     }
   });
-  window.addEventListener('carnet:call-action', handleCallAction);
-  window.addEventListener('carnet:call-statechange', handleCallState);
-
-  window.CarnetSounds = Object.freeze({
+  window.CarnetAppSounds = Object.freeze({
     initialize,
     play,
-    stopRing,
     stopAll,
     getPreferences: () => sanitizePreferences(preferences),
     getLibraryTracks,
-    stopAmbience,
-    stopIncomingRing,
-    DEFAULT_RINGTONES,
     openEditor,
     LIMITS
   });

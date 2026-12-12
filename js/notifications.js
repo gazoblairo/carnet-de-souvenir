@@ -143,6 +143,7 @@
     });
     document.getElementById('notificationSoundEnabled').checked = !!preferences.soundEnabled;
     document.getElementById('notificationSound').value = preferences.sound;
+    window.CarnetSelectMenus?.refresh('notificationSound');
     document.querySelector('#notificationSound option[value="custom"]').disabled = !preferences.customSound;
     document.getElementById('notificationSoundFileName').textContent = preferences.customSound?.name || '';
     document.getElementById('notificationRemoveSound').hidden = !preferences.customSound;
@@ -199,9 +200,9 @@
       return;
     }
 
-    if (preferences.sound === 'soft' && window.CarnetSounds) {
+    if (preferences.sound === 'soft' && window.CarnetAppSounds) {
       const category = channel === 'voice' ? 'voice' : channel === 'media' ? 'media' : 'messages';
-      await window.CarnetSounds.play(category);
+      await window.CarnetAppSounds.play(category);
       return;
     }
 

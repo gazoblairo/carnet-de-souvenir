@@ -16,12 +16,15 @@
   <script src="js/messages.js?v=20261206b"></script>
   <script src="js/stickers.js?v=20261205a"></script>
   <script src="js/i18n.js?v=20261206b"></script>
-  <script src="js/app-lock.js?v=20261128b"></script>
-  <script src="js/notifications.js?v=20261205a"></script>
+  <script src="js/app-lock.js?v=20261211a"></script>
+  <script src="js/notifications.js?v=20261211a"></script>
   <script src="js/visual-customizer.js?v=20261126b"></script>
   <script src="js/storage-manager.js?v=20261202b"></script>
   <script src="js/local-data-scope.js?v=20261207b"></script>
-  <script src="js/sounds.js?v=20261210a"></script>
+  <script src="js/sounds.js?v=20261211a"></script>
+  <script src="js/call-audio.js?v=20261211b"></script>
+  <script src="js/call-push-config.js?v=20261211a"></script>
+  <script src="js/call-push.js?v=20261211a"></script>
   <script>
     try {
       const lockSettings = JSON.parse(localStorage.getItem('carnet_app_lock') || 'null');
@@ -59,7 +62,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261211f">
+  <link rel="stylesheet" href="css/style.css?v=20261211g">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -469,33 +472,29 @@
                           </div>
                         </section>
 
-                        <section class="notification-section notification-section--ringtone" aria-labelledby="incomingRingtoneTitle">
+                        <section class="notification-section notification-section--ringtone" aria-labelledby="callSoundsTitle">
                           <header class="notification-section-heading">
                             <span class="notification-section-icon" aria-hidden="true">
                               <svg viewBox="0 0 24 24" fill="none"><path d="M5 10a7 7 0 0 1 14 0c0 7 3 7 3 9H2c0-2 3-2 3-9ZM12 3V1M2 5l2 2m18-2-2 2M8 22h8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
                             </span>
-                            <span><h5 id="incomingRingtoneTitle" data-i18n="sound.incomingSectionTitle">Appels entrants — sonnerie</h5><p data-i18n="sound.incomingSectionHelp">Choisissez le son qui se répète pendant que votre téléphone sonne.</p></span>
+                            <span><h5 id="callSoundsTitle">Sons des appels</h5><p>Les réglages entrants et sortants sont indépendants. Un geste sur l’écran peut être nécessaire pour autoriser l’audio.</p></span>
                           </header>
-                          <section class="notification-settings-card ringtone-settings" aria-labelledby="ringtoneTitle">
-                            <div class="notification-card-heading"><h6 id="ringtoneTitle" data-i18n="sound.builtinsTitle">Sonneries intégrées</h6><p data-i18n="sound.builtinsHelp">Touchez une sonnerie pour la choisir, ou écoutez-la avant.</p></div>
-                            <div class="ringtone-default-list" id="ringtoneDefaultList" role="group" aria-label="Sonneries intégrées" data-i18n-attr="aria-label" data-i18n-aria-label="sound.builtinsTitle"></div>
-                            <div class="ringtone-custom-group" id="ringtoneCustomGroup" hidden>
-                              <h6 data-i18n="sound.customRingtones">Mes sonneries importées</h6>
-                              <div class="ringtone-custom-list" id="ringtoneCustomList"></div>
-                            </div>
-                            <p class="ringtone-current" id="ringtoneCurrent" role="status" aria-live="polite"></p>
-                            <label class="sound-volume sound-volume--ringtone" for="incomingCallVolume">
-                              <span data-i18n="sound.ringtoneVolume">Volume de la sonnerie</span>
-                              <input id="incomingCallVolume" type="range" min="0" max="100" step="1" value="70">
-                            </label>
-                            <input id="ringtoneDeviceFile" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus" hidden>
-                            <div class="ringtone-actions">
-                              <button type="button" class="btn-primary" id="ringtoneChooseDevice" data-i18n="sound.chooseFromDevice">Choisir depuis l’appareil</button>
-                              <button type="button" class="messages-settings-secondary" id="ringtonePreview" data-i18n="sound.previewSelected">Écouter la sonnerie choisie</button>
-                              <button type="button" class="messages-settings-secondary" id="ringtoneTrim" data-i18n="sound.editExcerpt">Découper un extrait</button>
-                              <button type="button" class="messages-settings-secondary" id="ringtoneReset" data-i18n="sound.restoreBuiltin">Revenir à une sonnerie intégrée</button>
-                            </div>
-                            <p class="ringtone-help" data-i18n="sound.ringtoneHelp">Les sonneries importées peuvent être découpées entre 15 et 30 secondes. Les sonneries intégrées se répètent pendant l’appel entrant.</p>
+                          <section class="notification-settings-card ringtone-settings" aria-labelledby="callIncomingSoundTitle">
+                            <div class="notification-card-heading"><h6 id="callIncomingSoundTitle">Appels entrants</h6><p>Sonnerie répétée tant que l’appel reste en attente.</p></div>
+                            <label class="notification-setting-row" for="callincomingEnabled"><span><strong>Activer la sonnerie entrante</strong></span><input id="callincomingEnabled" type="checkbox"></label>
+                            <label class="notification-field" for="callincomingTone"><span>Sonnerie entrante</span><select id="callincomingTone"><option value="carnet-incoming-soft.wav">Carillon doux</option><option value="carnet-incoming-bell.wav">Cloche claire</option></select></label>
+                            <label class="sound-volume" for="callincomingVolume"><span>Volume entrant</span><input id="callincomingVolume" type="range" min="0" max="100" value="80"></label>
+                            <button type="button" class="messages-settings-secondary" id="callincomingPreview">Écouter</button>
+                            <label class="notification-field"><span>Importer un son (max. 5 Mo, conservé sur cet appareil)</span><input id="callincomingFile" type="file" accept="audio/*"></label>
+                            <div class="notification-permission"><div><strong>Notifications d’appel en arrière-plan</strong><p id="callPushStatus" role="status" aria-live="polite">L’activation demande un geste explicite et une clé publique VAPID.</p></div><button type="button" class="messages-settings-secondary" id="callPushEnable">Activer sur cet appareil</button></div>
+                          </section>
+                          <section class="notification-settings-card ringtone-settings" aria-labelledby="callOutgoingSoundTitle">
+                            <div class="notification-card-heading"><h6 id="callOutgoingSoundTitle">Appels sortants</h6><p>Tonalité répétée pendant l’attente de réponse.</p></div>
+                            <label class="notification-setting-row" for="calloutgoingEnabled"><span><strong>Activer la tonalité sortante</strong></span><input id="calloutgoingEnabled" type="checkbox"></label>
+                            <label class="notification-field" for="calloutgoingTone"><span>Tonalité sortante</span><select id="calloutgoingTone"><option value="carnet-outgoing-classic.wav">Tonalité classique</option><option value="carnet-outgoing-gentle.wav">Tonalité douce</option></select></label>
+                            <label class="sound-volume" for="calloutgoingVolume"><span>Volume sortant</span><input id="calloutgoingVolume" type="range" min="0" max="100" value="55"></label>
+                            <button type="button" class="messages-settings-secondary" id="calloutgoingPreview">Écouter</button>
+                            <label class="notification-field"><span>Importer un son (max. 5 Mo, conservé sur cet appareil)</span><input id="calloutgoingFile" type="file" accept="audio/*"></label>
                           </section>
                         </section>
 
@@ -528,21 +527,6 @@
                               <button type="button" class="messages-settings-secondary" id="soundSystemReset" data-i18n="sound.restoreOtherSounds">Rétablir les autres sons</button>
                             </div>
                             <div class="sound-category-grid">
-                              <article class="sound-category-card sound-category-card--ambience">
-                                <div><strong data-i18n="sound.callAmbienceTitle">Ambiance pendant les appels</strong><small data-i18n="sound.callAmbienceHelp">Son local facultatif, indépendant de la voix WebRTC.</small></div>
-                                <label class="notification-setting-row" for="callAmbienceEnabled">
-                                  <span><strong data-i18n="sound.activate">Activer</strong></span>
-                                  <input id="callAmbienceEnabled" type="checkbox">
-                                </label>
-                                <select id="soundSelect-callAmbience" data-sound-category="callAmbience" aria-label="Ambiance pendant les appels" data-i18n-attr="aria-label" data-i18n-aria-label="sound.callAmbienceTitle"></select>
-                                <label class="sound-inline-volume" for="callAmbienceVolume">
-                                  <span data-i18n="sound.callAmbienceVolume">Volume de l’ambiance</span><input id="callAmbienceVolume" type="range" min="0" max="100" step="1" value="35">
-                                </label>
-                                <div class="sound-category-actions">
-                                  <button type="button" data-sound-preview="callAmbience" data-i18n="sound.preview">Écouter</button>
-                                  <button type="button" data-sound-edit="callAmbience" data-i18n="sound.edit">Découper</button>
-                                </div>
-                              </article>
                               <article class="sound-category-card">
                                 <div><strong data-i18n="sound.messagesTitle">Messages écrits</strong><small data-i18n="sound.messagesHelp">Le son joué à l’arrivée d’un message texte.</small></div>
                                 <select id="soundSelect-messages" data-sound-category="messages" aria-label="Messages écrits" data-i18n-attr="aria-label" data-i18n-aria-label="sound.messagesTitle"></select>
@@ -2203,10 +2187,6 @@
     <!-- Toast -->
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <!-- Offline banner -->
-    <div class="offline-banner" id="offlineBanner" hidden>
-      <span data-i18n="offline.banner">📡 Mode hors ligne — Vos données sont sauvegardées localement</span>
-    </div>
   </div>
   <dialog id="messageImagePreview" class="message-image-preview" aria-label="Aperçu de l’image">
     <button type="button" class="message-image-preview-close" aria-label="Fermer l’aperçu">✕</button>
@@ -2452,7 +2432,7 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261211b"></script>
+  <script src="js/script.js?v=20261211c"></script>
   <script src="js/calls.js?v=20261211c"></script>
 </body>
 </html>

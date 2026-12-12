@@ -1,14 +1,22 @@
-const CACHE_NAME = 'carnet-v158';
+const CACHE_NAME = 'carnet-v160';
 const ASSETS = [
   '/',
   '/index.html',
-  '/css/style.css?v=20261211f',
+  '/css/style.css?v=20261211g',
   '/js/i18n.js?v=20261206b',
-  '/js/script.js?v=20261211b',
+  '/js/script.js?v=20261211c',
   '/js/calls.js?v=20261211c',
   '/js/phone-auth.js?v=20261211a',
-  '/js/app-lock.js?v=20261128b',
-  '/js/notifications.js?v=20261205a',
+  '/js/app-lock.js?v=20261211a',
+  '/js/notifications.js?v=20261211a',
+  '/js/sounds.js?v=20261211a',
+  '/js/call-audio.js?v=20261211b',
+  '/js/call-push-config.js?v=20261211a',
+  '/js/call-push.js?v=20261211a',
+  '/assets/sounds/carnet-incoming-soft.wav',
+  '/assets/sounds/carnet-incoming-bell.wav',
+  '/assets/sounds/carnet-outgoing-classic.wav',
+  '/assets/sounds/carnet-outgoing-gentle.wav',
   '/js/visual-customizer.js?v=20261126b',
   '/js/storage-manager.js?v=20261202b',
   '/js/local-data-scope.js?v=20261207b',
@@ -165,4 +173,35 @@ self.addEventListener('notificationclick', (event) => {
       return self.clients.openWindow(targetUrl);
     })
   );
+});
+
+self.addEventListener('push', (event) => {
+  let payload = {};
+  try { payload = event.data?.json() || {}; } catch { payload = {}; }
+  if (payload.type !== 'incoming-call' || !payload.callId) return;
+  const callId = String(payload.callId);
+  event.waitUntil((async () => {
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const visible = clients.some(client => client.visibilityState === 'visible');
+    if (visible) return;
+    if (!payload.checkUrl || !payload.checkToken || !payload.checkKey) return;
+    let available = false;
+    try {
+      const response = await fetch(payload.checkUrl, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', apikey: payload.checkKey, Authorization: `Bearer ${payload.checkKey}` },
+        body: JSON.stringify({ token: payload.checkToken })
+      });
+      available = response.ok && (await response.json()).available === true;
+    } catch (error) { console.warn('Could not verify the call before showing its notification.', error); }
+    if (!available) return;
+    await self.registration.showNotification(payload.title || 'Appel entrant', {
+      body: payload.callType === 'video' ? 'Appel vidéo entrant' : 'Appel audio entrant',
+      icon: '/assets/icons/app-icon-192.png',
+      badge: '/assets/icons/app-icon-192.png',
+      tag: `carnet-call-${callId}`,
+      renotify: false,
+      silent: false,
+      data: { url: `/?incomingCall=${encodeURIComponent(callId)}`, callId, type: 'incoming-call' }
+    });
+  })());
 });

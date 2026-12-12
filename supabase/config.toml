@@ -6,3 +6,6 @@ verify_jwt = false
 
 [functions.conversation-deletion-purge]
 verify_jwt = true
+
+[functions.call-push]
+verify_jwt = false

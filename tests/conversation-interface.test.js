@@ -134,9 +134,9 @@ test('la zone de jumelage reste visible et le code affiché vient du serveur', (
   assert.doesNotMatch(script, /pairingCodeDisplay[\s\S]{0,200}state\.myCode/);
 });
 
-test('la bannière hors ligne ne capte aucun clic de la messagerie', () => {
-  const bannerRule = css.match(/\.offline-banner\s*\{[^}]*\}/)?.[0] || '';
-  assert.match(bannerRule, /pointer-events:\s*none/);
+test('la bannière hors ligne supprimée ne revient ni dans le HTML ni dans le CSS', () => {
+  assert.doesNotMatch(html, /offlineBanner|offline-banner|Mode hors ligne — Vos données sont sauvegardées localement/);
+  assert.doesNotMatch(css, /\.offline-banner/);
 });
 
 test('le compositeur contient un contrôle vocal et une préécoute annulable', () => {
@@ -840,11 +840,11 @@ test('le menu et l’écran d’appel utilisent WebRTC audio et vidéo', () => {
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261211f', 'js/phone-auth.js?v=20261211a', 'js/script.js?v=20261211b', 'js/calls.js?v=20261211c', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/notifications.js?v=20261205a']) {
+  for (const asset of ['css/style.css?v=20261211g', 'js/phone-auth.js?v=20261211a', 'js/script.js?v=20261211c', 'js/calls.js?v=20261211c', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/app-lock.js?v=20261211a', 'js/notifications.js?v=20261211a', 'js/sounds.js?v=20261211a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v158'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v160'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 

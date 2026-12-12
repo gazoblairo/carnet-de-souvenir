@@ -447,10 +447,12 @@
     const method = readSecurity().method;
     document.getElementById('appLockEnabled').checked = enabled;
     document.getElementById('appLockPinLength').value = String(record?.pinLength || 4);
+    window.CarnetSelectMenus?.refresh('appLockPinLength');
     document.getElementById('appLockConfigure').textContent = t(enabled ? 'privacy.changePin' : 'privacy.configurePin');
     document.querySelectorAll('input[name="appLockMethod"]').forEach(input => { input.checked = input.value === method; });
     const timeout = document.getElementById('appLockTimeout');
     if (timeout) timeout.value = readPolicy().timeout;
+    window.CarnetSelectMenus?.refresh(timeout);
   }
 
   function showScreen(nextMode) {
