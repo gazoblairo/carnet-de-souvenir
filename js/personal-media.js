@@ -38,7 +38,28 @@
   async function loadChestPhoto(photoId) { const database=await db(); return new Promise((resolve,reject)=>{const request=database.transaction('chestPhotos').objectStore('chestPhotos').get(String(photoId));request.onsuccess=()=>resolve(request.result||null);request.onerror=()=>reject(request.error);}); }
   async function saveChestAudio(entry) { const database=await db(); return new Promise((resolve,reject)=>{const tx=database.transaction('chestAudio','readwrite');tx.objectStore('chestAudio').put(entry);tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('Enregistrement audio interrompu.'));}); }
   async function loadChestAudio(audioId) { const database=await db(); return new Promise((resolve,reject)=>{const request=database.transaction('chestAudio').objectStore('chestAudio').get(String(audioId));request.onsuccess=()=>resolve(request.result||null);request.onerror=()=>reject(request.error);}); }
-  async function saveSlideshowMedia(slideshowId, files, audioFile) { const database=await db(); return new Promise((resolve,reject)=>{const stores=audioFile?['slideshowPhotos','slideshowAudio']:['slideshowPhotos'];const tx=database.transaction(stores,'readwrite'),photoStore=tx.objectStore('slideshowPhotos');files.forEach((file,order)=>photoStore.put({id:`${slideshowId}:${order}`,slideshowId,order,blob:file,type:file.type}));if(audioFile)tx.objectStore('slideshowAudio').put({id:`${slideshowId}:audio`,slideshowId,blob:audioFile,type:audioFile.type});tx.oncomplete=()=>resolve({audioId:audioFile?`${slideshowId}:audio`:null,photoCount:files.length});tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('Enregistrement du diaporama interrompu.'));}); }
+  async function saveSlideshowMedia(slideshowId, files, audioFile) {
+    // Materialize picker-backed File objects before IndexedDB structured cloning.
+    // Some Android Chrome file providers expose Blob handles that IndexedDB rejects as InvalidBlob.
+    const toStableBlob = async file => {
+      if (!file || typeof file.arrayBuffer !== 'function') throw new TypeError('Un média sélectionné ne peut pas être lu. Sélectionnez-le à nouveau.');
+      const bytes = await file.arrayBuffer();
+      return new Blob([bytes], { type: file.type || 'application/octet-stream' });
+    };
+    const photoBlobs = await Promise.all(files.map(toStableBlob));
+    const audioBlob = audioFile ? await toStableBlob(audioFile) : null;
+    const database = await db();
+    return new Promise((resolve, reject) => {
+      const stores = audioBlob ? ['slideshowPhotos', 'slideshowAudio'] : ['slideshowPhotos'];
+      const tx = database.transaction(stores, 'readwrite');
+      const photoStore = tx.objectStore('slideshowPhotos');
+      photoBlobs.forEach((blob, order) => photoStore.put({ id: `${slideshowId}:${order}`, slideshowId, order, blob, type: blob.type }));
+      if (audioBlob) tx.objectStore('slideshowAudio').put({ id: `${slideshowId}:audio`, slideshowId, blob: audioBlob, type: audioBlob.type });
+      tx.oncomplete = () => resolve({ audioId: audioBlob ? `${slideshowId}:audio` : null, photoCount: photoBlobs.length });
+      tx.onerror = () => reject(tx.error || new Error('Impossible d’enregistrer les médias du diaporama.'));
+      tx.onabort = () => reject(tx.error || new Error('Enregistrement du diaporama interrompu.'));
+    });
+  }
   async function loadSlideshowPhotos(slideshowId) { const database=await db(); return new Promise((resolve,reject)=>{const request=database.transaction('slideshowPhotos').objectStore('slideshowPhotos').getAll();request.onsuccess=()=>resolve(request.result.filter(entry=>entry.slideshowId===slideshowId).sort((a,b)=>a.order-b.order));request.onerror=()=>reject(request.error);}); }
   async function loadSlideshowAudio(audioId) { if(!audioId)return null;const database=await db();return new Promise((resolve,reject)=>{const request=database.transaction('slideshowAudio').objectStore('slideshowAudio').get(String(audioId));request.onsuccess=()=>resolve(request.result||null);request.onerror=()=>reject(request.error);}); }
   async function optimizeChestPhoto(file) { if(!file?.type?.startsWith('image/')) throw new Error('Choisissez un fichier image.'); if(file.size>20*1024*1024) throw new Error('La photo dépasse la limite de 20 Mo.'); const bitmap=await createImageBitmap(file); const scale=Math.min(1,2400/Math.max(bitmap.width,bitmap.height)); const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));const context=canvas.getContext('2d',{alpha:false});context.filter='brightness(1.025) contrast(1.045) saturate(1.025)';context.drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close?.();const optimized=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.9));if(!optimized||optimized.size>8*1024*1024)throw new Error('La version optimisée dépasse 8 Mo. Choisissez une photo plus légère.');return {original:file,optimized}; }

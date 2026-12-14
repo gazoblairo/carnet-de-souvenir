@@ -21,7 +21,10 @@ test('slideshow media is stored as account-scoped IndexedDB blobs with stable or
   assert.match(source, /carnet-private-media-v1-\$\{encodeURIComponent\(user\)\}/);
   assert.match(source, /createObjectStore\('slideshowPhotos'/);
   assert.match(source, /createObjectStore\('slideshowAudio'/);
-  assert.match(source, /id:`\$\{slideshowId\}:\$\{order\}`,[\s\S]*order,blob:file/);
+  assert.match(source, /const photoBlobs = await Promise\.all\(files\.map\(toStableBlob\)\)/);
+  assert.match(source, /photoBlobs\.forEach\(\(blob, order\).*blob, type: blob\.type/);
+  assert.match(source, /file\.arrayBuffer\(\)/);
+  assert.match(source, /transaction\(stores, 'readwrite'\)/);
   assert.match(source, /sort\(\(a,b\)=>a\.order-b\.order\)/);
   assert.match(source, /latest\.slideshows=\[\.\.\.\(Array\.isArray\(latest\.slideshows\)/);
   assert.match(source, /number=existing\.reduce\([\s\S]*\)\+1/);

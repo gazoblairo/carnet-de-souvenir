@@ -1,8 +1,8 @@
-const CACHE_NAME = 'carnet-v178';
+const CACHE_NAME = 'carnet-v179';
 const ASSETS = [
   '/',
   '/index.html',
-  '/css/style.css?v=20261213j',
+  '/css/style.css?v=20261214a',
   '/js/i18n.js?v=20261206b',
   '/js/script.js?v=20261213a',
   '/js/share-target.js?v=20261213a',
@@ -267,6 +267,7 @@ self.addEventListener('push', (event) => {
     });
   })());
 });
+
 
 
 

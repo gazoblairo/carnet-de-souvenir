@@ -37,6 +37,19 @@ test('le bouton reste viewport-fixed et animé, et la page plein écran offre le
   assert.match(worker, /personal-media-floating\.js\?v=20261213a/);
 });
 
+test('le bouton flottant présente le cœur en verre et garde son libellé centré en mouvement réduit', () => {
+  const fab = html.match(/<button class="personal-media-fab" id="personalMediaFab"[\s\S]*?<\/button>/)?.[0];
+  assert.ok(fab);
+  assert.match(fab, /class="personal-media-fab__heart"/);
+  assert.match(fab, /class="personal-media-fab__label" aria-hidden="true">Notre histoire/);
+  assert.doesNotMatch(fab, />\s*\+\s*</);
+  assert.match(css, /\.personal-media-fab::after\{[^}]*animation:personalMediaFabShine/);
+  assert.match(css, /\.personal-media-fab__sparkle--one/);
+  assert.match(css, /\.personal-media-fab__label\{[^}]*right:calc\(100% \+ 10px\)/);
+  assert.match(css, /\.personal-media-fab__label\{transform:translateY\(-50%\)!important\}/);
+  assert.match(css, /@media\(prefers-reduced-motion:reduce\)\{[^}]*\.personal-media-fab__sparkle[^}]*animation:none!important/);
+});
+
 test('chaque fonctionnalité s’ouvre seule en plein écran et revient aux cercles en gardant le même fond et l’état des formulaires', () => {
   const makeClassList = () => {
     const values = new Set();
