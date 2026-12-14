@@ -10,6 +10,8 @@ const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const messages = fs.readFileSync(path.join(root, 'js/messages.js'), 'utf8');
 const script = fs.readFileSync(path.join(root, 'js/script.js'), 'utf8');
 const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
+const shareTarget = fs.readFileSync(path.join(root, 'js/share-target.js'), 'utf8');
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const i18n = fs.readFileSync(path.join(root, 'js/i18n.js'), 'utf8');
 const videoMessagesStart = i18n.indexOf('  const VIDEO_MESSAGES = {');
 const videoMessagesEnd = i18n.indexOf('Object.entries(VIDEO_MESSAGES)', videoMessagesStart);
@@ -210,12 +212,36 @@ test('existing photo, music, sticker, voice, and text handling remains present',
   assert.match(script, /message-voice-attachment/);
 });
 
-test('the Service Worker precaches the versioned TUS library and updated message assets', () => {
-  assert.match(worker, /carnet-v168/);
-  assert.match(worker, /\/css\/style\.css\?v=20261212i/);
+test('the Service Worker precaches the versioned TUS library and updated app assets', () => {
+  assert.match(worker, /carnet-v178/);
+  assert.match(worker, /\/css\/style\.css\?v=20261213j/);
   assert.match(worker, /\/js\/calls\.js\?v=20261211c/);
-  assert.match(worker, /\/js\/script\.js\?v=20261212b/);
+  assert.match(worker, /\/js\/script\.js\?v=20261213a/);
   assert.match(worker, /\/js\/local-data-scope\.js\?v=20261207b/);
   assert.match(worker, /\/vendor\/tus-js-client-4\.3\.1\.min\.js\?v=20261206a/);
   assert.match(worker, /\/js\/messages\.js\?v=20261206b/);
+  assert.match(worker, /\/js\/share-target\.js\?v=20261213a/);
+  assert.match(worker, /receiveSharedContent\(event\.request\)/);
 });
+
+test('incoming share reception is confirmed, bounded, and routed through the existing private message module', () => {
+  assert.equal(manifest.share_target.action, '/share');
+  assert.equal(manifest.share_target.method, 'POST');
+  assert.match(worker, /requestUrl\.pathname === '\/share'/);
+  assert.match(worker, /SHARE_MAX_FILES = 10/);
+  assert.match(worker, /SHARE_MAX_BYTES = 50 \* 1024 \* 1024/);
+  assert.match(shareTarget, /detectType\(file\)/);
+  assert.match(shareTarget, /dialog\.showModal\(\)/);
+  assert.match(shareTarget, /sendMediaFiles\(\[safeFile\], messageType/);
+  assert.match(shareTarget, /sendTextMessage\(textToSend\)/);
+  assert.match(shareTarget, /Destinataire : votre conversation de couple/);
+  assert.match(shareTarget, /getShare\(id, true\)/);
+});
+
+
+
+
+
+
+
+

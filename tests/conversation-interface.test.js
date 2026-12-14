@@ -840,11 +840,11 @@ test('le menu et l’écran d’appel utilisent WebRTC audio et vidéo', () => {
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261212i', 'js/phone-auth.js?v=20261211a', 'js/script.js?v=20261212b', 'js/personal-media.js?v=20261212g', 'js/personal-media-floating.js?v=20261212f', 'js/calls.js?v=20261211c', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/app-lock.js?v=20261211a', 'js/notifications.js?v=20261211a', 'js/sounds.js?v=20261211a']) {
+  for (const asset of ['css/style.css?v=20261213j', 'js/phone-auth.js?v=20261211a', 'js/script.js?v=20261213a', 'js/personal-media.js?v=20261213i', 'js/personal-media-floating.js?v=20261213a', 'js/calls.js?v=20261211c', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/app-lock.js?v=20261211a', 'js/notifications.js?v=20261211a', 'js/sounds.js?v=20261211a', 'js/share-target.js?v=20261213a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v168'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v178'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 
@@ -1385,11 +1385,17 @@ test('le dernier message est affiché au rendu et un contrôle permet d’y reve
   assert.match(script, /thread\.scrollTo\(\{ top: thread\.scrollHeight/);
 });
 
-test('les images des messages ont un aperçu agrandi accessible au clic et au clavier', () => {
+test('les images et vidéos des messages ont un aperçu agrandi accessible au clic et au clavier', () => {
   assert.match(script, /data-preview-message-image=/);
+  assert.match(script, /data-preview-message-video=/);
   assert.match(html, /data-selection-action="preview-image"/);
   assert.match(script, /action === 'preview-image'/);
-  assert.match(script, /imagePreviewDialog\.showModal\(\)/);
+  assert.match(script, /async function openMessageMediaPreview\(messageId\)/);
+  assert.match(script, /dialog\.showModal\(\)/);
+  assert.match(script, /navigateMessageMediaPreview/);
+  assert.match(html, /id="messageVideoPreviewContent" controls playsinline/);
+  assert.match(html, /data-image-preview-action="delete"/);
+  assert.match(script, /openMessageDeleteDialog\(\)/);
   assert.match(script, /\['Enter', ' '\]\.includes\(event\.key\)/);
   assert.match(html, /id="messageImagePreview"/);
   assert.match(html, /data-image-preview-action="download"/);
@@ -1663,3 +1669,11 @@ test('l’interface ne confirme « Envoyé », « Ouvert » ou « Vu » qu’ave
     ''
   ]);
 });
+
+
+
+
+
+
+
+

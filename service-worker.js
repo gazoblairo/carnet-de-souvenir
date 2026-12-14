@@ -1,12 +1,13 @@
-const CACHE_NAME = 'carnet-v168';
+const CACHE_NAME = 'carnet-v178';
 const ASSETS = [
   '/',
   '/index.html',
-  '/css/style.css?v=20261212i',
+  '/css/style.css?v=20261213j',
   '/js/i18n.js?v=20261206b',
-  '/js/script.js?v=20261212b',
-  '/js/personal-media.js?v=20261212g',
-  '/js/personal-media-floating.js?v=20261212f',
+  '/js/script.js?v=20261213a',
+  '/js/share-target.js?v=20261213a',
+  '/js/personal-media.js?v=20261213i',
+  '/js/personal-media-floating.js?v=20261213a',
   '/js/calls.js?v=20261211c',
   '/js/phone-auth.js?v=20261211a',
   '/js/app-lock.js?v=20261211a',
@@ -70,6 +71,12 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  const requestUrl = new URL(event.request.url);
+  if (event.request.method === 'POST' && requestUrl.origin === self.location.origin
+    && requestUrl.pathname === '/share') {
+    event.respondWith(receiveSharedContent(event.request));
+    return;
+  }
   if (event.request.method !== 'GET') return;
   // Signed private Storage URLs are short-lived credentials. Keep external media
   // requests out of the app-shell cache entirely.
@@ -147,6 +154,59 @@ self.addEventListener('fetch', (event) => {
   })());
 });
 
+const SHARE_DB_NAME = 'carnet-incoming-shares';
+const SHARE_DB_STORE = 'pending';
+const SHARE_MAX_FILES = 10;
+const SHARE_MAX_BYTES = 50 * 1024 * 1024;
+
+function openShareDatabase() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(SHARE_DB_NAME, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(SHARE_DB_STORE, { keyPath: 'id' });
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Impossible d’ouvrir le stockage temporaire du partage.'));
+  });
+}
+
+async function receiveSharedContent(request) {
+  try {
+    const form = await request.formData();
+    const files = form.getAll('files').filter(value => value instanceof File && value.size > 0);
+    const totalBytes = files.reduce((total, file) => total + file.size, 0);
+    if (files.length > SHARE_MAX_FILES || totalBytes > SHARE_MAX_BYTES) {
+      return new Response('Le partage dépasse les limites (10 fichiers, 50 Mio au total).', { status: 413 });
+    }
+    const title = String(form.get('title') || '').slice(0, 300);
+    const text = String(form.get('text') || '').slice(0, 5000);
+    const url = String(form.get('url') || '').slice(0, 2048);
+    if (!files.length && !text && !url && !title) {
+      return Response.redirect(new URL('/', self.location.origin), 303);
+    }
+    const id = `${Date.now().toString(36)}-${crypto.randomUUID()}`;
+    const database = await openShareDatabase();
+    await new Promise((resolve, reject) => {
+      const transaction = database.transaction(SHARE_DB_STORE, 'readwrite');
+      const store = transaction.objectStore(SHARE_DB_STORE);
+      const existing = store.getAll();
+      existing.onsuccess = () => existing.result.forEach(item => {
+        if (Date.now() - Number(item.createdAt || 0) > 24 * 60 * 60 * 1000) store.delete(item.id);
+      });
+      store.put({
+        id, createdAt: Date.now(), title, text, url,
+        files: files.map(file => ({ blob: file, name: String(file.name || '').slice(0, 180), type: String(file.type || '').slice(0, 120), size: file.size }))
+      });
+      transaction.oncomplete = resolve;
+      transaction.onerror = () => reject(transaction.error || new Error('Le contenu partagé n’a pas pu être conservé.'));
+      transaction.onabort = () => reject(transaction.error || new Error('Le partage a été interrompu.'));
+    });
+    database.close();
+    return Response.redirect(new URL(`/?share=${encodeURIComponent(id)}`, self.location.origin), 303);
+  } catch (error) {
+    console.error('Could not receive the shared content.', error);
+    return new Response('Impossible de recevoir ce partage. Revenez dans l’application et réessayez.', { status: 500 });
+  }
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const targetUrl = new URL(event.notification.data?.url || '/', self.location.origin).href;
@@ -207,3 +267,9 @@ self.addEventListener('push', (event) => {
     });
   })());
 });
+
+
+
+
+
+

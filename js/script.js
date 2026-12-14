@@ -924,6 +924,7 @@ const PROFILE_PHOTO_PREVIEW_SIZE = 720;
 let playlistTracks = [];
 const mediaSelectionIds = { photos: new Set(), music: new Set() };
 const mediaSelectionMode = { photos: false, music: false };
+let privateVaultGallerySelectionActive = false;
 let pendingBulkDeleteKind = null;
 const mediaSelectionSuppressClickUntil = { photos: 0, music: 0 };
 let currentTrackIndex = -1;
@@ -931,24 +932,57 @@ let currentAudio = null;
 let currentAudioObjectUrl = null;
 let voiceMusicResumeState = null;
 let activeVoicePlaybackAudio = null;
+let musicWantsPlayback = false;
+const audioInterruptions = new Set();
+
+function reconcileMusicPlayback() {
+  if (!currentAudio || !playlistTracks[currentTrackIndex]) return;
+  if (audioInterruptions.size || !musicWantsPlayback) {
+    if (!currentAudio.paused) currentAudio.pause();
+    return;
+  }
+  const resumeState = voiceMusicResumeState;
+  if (resumeState?.trackIndex === currentTrackIndex) {
+    const duration = Number(currentAudio.duration);
+    currentAudio.currentTime = Math.min(resumeState.currentTime,
+      Number.isFinite(duration) ? duration : voiceMusicResumeState.currentTime);
+  }
+  voiceMusicResumeState = null;
+  void currentAudio.play().catch(() => {
+    musicWantsPlayback = false;
+    showToast(window.I18n?.t('media.playbackError') || 'Lecture impossible pour cette piste.');
+  });
+}
+
+function setAudioInterruption(reason, active) {
+  if (active) {
+    if (!audioInterruptions.has(reason) && currentAudio && !currentAudio.paused) {
+      voiceMusicResumeState = {
+        wasPlaying: true,
+        currentTime: Number(currentAudio.currentTime) || 0,
+        trackIndex: currentTrackIndex
+      };
+      musicWantsPlayback = true;
+    }
+    audioInterruptions.add(reason);
+    currentAudio?.pause();
+    return;
+  }
+  audioInterruptions.delete(reason);
+  if (!audioInterruptions.size) reconcileMusicPlayback();
+}
+
+window.addEventListener('carnet:call-statechange', event => {
+  const state = event.detail?.state;
+  setAudioInterruption('call', ['incoming', 'outgoing', 'connecting', 'in-progress'].includes(state));
+});
 
 function pauseMusicForVoice() {
-  if (voiceMusicResumeState || !currentAudio || currentAudio.paused) return;
-  voiceMusicResumeState = {
-    wasPlaying: true,
-    currentTime: Number(currentAudio.currentTime) || 0,
-    trackIndex: currentTrackIndex
-  };
-  currentAudio.pause();
+  setAudioInterruption('voice', true);
 }
 
 function resumeMusicAfterVoice() {
-  const resumeState = voiceMusicResumeState;
-  voiceMusicResumeState = null;
-  if (!resumeState?.wasPlaying) return;
-  if (!currentAudio || resumeState.trackIndex !== currentTrackIndex || !playlistTracks[currentTrackIndex]) return;
-  currentAudio.currentTime = Math.min(resumeState.currentTime, Number.isFinite(currentAudio.duration) ? currentAudio.duration : resumeState.currentTime);
-  void currentAudio.play().catch(() => {});
+  setAudioInterruption('voice', false);
 }
 
 function stopVoicePlaybackForMusicCommand() {
@@ -956,6 +990,7 @@ function stopVoicePlaybackForMusicCommand() {
   const voiceAudio = activeVoicePlaybackAudio;
   activeVoicePlaybackAudio = null;
   voiceMusicResumeState = null;
+  audioInterruptions.delete('voice');
   setMessageVoiceVisualState(voiceAudio, false);
   voiceAudio.pause();
 }
@@ -1047,13 +1082,17 @@ function updateMediaSelectionUI(kind) {
   const normalHeader = document.getElementById(photos ? 'galleryNormalHeader' : 'musicNormalHeader');
   const actionBar = document.getElementById(photos ? 'galleryBulkActionBar' : 'musicBulkActionBar');
   const count = document.getElementById(photos ? 'gallerySelectionCount' : 'musicSelectionCount');
+  const privateImportButton = photos ? document.getElementById('privateGallerySelectionImport') : null;
+  const privateReturnButton = photos ? document.getElementById('privateGallerySelectionReturn') : null;
   const lists = document.querySelectorAll(photos ? '#galleryGrid, #favoriteGalleryGrid' : '#playlistList');
   const activePage = document.getElementById('mediaPagesTrack')?.dataset.activePage || 'photos';
   const mediaSectionActive = document.getElementById('multimedia')?.classList.contains('active') !== false;
 
   if (toolbar) toolbar.hidden = !mode;
   if (normalHeader) normalHeader.hidden = mode;
-  if (actionBar) actionBar.hidden = !mode || selected.size === 0 || activePage !== (photos ? 'photos' : 'music') || !mediaSectionActive;
+  if (actionBar) actionBar.hidden = !mode || selected.size === 0 || activePage !== (photos ? 'photos' : 'music') || !mediaSectionActive || (photos && privateVaultGallerySelectionActive);
+  if (privateImportButton) { privateImportButton.hidden = !privateVaultGallerySelectionActive; privateImportButton.disabled = selected.size === 0; }
+  if (privateReturnButton) privateReturnButton.hidden = !privateVaultGallerySelectionActive;
   lists.forEach(list => list.classList.toggle('is-selecting', mode));
   if (count) count.textContent = mediaSelectionText(photos ? 'photoCount' : 'musicCount', {
     count: window.I18n?.formatNumber(selected.size) ?? selected.size
@@ -1125,6 +1164,38 @@ function deselectAllMedia(kind) {
 
 function exitMediaSelection(kind) {
   setMediaSelectionMode(kind, false);
+}
+
+function finishPrivateVaultGallerySelection() {
+  if (!privateVaultGallerySelectionActive) return;
+  privateVaultGallerySelectionActive = false;
+  exitMediaSelection('photos');
+  document.getElementById('privateGallerySelectionImport')?.setAttribute('hidden', '');
+  document.getElementById('privateGallerySelectionReturn')?.setAttribute('hidden', '');
+  window.CarnetPrivateGalleryNavigation?.resume?.();
+  window.dispatchEvent(new Event('carnet:private-gallery-source-returned'));
+}
+
+function openPrivateVaultGallerySelection() {
+  if (!window.CarnetPrivateGalleryNavigation?.suspend?.()) return;
+  privateVaultGallerySelectionActive = true;
+  mediaSelectionIds.photos.clear();
+  setAppActiveSection('multimedia');
+  document.getElementById('mediaPhotosTab')?.click();
+  setMediaSelectionMode('photos', true);
+  document.getElementById('gallerySelectionToolbar')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function initPrivateVaultGallerySelection() {
+  window.addEventListener('carnet:private-gallery-source-open', openPrivateVaultGallerySelection);
+  window.addEventListener('carnet:private-gallery-source-return', finishPrivateVaultGallerySelection);
+  document.getElementById('gallerySelectionExit')?.addEventListener('click', () => {
+    if (privateVaultGallerySelectionActive) finishPrivateVaultGallerySelection();
+  }, true);
+  document.getElementById('privateGallerySelectionReturn')?.addEventListener('click', finishPrivateVaultGallerySelection);
+  document.getElementById('privateGallerySelectionImport')?.addEventListener('click', () => {
+    if (privateVaultGallerySelectionActive && mediaSelectionIds.photos.size) window.dispatchEvent(new Event('carnet:private-gallery-selection-confirm'));
+  });
 }
 
 function requestBulkDelete(kind) {
@@ -3371,8 +3442,8 @@ function getMessageContentMarkup(message, allMessages) {
     return `<div class="message-attachment message-music-attachment"><div class="message-music-card"><div class="message-music-cover">${artwork ? `<img src="${escapeHtml(artwork)}" alt="" loading="lazy">` : '<span aria-hidden="true">♫</span>'}</div><div class="message-music-info"><strong title="${escapeHtml(title)}">${escapeHtml(title)}</strong><span>${escapeHtml(fileDetails || metadata.mimeType || 'Fichier audio')}</span><span class="message-music-duration" data-music-duration>${escapeHtml(durationLabel)}</span></div></div><audio class="message-music-player" controls preload="none" aria-label="Écouter ${escapeHtml(title)}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="music" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(metadata.bucket)}" data-media-path="${escapeHtml(metadata.path)}"` : ''}></audio></div>`;
   }
 
-  if (message.type === 'video' && (message.metadata?.localBlob || message.metadata?.path)) {
-    let src = '';
+  if (message.type === 'video' && (message.metadata?.src || message.metadata?.localBlob || message.metadata?.path)) {
+    let src = message.metadata?.src || '';
     if (message.metadata?.localBlob && typeof URL?.createObjectURL === 'function') {
       let cached = messageAttachmentObjectUrls.get(String(message.id));
       if (!cached || cached.blob !== message.metadata.localBlob) {
@@ -3392,7 +3463,7 @@ function getMessageContentMarkup(message, allMessages) {
       ? `${(Number(message.metadata.size) / (1024 * 1024)).toFixed(1)} Mio`
       : '';
     const pending = ['queued', 'preparing', 'sending'].includes(message.deliveryState);
-    return `<div class="message-attachment message-video-attachment"><div class="message-video-stage"><video class="message-video-player" controls playsinline preload="metadata" aria-label="${escapeHtml(message.metadata?.name || window.I18n?.t('chat.video') || 'Vidéo du message')}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="video" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(message.metadata.bucket)}" data-media-path="${escapeHtml(message.metadata.path)}"` : ''}></video><span class="message-video-duration" data-video-duration>${escapeHtml(durationLabel || 'Durée en chargement')}</span></div><span class="message-video-error" role="status" hidden></span><div class="message-video-details"><span>${escapeHtml(message.metadata?.name || window.I18n?.t('chat.video') || 'Vidéo')}</span><span>${escapeHtml([durationLabel, sizeLabel].filter(Boolean).join(' · '))}</span><button type="button" data-video-download data-message-id="${escapeHtml(message.id)}" data-file-name="${escapeHtml(message.metadata?.name || 'video.mp4')}" data-media-bucket="${escapeHtml(message.metadata?.bucket || '')}" data-media-path="${escapeHtml(message.metadata?.path || '')}"${pending ? ' disabled' : ''}>${escapeHtml(window.I18n?.t('chat.downloadVideo') || 'Télécharger')}</button></div></div>`;
+    return `<div class="message-attachment message-video-attachment"><div class="message-video-stage"><video class="message-video-player" controls playsinline preload="metadata" aria-label="${escapeHtml(message.metadata?.name || window.I18n?.t('chat.video') || 'Vidéo du message')}"${src ? ` src="${escapeHtml(src)}"` : ''}${remote ? ` data-message-media="video" data-message-id="${escapeHtml(message.id)}" data-media-bucket="${escapeHtml(message.metadata.bucket)}" data-media-path="${escapeHtml(message.metadata.path)}"` : ''}></video><span class="message-video-duration" data-video-duration>${escapeHtml(durationLabel || 'Durée en chargement')}</span></div><span class="message-video-error" role="status" hidden></span><div class="message-video-details"><span>${escapeHtml(message.metadata?.name || window.I18n?.t('chat.video') || 'Vidéo')}</span><span>${escapeHtml([durationLabel, sizeLabel].filter(Boolean).join(' · '))}</span><button class="message-video-preview-trigger" type="button" data-preview-message-video="${escapeHtml(message.id)}">⛶ Aperçu agrandi</button><button type="button" data-video-download data-message-id="${escapeHtml(message.id)}" data-file-name="${escapeHtml(message.metadata?.name || 'video.mp4')}" data-media-bucket="${escapeHtml(message.metadata?.bucket || '')}" data-media-path="${escapeHtml(message.metadata?.path || '')}"${pending ? ' disabled' : ''}>${escapeHtml(window.I18n?.t('chat.downloadVideo') || 'Télécharger')}</button></div></div>`;
   }
 
   if (message.type === 'document' && message.metadata?.name) {
@@ -3830,16 +3901,100 @@ function bindMessageMediaElements(bubble) {
   }));
 }
 
+let messageMediaPreviewRequestId = 0;
+
+function getPreviewableConversationMedia() {
+  return getMessages().filter(message => !message.deletedForMe && !message.deletedForEveryone
+    && ['image', 'video'].includes(message.type)
+    && (message.metadata?.localBlob || message.metadata?.src || message.metadata?.path));
+}
+
+async function openMessageMediaPreview(messageId) {
+  const dialog = document.getElementById('messageImagePreview');
+  const image = document.getElementById('messageImagePreviewContent');
+  const video = document.getElementById('messageVideoPreviewContent');
+  const status = document.getElementById('messageMediaPreviewStatus');
+  const counter = document.getElementById('messageMediaPreviewCounter');
+  if (!dialog || !image || !video) return;
+  const id = String(messageId || '');
+  const media = getPreviewableConversationMedia();
+  const index = media.findIndex(item => String(item.id) === id);
+  if (index < 0) { showToast('Ce média n’est plus disponible dans la conversation.'); return; }
+
+  const requestId = ++messageMediaPreviewRequestId;
+  const message = media[index];
+  const metadata = message.metadata || {};
+  const name = String(metadata.name || `${message.type}-${message.id}`).split(/[\\/]/).pop();
+  dialog.dataset.messageId = String(message.id);
+  dialog.setAttribute('aria-label', message.type === 'video' ? 'Aperçu de la vidéo' : 'Aperçu de l’image');
+  status.hidden = true;
+  image.hidden = message.type !== 'image';
+  video.hidden = message.type !== 'video';
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  const source = message.type === 'image' ? image : video;
+  source.removeAttribute('src');
+  document.querySelectorAll('[data-message-preview-nav]').forEach(button => {
+    button.hidden = media.length < 2;
+  });
+  if (counter) counter.textContent = `${index + 1} / ${media.length}`;
+
+  if (!dialog.open) dialog.showModal();
+  let url = '';
+  try {
+    if (metadata.bucket && metadata.path) {
+      url = await window.MessageModule?.createSignedMediaUrl?.(metadata.bucket, metadata.path) || '';
+    } else if (metadata.src) {
+      url = metadata.src;
+    } else if (metadata.localBlob instanceof Blob) {
+      let cached = messageAttachmentObjectUrls.get(String(message.id));
+      if (!cached || cached.blob !== metadata.localBlob) {
+        if (cached) URL.revokeObjectURL(cached.url);
+        cached = { blob: metadata.localBlob, url: URL.createObjectURL(metadata.localBlob) };
+        messageAttachmentObjectUrls.set(String(message.id), cached);
+      }
+      url = cached.url;
+    }
+  } catch (error) {
+    console.warn('Could not prepare the conversation media preview.', error);
+  }
+  if (requestId !== messageMediaPreviewRequestId || !dialog.open || String(dialog.dataset.messageId) !== String(message.id)) return;
+  if (!url) {
+    status.textContent = 'Ce média ne peut pas être chargé actuellement.';
+    status.hidden = false;
+    return;
+  }
+  if (message.type === 'image') {
+    image.alt = name;
+    image.src = url;
+  } else {
+    video.setAttribute('aria-label', `Lire ${name}`);
+    video.src = url;
+    video.load();
+  }
+}
+
+function navigateMessageMediaPreview(direction) {
+  const dialog = document.getElementById('messageImagePreview');
+  if (!dialog?.open) return;
+  const media = getPreviewableConversationMedia();
+  const index = media.findIndex(item => String(item.id) === String(dialog.dataset.messageId));
+  if (index < 0 || media.length < 2) return;
+  const next = media[(index + direction + media.length) % media.length];
+  void openMessageMediaPreview(next.id);
+}
+
 async function handleMessageImagePreviewAction(action) {
   const dialog = document.getElementById('messageImagePreview');
   const message = window.MessageModule?.getMessage?.(dialog?.dataset.messageId);
-  if (!message || message.type !== 'image') {
-    showToast('Cette image n’est plus disponible.');
+  if (!message || !['image', 'video'].includes(message.type)) {
+    showToast('Ce média n’est plus disponible.');
     return;
   }
 
   const metadata = message.metadata || {};
-  const fileName = String(metadata.name || `image-${message.id}.jpg`).split(/[\\/]/).pop();
+  const fileName = String(metadata.name || `${message.type}-${message.id}.${message.type === 'video' ? 'mp4' : 'jpg'}`).split(/[\\/]/).pop();
   const localBlob = metadata.localBlob;
   const cachedUrl = messageAttachmentObjectUrls.get(String(message.id))?.url;
   let url = '';
@@ -3860,13 +4015,13 @@ async function handleMessageImagePreviewAction(action) {
       }
     }
   } catch (error) {
-    console.warn('Impossible de préparer l’action sur l’image du message.', error);
-    showToast(action === 'download' ? 'Impossible de préparer le téléchargement de cette image.' : 'Impossible de partager cette image.');
+    console.warn('Impossible de préparer l’action sur le média du message.', error);
+    showToast(action === 'download' ? 'Impossible de préparer le téléchargement de ce média.' : 'Impossible de partager ce média.');
     return;
   }
 
   if (!url) {
-    showToast(action === 'download' ? 'Impossible de préparer le téléchargement de cette image.' : 'Impossible de partager cette image.');
+    showToast(action === 'download' ? 'Impossible de préparer le téléchargement de ce média.' : 'Impossible de partager ce média.');
     return;
   }
 
@@ -3885,26 +4040,26 @@ async function handleMessageImagePreviewAction(action) {
   if (action !== 'share') return;
   try {
     if (localBlob && typeof File === 'function') {
-      const file = new File([localBlob], fileName, { type: metadata.mimeType || localBlob.type || 'image/*' });
+      const file = new File([localBlob], fileName, { type: metadata.mimeType || localBlob.type || (message.type === 'video' ? 'video/mp4' : 'image/*') });
       if (window.navigator.canShare?.({ files: [file] }) && window.navigator.share) {
-        await window.navigator.share({ files: [file], title: metadata.name || 'Image' });
+        await window.navigator.share({ files: [file], title: metadata.name || (message.type === 'video' ? 'Vidéo' : 'Image') });
         return;
       }
     }
     if (window.navigator.share && /^https?:\/\//i.test(url)) {
-      await window.navigator.share({ title: metadata.name || 'Image', url });
+      await window.navigator.share({ title: metadata.name || (message.type === 'video' ? 'Vidéo' : 'Image'), url });
       return;
     }
     if (!localBlob && window.navigator.clipboard?.writeText && /^https?:\/\//i.test(url)) {
       await window.navigator.clipboard.writeText(url);
-      showToast('Lien temporaire de l’image copié.');
+      showToast('Lien temporaire du média copié.');
       return;
     }
     showToast('Le partage direct de fichier n’est pas pris en charge par ce navigateur.');
   } catch (error) {
     if (error?.name === 'AbortError') return;
-    console.warn('Impossible de partager l’image du message.', error);
-    showToast('Impossible de partager cette image.');
+    console.warn('Impossible de partager le média du message.', error);
+    showToast('Impossible de partager ce média.');
   } finally {
     if (temporaryObjectUrl) window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
@@ -4034,7 +4189,8 @@ function updateMessageSelectionControls() {
         || (action === 'copy' && Boolean(selectedMessage.text || selectedMessage.metadata?.name || selectedMessage.type === 'voice'))
         || (action === 'edit' && selectedMessage.sender === 'me' && selectedMessage.type === 'text')
         || (action === 'retry-send' && selectedMessage.deliveryState === 'failed')
-        || (action === 'preview-image' && selectedMessage.type === 'image' && Boolean(selectedMessage.metadata?.src));
+        || (action === 'preview-image' && ['image', 'video'].includes(selectedMessage.type)
+          && Boolean(selectedMessage.metadata?.src || selectedMessage.metadata?.localBlob || selectedMessage.metadata?.path));
     }
 
     button.hidden = !visible;
@@ -4226,14 +4382,8 @@ async function handleMessageAction(action, messageId, reaction = null) {
   const target = messages.find(message => message.id === messageId);
   if (!target) return;
 
-  if (action === 'preview-image' && target.type === 'image' && target.metadata?.src) {
-    const dialog = document.getElementById('messageImagePreview');
-    const image = document.getElementById('messageImagePreviewContent');
-    if (dialog && image) {
-      dialog.dataset.messageId = target.id;
-      image.src = target.metadata.src;
-      if (!dialog.open) dialog.showModal();
-    }
+  if (action === 'preview-image' && ['image', 'video'].includes(target.type)) {
+    void openMessageMediaPreview(target.id);
     return;
   }
 
@@ -7013,11 +7163,9 @@ async function initMessages() {
         toggleMessageSelection(bubble.dataset.messageId);
         return;
       }
-      const imageTrigger = event.target.closest('[data-preview-message-image]');
-      if (imageTrigger && imagePreviewDialog && imagePreview) {
-        imagePreviewDialog.dataset.messageId = imageTrigger.dataset.messageId;
-        imagePreview.src = imageTrigger.currentSrc || imageTrigger.getAttribute('src') || '';
-        if (!imagePreviewDialog.open) imagePreviewDialog.showModal();
+      const mediaTrigger = event.target.closest('[data-preview-message-image], [data-preview-message-video]');
+      if (mediaTrigger && imagePreviewDialog && imagePreview) {
+        void openMessageMediaPreview(mediaTrigger.dataset.previewMessageImage || mediaTrigger.dataset.previewMessageVideo);
         return;
       }
       const replyPreview = event.target.closest('[data-reply-target]');
@@ -7047,12 +7195,10 @@ async function initMessages() {
     });
     thread.addEventListener('keydown', event => {
       if (!['Enter', ' '].includes(event.key)) return;
-      const imageTrigger = event.target.closest('[data-preview-message-image]');
-      if (!imageTrigger || !imagePreviewDialog || !imagePreview) return;
+      const mediaTrigger = event.target.closest('[data-preview-message-image], [data-preview-message-video]');
+      if (!mediaTrigger || !imagePreviewDialog || !imagePreview) return;
       event.preventDefault();
-      imagePreviewDialog.dataset.messageId = imageTrigger.dataset.messageId;
-      imagePreview.src = imageTrigger.currentSrc || imageTrigger.getAttribute('src') || '';
-      if (!imagePreviewDialog.open) imagePreviewDialog.showModal();
+      void openMessageMediaPreview(mediaTrigger.dataset.previewMessageImage || mediaTrigger.dataset.previewMessageVideo);
     });
     thread.addEventListener('contextmenu', event => {
       const bubble = event.target.closest('.message-bubble');
@@ -7128,14 +7274,54 @@ async function initMessages() {
   }
 
   imagePreviewDialog?.querySelector('.message-image-preview-close')?.addEventListener('click', () => imagePreviewDialog.close());
+  imagePreviewDialog?.querySelectorAll('[data-message-preview-nav]').forEach(button => {
+    button.addEventListener('click', () => navigateMessageMediaPreview(Number(button.dataset.messagePreviewNav) || 0));
+  });
+  imagePreviewDialog?.querySelector('[data-image-preview-action="delete"]')?.addEventListener('click', () => {
+    const messageId = String(imagePreviewDialog.dataset.messageId || '');
+    if (!messageId) return;
+    imagePreviewDialog.close();
+    setMessageSelectionMode(false);
+    setMessageSelectionMode(true, messageId);
+    openMessageDeleteDialog();
+  });
+  imagePreviewDialog?.querySelector('[data-image-preview-action="select"]')?.addEventListener('click', () => {
+    const messageId = String(imagePreviewDialog.dataset.messageId || '');
+    if (!messageId) return;
+    imagePreviewDialog.close();
+    setMessageSelectionMode(false);
+    setMessageSelectionMode(true, messageId);
+  });
   imagePreviewDialog?.querySelectorAll('[data-image-preview-action]').forEach(button => {
     button.addEventListener('click', () => void handleMessageImagePreviewAction(button.dataset.imagePreviewAction));
+  });
+  const messageMediaPreviewStatus = document.getElementById('messageMediaPreviewStatus');
+  imagePreview?.addEventListener('error', () => {
+    if (!imagePreviewDialog?.open || !messageMediaPreviewStatus
+      || !(imagePreview.currentSrc || imagePreview.getAttribute('src'))) return;
+    messageMediaPreviewStatus.textContent = 'Cette image ne peut pas être affichée dans ce navigateur.';
+    messageMediaPreviewStatus.hidden = false;
+  });
+  document.getElementById('messageVideoPreviewContent')?.addEventListener('error', event => {
+    const failedVideo = event.currentTarget;
+    if (!imagePreviewDialog?.open || !messageMediaPreviewStatus
+      || !(failedVideo.currentSrc || failedVideo.getAttribute('src'))) return;
+    messageMediaPreviewStatus.textContent = 'Cette vidéo ou son codec n’est pas pris en charge par ce navigateur.';
+    messageMediaPreviewStatus.hidden = false;
   });
   imagePreviewDialog?.addEventListener('click', event => {
     if (event.target === imagePreviewDialog) imagePreviewDialog.close();
   });
   imagePreviewDialog?.addEventListener('close', () => {
+    messageMediaPreviewRequestId += 1;
+    const previewVideo = document.getElementById('messageVideoPreviewContent');
+    previewVideo?.pause();
+    previewVideo?.removeAttribute('src');
+    previewVideo?.load();
+    if (previewVideo) previewVideo.hidden = true;
     if (imagePreview) imagePreview.removeAttribute('src');
+    const status = document.getElementById('messageMediaPreviewStatus');
+    if (status) status.hidden = true;
     if (imagePreviewDialog) delete imagePreviewDialog.dataset.messageId;
   });
   jumpToLatest?.addEventListener('click', () => {
@@ -8939,6 +9125,7 @@ function renderGallery() {
 
 window.PersonalMediaGallery = Object.freeze({
   list: () => getGallery().map(photo => ({ ...photo })),
+  getPrivateVaultSelection: () => getGallery().filter(photo => mediaSelectionIds.photos.has(String(photo.id)) && photo.blob instanceof Blob).map(photo => ({ id: String(photo.id), name: photo.name || 'Photo', blob: photo.blob })),
   findPhoto: photoId => {
     const scope = window.LocalDataScope?.getContext?.();
     if (!scope || galleryDatabaseScopeKey !== `${scope.kind}:${scope.userId}`) return null;
@@ -9441,6 +9628,9 @@ function performGalleryAction(action) {
     togglePhotoFavorite(photoId);
   } else if (action === 'delete') {
     if (confirm(galleryText('confirmDelete'))) deletePhoto(photoId);
+  } else if (action === 'select') {
+    closeLightbox();
+    setMediaSelectionMode('photos', true, photoId);
   } else if (action === 'share') {
     shareGalleryPhoto(photoId);
   } else if (action === 'info') {
@@ -10394,6 +10584,7 @@ function configureMediaSessionActions(enabled) {
   const handlers = enabled ? {
     play: playMediaSessionTrack,
     pause: () => {
+      musicWantsPlayback = false;
       if (currentTrackIndex >= 0) getAudioPlayer().pause();
     },
     previoustrack: playPreviousTrack,
@@ -10423,8 +10614,12 @@ function playMediaSessionTrack() {
     return;
   }
   const audio = getAudioPlayer();
-  if (audio.paused) {
-    audio.play().catch(() => showToast(window.I18n?.t('media.playbackError') || 'Lecture impossible pour cette piste.'));
+  musicWantsPlayback = true;
+  if (audio.paused && !audioInterruptions.size) {
+    audio.play().catch(() => {
+      musicWantsPlayback = false;
+      showToast(window.I18n?.t('media.playbackError') || 'Lecture impossible pour cette piste.');
+    });
   }
 }
 
@@ -10687,6 +10882,7 @@ async function playTrack(index) {
   if (index < 0 || index >= playlistTracks.length) return;
 
   stopVoicePlaybackForMusicCommand();
+  musicWantsPlayback = true;
   currentTrackIndex = index;
   const track = playlistTracks[index];
   const audio = getAudioPlayer();
@@ -10696,7 +10892,9 @@ async function playTrack(index) {
   if (currentAudioObjectUrl) URL.revokeObjectURL(currentAudioObjectUrl);
   currentAudioObjectUrl = objectUrl;
   updatePlayerUI();
+  if (audioInterruptions.size) return;
   await audio.play().catch(() => {
+    musicWantsPlayback = false;
     showToast(window.I18n?.t('media.playbackError') || 'Lecture impossible pour cette piste.');
   });
 }
@@ -10710,9 +10908,16 @@ function playPauseTrack() {
   }
 
   const audio = getAudioPlayer();
-  if (audio.paused) {
-    audio.play().catch(() => showToast(window.I18n?.t('media.playbackError') || 'Lecture impossible pour cette piste.'));
+  if (audio.paused && audioInterruptions.size) {
+    musicWantsPlayback = true;
+  } else if (!musicWantsPlayback) {
+    musicWantsPlayback = true;
+    if (!audioInterruptions.size) audio.play().catch(() => {
+      musicWantsPlayback = false;
+      showToast(window.I18n?.t('media.playbackError') || 'Lecture impossible pour cette piste.');
+    });
   } else {
+    musicWantsPlayback = false;
     audio.pause();
   }
   updatePlayerUI();
@@ -10724,7 +10929,10 @@ function playNextTrack(automatic = false) {
   if (automatic && preferences.repeat === 'one') {
     const audio = getAudioPlayer();
     audio.currentTime = 0;
-    audio.play().catch(() => showToast(window.I18n?.t('media.playbackError') || 'Lecture impossible pour cette piste.'));
+    if (!audioInterruptions.size && musicWantsPlayback) audio.play().catch(() => {
+      musicWantsPlayback = false;
+      showToast(window.I18n?.t('media.playbackError') || 'Lecture impossible pour cette piste.');
+    });
     return;
   }
   if (automatic && !preferences.autoNext) {
@@ -11473,6 +11681,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     initNavigation();
     initMediaSettings();
     initMediaPageNavigation();
+    initPrivateVaultGallerySelection();
     initSettingsForm();
     initOnboarding();
     initMemories();

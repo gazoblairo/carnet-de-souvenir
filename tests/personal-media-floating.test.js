@@ -34,7 +34,7 @@ test('le bouton reste viewport-fixed et animé, et la page plein écran offre le
   }
   assert.match(script, /MutationObserver\(updateVisibility\)/);
   assert.match(script, /event\.key === 'Escape'/);
-  assert.match(worker, /personal-media-floating\.js\?v=20261212f/);
+  assert.match(worker, /personal-media-floating\.js\?v=20261213a/);
 });
 
 test('chaque fonctionnalité s’ouvre seule en plein écran et revient aux cercles en gardant le même fond et l’état des formulaires', () => {
@@ -92,10 +92,11 @@ test('chaque fonctionnalité s’ouvre seule en plein écran et revient aux cerc
   const window = {
     LocalDataScope: { getContext: () => scope, read: () => ({ personalPageBackgroundPhotoId: 'photo-1' }) },
     PersonalMediaGallery: { findPhoto: id => id === 'photo-1' ? { src: 'data:image/jpeg;base64,shared-photo' } : null },
-    addEventListener() {}, scrollY: 0, scrollTo() {}
+    addEventListener() {}, dispatchEvent() {}, scrollY: 0, scrollTo() {}
   };
   class MutationObserver { observe() {} }
-  vm.runInNewContext(script, { window, document, MutationObserver });
+  class Event { constructor(type) { this.type = type; } }
+  vm.runInNewContext(script, { window, document, MutationObserver, Event });
   const sharedBackground = backgroundLayer.style['--personal-media-background-image'];
   assert.equal(sharedBackground, 'url("data:image/jpeg;base64,shared-photo")');
   assert.equal(backgroundLayer.hidden, true, 'le fond est masqué tant que la page est fermée');

@@ -97,6 +97,7 @@
 
     function closePanel() {
       if (panel.hidden) return;
+      window.dispatchEvent(new Event('carnet:private-vault-close'));
       panel.hidden = true;
       if (backgroundLayer) backgroundLayer.hidden = true;
       menu.hidden = false;
@@ -116,6 +117,44 @@
         window.scrollTo(0, savedScrollY);
       }
     }
+
+    function suspendForPrivateGallery() {
+      if (panel.hidden || panel.dataset.activeFeature !== 'private') return false;
+      panel.hidden = true;
+      if (backgroundLayer) backgroundLayer.hidden = true;
+      button.setAttribute('aria-expanded', 'false');
+      if (previousBodyStyles) {
+        document.body.style.position = previousBodyStyles.position;
+        document.body.style.top = previousBodyStyles.top;
+        document.body.style.width = previousBodyStyles.width;
+        document.body.style.overflow = previousBodyStyles.overflow;
+        previousBodyStyles = null;
+        window.scrollTo(0, savedScrollY);
+      }
+      return true;
+    }
+
+    function returnToPrivateGallery() {
+      if (panel.hidden && panel.dataset.activeFeature === 'private') {
+        savedScrollY = window.scrollY;
+        previousBodyStyles = {
+          position: document.body.style.position,
+          top: document.body.style.top,
+          width: document.body.style.width,
+          overflow: document.body.style.overflow
+        };
+        document.body.style.position = 'fixed';
+        document.body.style.top = `-${savedScrollY}px`;
+        document.body.style.width = '100%';
+        document.body.style.overflow = 'hidden';
+        showPanel('feature');
+      }
+    }
+
+    window.CarnetPrivateGalleryNavigation = Object.freeze({
+      suspend: suspendForPrivateGallery,
+      resume: returnToPrivateGallery
+    });
 
     button.addEventListener('click', () => {
       if (!panel.hidden) return;
@@ -139,15 +178,17 @@
       const requestedFeature = option.dataset.openPersonalFeature;
       const selectedCard = featureCards.find(card => card.dataset.personalFeatureCard === requestedFeature);
       if (!selectedCard) return;
+      window.dispatchEvent(new Event('carnet:private-vault-close'));
       featureCards.forEach(card => { card.hidden = card !== selectedCard; });
       panel.dataset.activeFeature = requestedFeature;
       featureView.setAttribute('aria-labelledby', selectedCard.querySelector('h3')?.id || 'personalMediaPageTitle');
       panel.scrollTop = 0;
       showPanel('feature');
-      selectedCard.querySelector('input, select, textarea, button')?.focus({ preventScroll: true });
+      if (requestedFeature === 'private') window.dispatchEvent(new Event('carnet:private-vault-open'));
+      (requestedFeature === 'private' ? selectedCard.querySelector('[data-private-vault-digit="0"]') : selectedCard.querySelector('input, select, textarea, button'))?.focus({ preventScroll: true });
     });
 
-    backButton?.addEventListener('click', () => { showPanel('menu'); panel.scrollTop = 0; });
+    backButton?.addEventListener('click', () => { window.dispatchEvent(new Event('carnet:private-vault-close')); showPanel('menu'); panel.scrollTop = 0; });
     closeButton?.addEventListener('click', closePanel);
     customizeButton?.addEventListener('click', () => { backgroundStatus.textContent = ''; backgroundInput?.click(); });
     backgroundChoose?.addEventListener('click', () => { backgroundStatus.textContent = ''; backgroundInput?.click(); });

@@ -22,7 +22,7 @@ test('la page outils affiche exactement trois accès circulaires centrés', () =
 test('les cercles conservent les accès existants et le retour à Médias', () => {
   assert.match(menuScript, /data-open-personal-feature/);
   assert.match(menuScript, /dataset\.personalFeatureCard === requestedFeature/);
-  assert.match(menuScript, /backButton\?\.addEventListener\('click', \(\) => \{ showPanel\('menu'\); panel\.scrollTop = 0; \}\)/);
+  assert.match(menuScript, /backButton\?\.addEventListener\('click', \(\) => \{ window\.dispatchEvent\(new Event\('carnet:private-vault-close'\)\); showPanel\('menu'\); panel\.scrollTop = 0; \}\)/);
   assert.match(menuScript, /closeButton\?\.addEventListener\('click', closePanel\)/);
   assert.match(html, /id="personalMediaBack">← Retour aux cercles/);
   assert.match(menuScript, /panel\.dataset\.activeFeature = requestedFeature/);

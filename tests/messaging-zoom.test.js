@@ -29,9 +29,9 @@ test('the global viewport prevents manual page zoom without disabling native scr
 
 test('the PWA offline shell ships the same no-zoom stylesheet under a fresh cache version', () => {
   const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
-  assert.match(html, /css\/style\.css\?v=20261212i/);
-  assert.match(worker, /CACHE_NAME = 'carnet-v168'/);
-  assert.match(worker, /'\/css\/style\.css\?v=20261212i'/);
+  assert.match(html, /css\/style\.css\?v=20261213j/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v178'/);
+  assert.match(worker, /'\/css\/style\.css\?v=20261213j'/);
 });
 
 test('the real messaging action bar remains, while legacy and search toolbars stay absent or hidden', () => {
@@ -43,3 +43,11 @@ test('the real messaging action bar remains, while legacy and search toolbars st
   const toolsRule = css.match(/#messages\s+\.messages-v2-tools\s*,\s*#messages\s+\.messages-v2-gate\s*\{([^}]*)\}/i)?.[1] || '';
   assert.match(toolsRule, /display\s*:\s*none\s*!important/i);
 });
+
+
+
+
+
+
+
+

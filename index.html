@@ -62,7 +62,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261212i">
+  <link rel="stylesheet" href="css/style.css?v=20261213j">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -1147,6 +1147,8 @@
                     <strong id="gallerySelectionCount" aria-live="polite">0 sélectionnée</strong>
                     <button type="button" id="gallerySelectAll" data-i18n="selection.selectAll">Tout sélectionner</button>
                     <button type="button" id="galleryDeselectAll" data-i18n="selection.deselectAll">Tout désélectionner</button>
+                    <button type="button" id="privateGallerySelectionImport" hidden>Ajouter à mes albums privés</button>
+                    <button type="button" id="privateGallerySelectionReturn" hidden>Retour aux Albums privés</button>
                   </div>
                   <input type="file" id="galleryInput" accept="image/*" multiple hidden>
                   <div class="gallery-import-progress" id="galleryImportProgress" role="status" aria-live="polite" hidden>
@@ -1268,9 +1270,9 @@
             <section class="personal-media-feature-view" id="personalMediaFeatureView" hidden>
               <button class="personal-media-feature-back" type="button" id="personalMediaBack">← Retour aux cercles</button>
               <div id="personalMediaFeatureContent">
-              <article class="personal-media-card" data-personal-feature-card="chest" hidden><h3 id="personalMediaChestTitle">🎁 Coffres à souvenirs</h3><form id="memoryChestForm"><label>Nom<input name="name" maxlength="60" required placeholder="Nos beaux moments"></label><label>Mode<select name="mode"><option value="free">Libre</option><option value="timed">Ouverture à une date</option></select></label><label data-chest-date hidden>Date d’ouverture<input name="openAt" type="datetime-local"></label><label>Souvenir<textarea name="note" maxlength="1000" placeholder="Un mot à garder…"></textarea></label><button class="btn-primary btn-sm">Créer le coffre</button></form><div id="memoryChests" class="personal-media-list" aria-live="polite"></div></article>
-              <article class="personal-media-card" data-personal-feature-card="slideshow" hidden><h3 id="personalMediaSlideshowTitle">🎞️ Diaporama</h3><p>Choisissez des photos ou laissez la sélection vide pour utiliser toute la galerie visible.</p><label>Photos<select id="slidePhotoChoices" multiple size="4"></select></label><label>Durée<select id="slideDuration"><option value="3">3 secondes</option><option value="5" selected>5 secondes</option><option value="8">8 secondes</option><option value="12">12 secondes</option></select></label><label>Transition<select id="slideTransition"><option value="fade">Fondu</option><option value="slide">Glissement</option></select></label><button id="startSlideshow" class="btn-primary btn-sm" type="button">Lancer le diaporama</button></article>
-              <article class="personal-media-card" data-personal-feature-card="private" hidden><h3 id="personalMediaPrivateTitle">🔒 Albums privés chiffrés</h3><form id="privateAlbumForm"><label>Nom de l’album<input name="name" maxlength="60" required placeholder="Mes instants précieux"></label><label>Mot de passe (8 caractères minimum)<input name="password" type="password" minlength="8" required autocomplete="new-password"></label><label>Photos à déplacer<select name="photoIds" id="privatePhotoChoices" multiple size="4"></select></label><button class="btn-primary btn-sm">Créer et chiffrer</button></form><div id="privateAlbums" class="personal-media-list" aria-live="polite"></div><p class="personal-media-note">Les photos sont chiffrées. Le mot de passe ne peut pas être récupéré.</p></article>
+              <article class="personal-media-card" data-personal-feature-card="chest" hidden><h3 id="personalMediaChestTitle">🎁 Coffre à souvenirs</h3><button type="button" class="btn-primary btn-sm chest-start-creation" data-start-memory-creation>＋ Ajouter un souvenir</button><form id="memoryChestForm" hidden><div class="chest-form-envelope-preview" data-form-envelope-preview></div><button type="button" class="chest-change-envelope" data-change-envelope>Changer d’enveloppe</button><section class="chest-content-types" aria-label="Type de souvenir"><p>Que souhaites-tu garder dans cette enveloppe ?</p><div><button type="button" data-memory-content="photo" aria-pressed="true"><span>📸</span><strong>Photo uniquement</strong></button><button type="button" data-memory-content="letter" aria-pressed="false"><span>💌</span><strong>Lettre uniquement</strong></button><button type="button" data-memory-content="both" aria-pressed="false"><span>❤️</span><strong>Photo + lettre</strong></button></div></section><label>Nom du souvenir<input name="name" maxlength="100" required placeholder="Notre premier voyage"></label><label>Mode d’ouverture<select name="mode"><option value="free">💗 Ouverture libre</option><option value="timed">🔒 À une date précise</option></select></label><label data-chest-date hidden>Date d’ouverture<input name="openAt" type="datetime-local"></label><label>Votre mot<textarea name="note" maxlength="1000" placeholder="Quelques mots à garder…"></textarea></label><div class="chest-photo-field" data-content-field="photo"><label>Choisir une photo<input name="photo" type="file" accept="image/*"></label><img data-chest-photo-preview alt="Aperçu de la photo choisie" hidden></div><section class="chest-letter-field" data-content-field="letter" hidden><div class="chest-letter-editor"><header><span aria-hidden="true">✦  💗  ✦</span><strong>Une lettre pour toi</strong><small>Écris ici les mots que tu veux garder.</small></header><label class="chest-letter-paper"><textarea name="letterText" maxlength="6000" rows="8" placeholder="Mon amour,&#10;&#10;Je voulais te dire…"></textarea></label><div class="chest-letter-live-preview"><span>APERÇU DE TA LETTRE</span><p data-letter-preview>Ton message apparaîtra ici…</p></div></div></section><div class="chest-form-actions"><button class="btn-primary btn-sm" type="submit">Créer l’enveloppe</button><button type="button" class="btn-secondary btn-sm" data-cancel-memory-creation>Annuler</button></div></form><div id="memoryChests" class="personal-media-list" aria-live="polite"></div></article>
+              <article class="personal-media-card" data-personal-feature-card="slideshow" hidden><h3 id="personalMediaSlideshowTitle">🎞️ Diaporamas</h3><section class="slideshow-empty-state" data-slideshow-empty><p>Composez un petit voyage à travers vos plus beaux instants.</p><button id="startSlideshow" class="btn-primary btn-sm slideshow-create-button" type="button">🎞️ Créez votre diaporama</button></section><section class="slideshow-library" data-slideshow-library hidden><div id="savedSlideshowCollection" class="saved-slideshow-collection" aria-live="polite"></div><button type="button" class="btn-primary btn-sm slideshow-add-button" data-add-saved-slideshow>＋ Ajouter un diaporama</button></section><input type="file" accept="image/*" multiple data-slideshow-photo-picker hidden><input type="file" accept="audio/*" data-slideshow-audio-picker hidden><dialog class="slideshow-config-dialog" data-slideshow-config><form method="dialog" class="slideshow-config-shell"><header><div><p class="personal-media-page-eyebrow">VOTRE COLLECTION</p><h2>Composer un diaporama</h2></div><button type="button" class="chest-selector-close" data-slideshow-config-close aria-label="Fermer">×</button></header><p class="slideshow-photo-count" data-slideshow-photo-count></p><ol class="slideshow-selected-photos" data-slideshow-selected-photos></ol><label>Durée de chaque photo<select data-slideshow-duration><option value="3">3 secondes</option><option value="5" selected>5 secondes</option><option value="8">8 secondes</option><option value="12">12 secondes</option><option value="20">20 secondes</option><option value="30">30 secondes</option></select></label><label>Transition<select data-slideshow-transition><option value="fade">Fondu</option><option value="slide">Glissement</option></select></label><section class="slideshow-audio-setting"><strong>🎵 Musique (facultative)</strong><p data-slideshow-audio-name>Aucune musique choisie</p><div><button type="button" class="btn-secondary" data-slideshow-audio-choose>Choisir un fichier audio</button><button type="button" class="btn-secondary" data-slideshow-audio-remove hidden>Retirer</button></div></section><footer><button type="button" class="btn-secondary" data-slideshow-config-cancel>Annuler</button><button type="button" class="btn-primary" data-slideshow-config-create>Créer mon diaporama</button></footer></form></dialog></article>
+              <article class="personal-media-card" data-personal-feature-card="private" hidden><h3 id="personalMediaPrivateTitle">🔒 Albums privés chiffrés</h3><section class="private-vault-screen" data-private-vault-screen hidden><p class="personal-media-page-eyebrow">ACCÈS PRIVÉ</p><h4 data-private-vault-title>Albums privés verrouillés</h4><p class="private-vault-subtitle" data-private-vault-prompt>Composez votre code secret sur le cadran.</p><div class="private-vault-dial" data-private-vault-dial aria-label="Cadran circulaire du code secret"><div class="private-vault-number-ring" data-private-vault-number-ring role="group" aria-label="Chiffres du cadran"></div><div class="private-vault-lock" data-private-vault-lock aria-hidden="true"><svg viewBox="0 0 64 72" focusable="false"><path class="private-vault-shackle" d="M17 31V20a15 15 0 0 1 30 0v11"/><rect x="9" y="29" width="46" height="37" rx="10"/><circle cx="32" cy="45" r="4"/><path d="M32 49v8"/></svg></div></div><div class="private-vault-indicators" data-private-vault-indicators aria-label="0 chiffre sur 4 sélectionné"><i></i><i></i><i></i><i></i></div><p class="private-vault-status" data-private-vault-status role="status" aria-live="polite">Touchez les quatre chiffres.</p></section><div data-private-vault-content hidden><section class="private-vault-home" aria-labelledby="privateVaultHomeTitle"><header><div><p class="personal-media-page-eyebrow">VOTRE ESPACE SECRET</p><h4 id="privateVaultHomeTitle">Mes albums privés</h4></div><button type="button" class="private-vault-lock-now" data-private-vault-lock-now>🔒 Verrouiller</button></header><div class="private-vault-source-actions"><button type="button" class="private-vault-source-card phone" data-private-media-pick><span aria-hidden="true">📱</span><strong>Galerie du téléphone</strong><small>Importer photos et vidéos</small></button><button type="button" class="private-vault-source-card carnet" data-private-gallery-open><span aria-hidden="true">❤️</span><strong>Galerie de Notre Carnet</strong><small>Copier des photos existantes</small></button></div><div class="private-vault-collection-heading"><h5>Ma collection privée</h5><span>Chiffrée sur cet appareil</span></div><div id="privateMediaCollection" class="private-vault-media-grid" aria-live="polite"></div></section><input id="privateMediaFilePicker" type="file" accept="image/*,video/*" multiple hidden><section class="private-media-import-dialog" data-private-media-import hidden><div class="private-media-import-card" role="dialog" aria-modal="true" aria-labelledby="privateMediaImportTitle"><header><h4 id="privateMediaImportTitle">Aperçu avant importation</h4><button type="button" data-private-media-cancel aria-label="Annuler">×</button></header><div id="privateMediaImportPreview" class="private-media-import-grid"></div><footer><button type="button" class="btn-secondary" data-private-media-cancel>Annuler</button><button type="button" class="btn-primary" data-private-media-confirm>Ajouter à mes albums privés</button></footer></div></section><dialog class="private-media-viewer" id="privateMediaViewer"><button type="button" data-private-viewer-close aria-label="Fermer">×</button><img id="privateMediaViewerImage" alt="Photo privée agrandie"></dialog><div class="private-vault-settings"><button type="button" class="btn-secondary" data-private-vault-change>🔑 Modifier mon code secret</button></div></div></article>
             </div>
             </section>
           </main>
@@ -2142,6 +2144,7 @@
       <button type="button" role="menuitem" data-gallery-action="rotate" data-i18n="gallery.rotate">Pivoter</button>
       <button type="button" role="menuitem" data-gallery-action="reset" data-i18n="gallery.reset">Réinitialiser l’affichage</button>
       <button type="button" role="menuitem" data-gallery-action="favorite" data-i18n="gallery.addFavorite">Ajouter aux favoris</button>
+      <button type="button" role="menuitem" data-gallery-action="select">☑ Sélectionner</button>
       <button type="button" role="menuitem" data-gallery-action="share" data-i18n="gallery.share">Partager</button>
       <button type="button" role="menuitem" data-gallery-action="info" data-i18n="gallery.info">Informations</button>
       <button type="button" role="menuitem" data-gallery-action="delete" data-i18n="gallery.delete">Supprimer</button>
@@ -2219,11 +2222,18 @@
   </div>
   <dialog id="messageImagePreview" class="message-image-preview" aria-label="Aperçu de l’image">
     <button type="button" class="message-image-preview-close" aria-label="Fermer l’aperçu">✕</button>
+    <button type="button" class="message-media-preview-nav message-media-preview-nav--previous" data-message-preview-nav="-1" aria-label="Média précédent">‹</button>
     <img id="messageImagePreviewContent" alt="Aperçu agrandi du message">
+    <video id="messageVideoPreviewContent" controls playsinline preload="metadata" aria-label="Vidéo agrandie du message" hidden></video>
+    <button type="button" class="message-media-preview-nav message-media-preview-nav--next" data-message-preview-nav="1" aria-label="Média suivant">›</button>
     <div class="message-image-preview-actions">
+      <span id="messageMediaPreviewCounter" aria-live="polite"></span>
+      <button type="button" data-image-preview-action="select">☑ Sélectionner</button>
       <button type="button" data-image-preview-action="download">↓ Télécharger</button>
       <button type="button" data-image-preview-action="share">↗ Partager</button>
+      <button type="button" data-image-preview-action="delete">⌫ Supprimer</button>
     </div>
+    <p class="message-media-preview-status" id="messageMediaPreviewStatus" role="status" aria-live="polite" hidden></p>
   </dialog>
   <dialog id="messageDeleteDialog" class="message-delete-dialog" aria-labelledby="messageDeleteTitle">
     <header class="message-delete-header">
@@ -2461,9 +2471,21 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261212b"></script>
-  <script src="js/personal-media.js?v=20261212g"></script>
-  <script src="js/personal-media-floating.js?v=20261212f"></script>
+  <script src="js/script.js?v=20261213a"></script>
+  <script src="js/personal-media.js?v=20261213i"></script>
+  <script src="js/personal-media-floating.js?v=20261213a"></script>
   <script src="js/calls.js?v=20261211c"></script>
+  <script src="js/share-target.js?v=20261213a"></script>
 </body>
 </html>
+
+
+
+
+
+
+
+
+
+
+
