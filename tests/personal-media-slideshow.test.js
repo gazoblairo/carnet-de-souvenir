@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
@@ -46,6 +47,68 @@ test('a saved slideshow can be individually confirmed for deletion without touch
   assert.match(source, /slideshows:latestSlides\.filter\(item=>String\(item\.id\)!==String\(slideshowId\)\)/);
   assert.match(source, /Diaporama supprimé avec succès\./);
   assert.match(source, /Le fichier original ne sera pas supprimé/);
+});
+
+test('success feedback auto-dismisses smoothly and successive deletions replace the pending timer', () => {
+  const helper = source.match(/const showStatus=message=>\{[\s\S]*?\n    \};/);
+  assert.ok(helper, 'the slideshow success notification has a dedicated lifecycle');
+  const classes = new Set();
+  const status = {
+    hidden: true,
+    textContent: '',
+    offsetWidth: 0,
+    classList: {
+      add: value => classes.add(value),
+      remove: value => classes.delete(value)
+    }
+  };
+  let now = 0;
+  let nextTimerId = 0;
+  const timers = new Map();
+  const context = {
+    status,
+    clearTimeout: timerId => timers.delete(timerId),
+    setTimeout: (callback, delay) => {
+      const timerId = ++nextTimerId;
+      timers.set(timerId, { callback, due: now + delay });
+      return timerId;
+    }
+  };
+  const advance = duration => {
+    const target = now + duration;
+    while (true) {
+      const next = [...timers.entries()].sort((a, b) => a[1].due - b[1].due)[0];
+      if (!next || next[1].due > target) break;
+      timers.delete(next[0]);
+      now = next[1].due;
+      next[1].callback();
+    }
+    now = target;
+  };
+
+  vm.runInNewContext(`let statusTimer=null; ${helper[0]}; showStatus('first');`, context);
+  assert.equal(status.hidden, false);
+  assert.equal(status.textContent, 'first');
+  assert.equal(classes.has('is-visible'), true);
+  assert.equal(timers.size, 1);
+  advance(2000);
+  vm.runInNewContext('showStatus("second");', context);
+  assert.equal(status.textContent, 'second');
+  assert.equal(timers.size, 1, 'a repeated success replaces the previous timer');
+  advance(2999);
+  assert.equal(classes.has('is-visible'), true);
+  advance(1);
+  assert.equal(classes.has('is-visible'), false);
+  assert.equal(status.hidden, false, 'the status remains mounted during its fade-out');
+  advance(249);
+  assert.equal(status.hidden, false);
+  advance(1);
+  assert.equal(status.hidden, true);
+  assert.equal(timers.size, 0);
+
+  assert.match(source, /showStatus\('Diaporama supprimé avec succès\.'\)/);
+  assert.match(source, /catch\(error\)\{showError\(error\);\}/);
+  assert.match(css, /\.saved-slideshow-status\.is-visible:not\(\[hidden\]\)\{opacity:1;transform:translateY\(0\)\}/);
 });
 
 test('fermer puis rouvrir la configuration conserve les fichiers sélectionnés', () => {

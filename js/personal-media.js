@@ -569,6 +569,19 @@
     const dismissConfig=()=>{if(config.open)config.close();};
     const slideshowCard=document.querySelector('[data-personal-feature-card="slideshow"]');
     const status=document.createElement('p');status.className='saved-slideshow-status';status.setAttribute('role','status');status.setAttribute('aria-live','polite');status.hidden=true;slideshowCard.insertBefore(status,document.querySelector('[data-slideshow-empty]'));
+    let statusTimer=null;
+    const showStatus=message=>{
+      clearTimeout(statusTimer);
+      status.textContent=message;
+      status.hidden=false;
+      status.classList.remove('is-visible');
+      void status.offsetWidth;
+      status.classList.add('is-visible');
+      statusTimer=setTimeout(()=>{
+        status.classList.remove('is-visible');
+        statusTimer=setTimeout(()=>{status.hidden=true;statusTimer=null;},250);
+      },3000);
+    };
     const deleteDialog=document.createElement('dialog');deleteDialog.className='saved-slideshow-delete-dialog';deleteDialog.setAttribute('aria-labelledby','savedSlideshowDeleteTitle');deleteDialog.innerHTML='<section class="saved-slideshow-delete-shell"><span class="saved-slideshow-delete-icon" aria-hidden="true">⌫</span><h2 id="savedSlideshowDeleteTitle">Supprimer ce diaporama ?</h2><p data-slideshow-delete-description>Cette action supprimera uniquement ce diaporama et ses copies de médias.</p><footer><button type="button" class="btn-secondary" data-slideshow-delete-cancel>Annuler</button><button type="button" class="btn-danger" data-slideshow-delete-confirm>Supprimer</button></footer></section>';document.body.append(deleteDialog);
     let pendingDeleteId=null,lastDeleteTrigger=null;
     deleteDialog.querySelector('[data-slideshow-delete-cancel]').addEventListener('click',()=>deleteDialog.close());
@@ -587,7 +600,7 @@
         await deleteSavedSlideshow(slideshowId,scope);
         deleteDialog.close();
         await renderSlideshowCollection();
-        status.textContent='Diaporama supprimé avec succès.';status.hidden=false;
+        showStatus('Diaporama supprimé avec succès.');
         const focusTarget=document.querySelector('[data-slideshow-library]')?.hidden?emptyCreate:document.querySelector('[data-add-saved-slideshow]');
         focusTarget?.focus();
       }catch(error){showError(error);}

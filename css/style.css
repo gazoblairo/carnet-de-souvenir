@@ -17709,7 +17709,7 @@ html[data-app-lock-boot="locked"] .phone-auth-open { z-index: 9000; }
 .saved-slideshow-play:hover .saved-slideshow-open{text-decoration:underline}
 .saved-slideshow-delete{grid-column:2;justify-self:end;min-height:38px;padding:.4rem .8rem;border:1px solid rgba(255,154,177,.35);border-radius:999px;background:rgba(201,69,103,.12);color:#ffd2dc;font:inherit;font-size:.8rem;font-weight:700;cursor:pointer}
 .saved-slideshow-delete:hover{background:#c94567;color:#fff}
-.saved-slideshow-status:not([hidden]){margin:.25rem 0;padding:.7rem .9rem;border:1px solid rgba(156,224,190,.25);border-radius:12px;background:rgba(72,166,115,.1);color:#d5ffe5}
+.saved-slideshow-status:not([hidden]){margin:.25rem 0;padding:.7rem .9rem;border:1px solid rgba(156,224,190,.25);border-radius:12px;background:rgba(72,166,115,.1);color:#d5ffe5;opacity:0;transform:translateY(-.25rem);transition:opacity .25s ease,transform .25s ease}.saved-slideshow-status.is-visible:not([hidden]){opacity:1;transform:translateY(0)}@media(prefers-reduced-motion:reduce){.saved-slideshow-status:not([hidden]){transition:none}}
 .saved-slideshow-delete-dialog,.memories-unavailable-dialog{width:min(27rem,calc(100vw - 2rem));max-width:27rem;padding:0;border:1px solid rgba(245,174,204,.32);border-radius:24px;background:linear-gradient(145deg,#2b1c34,#201728);color:#fff;box-shadow:0 26px 75px rgba(5,2,10,.6)}
 .saved-slideshow-delete-dialog::backdrop,.memories-unavailable-dialog::backdrop{background:rgba(10,5,15,.76);backdrop-filter:blur(6px)}
 .saved-slideshow-delete-shell,.memories-unavailable-shell{display:grid;justify-items:center;gap:.8rem;padding:clamp(1.3rem,5vw,2rem);text-align:center}
