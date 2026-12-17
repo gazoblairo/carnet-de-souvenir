@@ -228,11 +228,11 @@ test('identical legacy entries without IDs preserve their original multiplicity 
 test('startup gates account data until scope preparation and never removes a legacy gallery key', () => {
   const script = fs.readFileSync(path.join(__dirname, '..', 'js', 'script.js'), 'utf8');
   const appLock = fs.readFileSync(path.join(__dirname, '..', 'js', 'app-lock.js'), 'utf8');
-  assert.match(script, /await authInitialization;[\s\S]*?appStartupModulesReady = true;[\s\S]*?const prepared = prepareLocalDataScope\(authResult\);[\s\S]*?const dataReady = prepared && await handleLocalScopeTransition\(\)/);
+  assert.match(script, /await authInitialization;[\s\S]*?appStartupModulesReady = true;[\s\S]*?const prepared = prepareLocalDataScope\(authResult\);[\s\S]*?const dataReady = prepared && await handleLocalScopeTransition(?:\(authResult\.session\.user\))?/);
   assert.match(script, /authResult\?\.status === 'absent'[\s\S]*?window\.LocalDataScope\?\.lock\('session-absent'\)[\s\S]*?holdStartup\('auth-required'\)/);
   assert.match(script, /authResult\?\.status === 'guest'[\s\S]*?const prepared = prepareLocalDataScope\(authResult\)/);
   assert.match(script, /if \(startupFinished \|\| !appStartupModulesReady \|\| !startupAuthResolved\) return/);
-  assert.match(script, /const dataReady = prepared && await handleLocalScopeTransition\(\)/);
+  assert.match(script, /const dataReady = prepared && await handleLocalScopeTransition(?:\(authResult\.session\.user\))?/);
   assert.match(script, /carnet-gallery-db-v1-\$\{encodeURIComponent\(scope\.userId\)\}/);
   assert.doesNotMatch(script, /localStorage\.removeItem\(STORAGE_KEYS\.gallery\)/);
   assert.doesNotMatch(script, /localStorage\.removeItem\(STORAGE_KEYS\.messageSettings/);

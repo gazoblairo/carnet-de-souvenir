@@ -15,7 +15,7 @@
   <script src="vendor/tus-js-client-4.3.1.min.js?v=20261206a"></script>
   <script src="js/messages.js?v=20261206b"></script>
   <script src="js/stickers.js?v=20261205a"></script>
-  <script src="js/i18n.js?v=20261206b"></script>
+  <script src="js/i18n.js?v=20261220f"></script>
   <script src="js/app-lock.js?v=20261211a"></script>
   <script src="js/notifications.js?v=20261211a"></script>
   <script src="js/visual-customizer.js?v=20261126b"></script>
@@ -62,7 +62,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261214a">
+  <link rel="stylesheet" href="css/style.css?v=20261220f">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -1024,8 +1024,8 @@
                 </div>
                 <div class="media-preference-row media-player-photo-setting">
                   <div class="media-preference-copy">
-                    <span data-i18n="mediaSettings.playerPhoto">Photo du lecteur</span>
-                    <span class="media-preference-hint" data-i18n="mediaSettings.playerPhotoHint">Cette photo apparaîtra sur le lecteur plein écran.</span>
+                    <span data-i18n="mediaSettings.playerPhoto">Personnalisation du lecteur musical</span>
+                    <span class="media-preference-hint" data-i18n="mediaSettings.playerPhotoHint">La même photo apparaîtra dans les deux lecteurs. L’icône officielle est utilisée par défaut.</span>
                   </div>
                   <div class="media-player-photo-controls">
                     <div class="media-player-photo-preview">
@@ -1037,7 +1037,7 @@
                       <button class="btn-secondary btn-sm" id="mediaPlayerPhotoChoose" type="button" data-i18n="mediaSettings.choosePlayerPhoto">Choisir une photo</button>
                       <button class="btn-primary btn-sm" id="mediaPlayerPhotoSave" type="button" data-i18n="mediaSettings.savePlayerPhoto" hidden>Valider la photo</button>
                       <button class="btn-secondary btn-sm" id="mediaPlayerPhotoCancel" type="button" data-i18n="mediaSettings.cancelPlayerPhoto" hidden>Annuler</button>
-                      <button class="btn-secondary btn-sm" id="mediaPlayerPhotoRemove" type="button" data-i18n="mediaSettings.removePlayerPhoto" disabled>Supprimer la photo</button>
+                      <button class="btn-secondary btn-sm" id="mediaPlayerPhotoRemove" type="button" data-i18n="mediaSettings.useDefaultPlayerPhoto" disabled>Utiliser l’icône officielle</button>
                     </div>
                   </div>
                 </div>
@@ -1222,8 +1222,22 @@
                         </div>
                       </div>
                       <div class="immersive-artwork-frame">
-                        <img id="immersiveArtwork" alt="" hidden>
-                        <span id="immersiveArtworkPlaceholder" aria-hidden="true">♫</span>
+                        <div class="immersive-countdown-face">
+                          <img id="immersiveArtwork" alt="" src="/assets/icons/app-icon-512.png">
+                          <span id="immersiveRemainingTime">00:00</span>
+                        </div>
+                        <svg class="immersive-progress-ring" viewBox="0 0 100 100" aria-hidden="true" focusable="false">
+                          <defs>
+                            <linearGradient id="immersiveProgressGradient" x1="0%" y1="100%" x2="100%" y2="0%">
+                              <stop offset="0%" stop-color="#ff8eb7"></stop>
+                              <stop offset="100%" stop-color="#d94fc8"></stop>
+                            </linearGradient>
+                          </defs>
+                          <circle class="immersive-progress-ring__track" cx="50" cy="50" r="47"></circle>
+                          <circle id="immersiveProgressRing" class="immersive-progress-ring__value" cx="50" cy="50" r="47" pathLength="100" stroke-dasharray="100 100" stroke-dashoffset="100" transform="rotate(-90 50 50)"></circle>
+                          <path id="immersiveProgressTrail" class="immersive-progress-ring__trail" d=""></path>
+                          <circle id="immersiveProgressDot" class="immersive-progress-ring__dot" cx="50" cy="3" r="1.35"></circle>
+                        </svg>
                       </div>
                       <div class="player-controls">
                         <div class="immersive-transport">
@@ -1467,6 +1481,11 @@
                     <button type="button" class="theme-option" data-theme-choice="auto" data-i18n="theme.auto">🌗 Automatique</button>
                   </div>
                 </div>
+                <button class="settings-player-artwork-entry" id="settingsPlayerArtworkOpen" type="button">
+                  <span class="settings-player-artwork-entry__icon" aria-hidden="true">♫</span>
+                  <span><strong data-i18n="mediaSettings.playerPhoto">Personnalisation du lecteur musical</strong><small data-i18n="mediaSettings.playerPhotoHint">La même photo apparaîtra dans les deux lecteurs. L’icône officielle est utilisée par défaut.</small></span>
+                  <span class="settings-player-artwork-entry__arrow" aria-hidden="true">›</span>
+                </button>
                 <section class="visual-customizer" aria-labelledby="visualCustomizerTitle">
                   <div class="visual-customizer-heading">
                     <div><h4 id="visualCustomizerTitle" data-i18n="visual.title">Personnalisation visuelle</h4><p data-i18n="visual.help">Prévisualisez vos choix, puis appliquez-les à votre carnet.</p></div>
@@ -1943,23 +1962,23 @@
         </div>
         <button type="button" class="call-return-button" id="callReturnButton" hidden>Retour à la conversation</button>
       </div>
-      <aside class="call-mini" id="callMini" aria-label="Appel audio réduit" hidden>
-        <img id="callMiniPhoto" src="assets/images/couple.svg" alt="">
-        <span class="call-mini-initials" id="callMiniInitials" aria-hidden="true" hidden></span>
-        <div class="call-mini-copy">
-          <strong id="callMiniName">Votre moitié</strong>
-          <small id="callMiniStatus">Appel audio</small>
-        </div>
-        <time id="callMiniDuration">00:00</time>
-        <button type="button" id="callMiniRestore" aria-label="Revenir à l’écran d’appel">
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M8 3H3v5M16 21h5v-5M3 8l6-6M21 16l-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-        <button type="button" class="call-mini-hangup" id="callMiniHangup" aria-label="Raccrocher">
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M5 14.5c4.5-3.3 9.5-3.3 14 0M7.5 10.8l-3 2.1M16.5 10.8l3 2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        </button>
-      </aside>
       <audio id="callRemoteAudio" class="call-remote-audio" autoplay playsinline aria-hidden="true"></audio>
     </section>
+    <aside class="call-mini" id="callMini" aria-label="Appel audio réduit" hidden>
+      <img id="callMiniPhoto" src="assets/images/couple.svg" alt="">
+      <span class="call-mini-initials" id="callMiniInitials" aria-hidden="true" hidden></span>
+      <div class="call-mini-copy">
+        <strong id="callMiniName">Votre moitié</strong>
+        <small id="callMiniStatus">Appel audio</small>
+      </div>
+      <time id="callMiniDuration">00:00</time>
+      <button type="button" id="callMiniRestore" aria-label="Revenir à l’écran d’appel">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M8 3H3v5M16 21h5v-5M3 8l6-6M21 16l-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button type="button" class="call-mini-hangup" id="callMiniHangup" aria-label="Raccrocher">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M5 14.5c4.5-3.3 9.5-3.3 14 0M7.5 10.8l-3 2.1M16.5 10.8l3 2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+    </aside>
 
     <dialog class="sound-editor-dialog" id="soundEditorDialog" aria-labelledby="soundEditorTitle">
       <div class="sound-editor-shell">
@@ -2005,7 +2024,7 @@
       <div class="modal" role="dialog" aria-labelledby="memoryModalTitle">
         <div class="modal-header">
           <h3 id="memoryModalTitle" data-i18n="memories.newTitle">Nouveau souvenir</h3>
-          <button class="btn-close" id="closeMemoryModal" aria-label="Fermer" data-i18n-attr="aria-label" data-i18n-aria-label="modal.close">&times;</button>
+          <button class="btn-close" id="closeMemoryModal" type="button" aria-label="Fermer" data-i18n-attr="aria-label" data-i18n-aria-label="modal.close">&times;</button>
         </div>
         <form id="memoryForm">
           <input type="hidden" id="memoryId">
@@ -2045,7 +2064,7 @@
       <div class="modal" role="dialog" aria-labelledby="dateModalTitle">
         <div class="modal-header">
           <h3 id="dateModalTitle" data-i18n="date.modalTitle">Date de rencontre</h3>
-          <button class="btn-close" id="closeDateModal" aria-label="Fermer" data-i18n-attr="aria-label" data-i18n-aria-label="modal.close">&times;</button>
+          <button class="btn-close" id="closeDateModal" type="button" aria-label="Fermer" data-i18n-attr="aria-label" data-i18n-aria-label="modal.close">&times;</button>
         </div>
         <form id="dateForm">
           <div class="form-group">
@@ -2411,6 +2430,24 @@
     </div>
   </dialog>
 
+  <dialog class="player-artwork-welcome-dialog" id="playerArtworkWelcomeDialog" aria-labelledby="playerArtworkWelcomeTitle" aria-describedby="playerArtworkWelcomeText">
+    <div class="player-artwork-welcome-card">
+      <div class="player-artwork-welcome-orbit" aria-hidden="true">♫</div>
+      <p class="player-artwork-welcome-eyebrow" data-i18n="mediaSettings.playerArtworkWelcomeEyebrow">Votre lecteur, votre histoire</p>
+      <h2 id="playerArtworkWelcomeTitle" data-i18n="mediaSettings.playerArtworkWelcomeTitle">Personnalisez votre lecteur musical</h2>
+      <p id="playerArtworkWelcomeText" data-i18n="mediaSettings.playerArtworkWelcomeText">Choisissez une photo pour habiller vos deux lecteurs. Vous pourrez aussi le faire plus tard dans les paramètres.</p>
+      <div class="player-artwork-welcome-preview" aria-hidden="true">
+        <img id="playerArtworkWelcomePreview" src="/assets/icons/app-icon-512.png" alt="">
+      </div>
+      <input id="playerArtworkWelcomeInput" type="file" accept="image/*" hidden>
+      <div class="player-artwork-welcome-actions">
+        <button class="btn-secondary" id="playerArtworkWelcomeSkip" type="button" data-i18n="mediaSettings.playerArtworkWelcomeSkip">Ignorer</button>
+        <button class="btn-secondary" id="playerArtworkWelcomeChoose" type="button" data-i18n="mediaSettings.choosePlayerPhoto">Choisir une photo</button>
+        <button class="btn-primary" id="playerArtworkWelcomeSave" type="button" data-i18n="mediaSettings.savePlayerPhoto" hidden>Valider la photo</button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog id="stickerLibraryDialog" class="sticker-library" aria-labelledby="stickerLibraryTitle">
     <header class="sticker-library-header">
       <div><span class="sticker-kicker">NOTRE CARNET ❤️</span><h2 id="stickerLibraryTitle">Stickers</h2></div>
@@ -2487,8 +2524,8 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261213a"></script>
-  <script src="js/personal-media.js?v=20261213i"></script>
+  <script src="js/script.js?v=20261220f"></script>
+  <script src="js/personal-media.js?v=20261217a"></script>
   <script src="js/personal-media-floating.js?v=20261213a"></script>
   <script src="js/calls.js?v=20261211c"></script>
   <script src="js/share-target.js?v=20261213a"></script>

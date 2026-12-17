@@ -5,6 +5,19 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'js/calls.js'), 'utf8');
+const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+
+test('le mini-lecteur d’appel reste visible en dehors de l’écran masqué', () => {
+  const callScreenStart = html.indexOf('<section class="call-screen"');
+  const callScreenEnd = html.indexOf('</section>', callScreenStart);
+  const callMiniIndex = html.indexOf('id="callMini"');
+  const closeScreen = source.slice(source.indexOf('async function closeScreen() {'), source.indexOf('\n  function isVideoCallNavigationLocked()'));
+
+  assert.ok(callScreenStart >= 0);
+  assert.ok(callMiniIndex > callScreenEnd);
+  assert.match(closeScreen, /screen\.hidden = true/);
+  assert.doesNotMatch(closeScreen, /clearCallTimers\(\)/);
+});
 
 function makeElement(id, document) {
   const listeners = new Map();
@@ -1919,6 +1932,13 @@ test('réduire puis restaurer l’écran conserve la connexion audio active', as
   assert.equal(harness.document.getElementById('callMini').hidden, true);
   assert.equal(harness.peerConnections[0].closed, false);
   assert.equal(harness.window.CarnetCalls.getState().state, 'in-progress');
+
+  await harness.window.CarnetCalls.close();
+  assert.equal(harness.document.getElementById('callScreen').hidden, true);
+  assert.equal(harness.document.getElementById('callMini').hidden, false);
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  assert.equal(harness.document.getElementById('callMiniDuration').textContent, '00:01');
+  assert.equal(harness.peerConnections[0].closed, false);
 });
 
 test('l’écran affiche la photo et le nom du partenaire, jamais ceux du propriétaire', async t => {

@@ -16,10 +16,10 @@ test('une session absente ou une erreur garde l’accueil verrouillé au lieu de
 });
 
 test('l’identité active et la santé du namespace précèdent le rendu des données personnelles', () => {
-  const transition = script.split('async function handleLocalScopeTransition() {')[1]?.split('\nfunction initializeUnattributedDataPanel()')[0] || '';
+  const transition = script.split('async function handleLocalScopeTransition(user = null) {')[1]?.split('\nfunction initializeUnattributedDataPanel()')[0] || '';
   assert.match(transition, /const localScopeHealth = window\.LocalDataScope\?\.checkHealth\?\.\(\)/);
   assert.ok(transition.indexOf('checkHealth') < transition.indexOf('refreshLocalDataViews()'));
-  assert.match(startup, /await window\.MessageModule\?\.initialize\?\.\(\)[\s\S]*?prepareLocalDataScope\(authResult\)[\s\S]*?await handleLocalScopeTransition\(\)/);
+  assert.match(startup, /await window\.MessageModule\?\.initialize\?\.\(\)[\s\S]*?prepareLocalDataScope\(authResult\)[\s\S]*?await handleLocalScopeTransition\(authResult\.session\.user\)/);
   assert.match(startup, /dataReady && window\.MessageModule\?\.getState\?\.\(\)\.userId === authResult\.session\.user\.id/);
 });
 
@@ -47,6 +47,6 @@ test('un changement de compte verrouille l’interface avant toute nouvelle lect
   assert.match(startup, /let startupGeneration = 0/);
   assert.match(startup, /if \(currentGeneration !== startupGeneration\) return/);
   assert.match(startup, /if \(initialGeneration !== startupGeneration\) return/);
-  const transition = script.split('async function handleLocalScopeTransition() {')[1]?.split('\nfunction initializeUnattributedDataPanel()')[0] || '';
+  const transition = script.split('async function handleLocalScopeTransition(user = null) {')[1]?.split('\nfunction initializeUnattributedDataPanel()')[0] || '';
   assert.match(transition, /window\.LocalDataScope\?\.isCurrent\?\.\(context\)/);
 });

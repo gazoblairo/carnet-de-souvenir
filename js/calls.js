@@ -2278,7 +2278,6 @@
       notifyVideoNavigationBlocked();
       return;
     }
-    clearCallTimers();
     screen.hidden = true;
     if (mini && activeCall && locallyStoppedCallId !== activeCall.id) mini.hidden = false;
     else if (mini) mini.hidden = true;

@@ -580,7 +580,7 @@ test('le démarrage attend une identité sûre et les chargements locaux avant d
   assert.match(startup, /if \(appStartupModulesReady && startupAuthResolved\) finishStartup\(\)/);
   assert.match(startup, /await authInitialization/);
   assert.match(startup, /void Promise\.resolve\(window\.I18n\?\.init\(\)\)/);
-  assert.match(startup, /const prepared = prepareLocalDataScope\(authResult\);[\s\S]*?const dataReady = prepared && await handleLocalScopeTransition\(\)/);
+  assert.match(startup, /const prepared = prepareLocalDataScope\(authResult\);[\s\S]*?const dataReady = prepared && await handleLocalScopeTransition(?:\(authResult\.session\.user\))?/);
   assert.match(startup, /dataReady && window\.MessageModule\?\.getState\?\.\(\)\.userId === authResult\.session\.user\.id/);
   assert.match(startup, /authResult\?\.status === 'absent'[\s\S]*?holdStartup\('auth-required'\)/);
   assert.match(startup, /session-or-local-data-unavailable[\s\S]*?holdStartup\('auth-required'\)/);
@@ -840,11 +840,11 @@ test('le menu et l’écran d’appel utilisent WebRTC audio et vidéo', () => {
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261213j', 'js/phone-auth.js?v=20261211a', 'js/script.js?v=20261213a', 'js/personal-media.js?v=20261213i', 'js/personal-media-floating.js?v=20261213a', 'js/calls.js?v=20261211c', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261206b', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/app-lock.js?v=20261211a', 'js/notifications.js?v=20261211a', 'js/sounds.js?v=20261211a', 'js/share-target.js?v=20261213a']) {
+  for (const asset of ['css/style.css?v=20261220f', 'js/phone-auth.js?v=20261211a', 'js/script.js?v=20261220f', 'js/personal-media.js?v=20261217a', 'js/personal-media-floating.js?v=20261213a', 'js/calls.js?v=20261211c', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261220f', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/app-lock.js?v=20261211a', 'js/notifications.js?v=20261211a', 'js/sounds.js?v=20261211a', 'js/share-target.js?v=20261213a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v178'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v186'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 
@@ -1289,6 +1289,16 @@ test('le tiroir de navigation présente les six destinations avec des icônes et
   assert.match(css, /color-mix\(in srgb, var\(--bg-card\).*var\(--primary\)/);
   assert.match(css, /@media \(max-width: 480px\)[\s\S]*?#navLinks\.nav-links/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?#navLinks\.nav-links/);
+});
+
+test('le clic sur Souvenirs du menu affiche le message sans changer de section', () => {
+  const navigationClick = script.match(/links\.forEach\(link => \{[\s\S]*?setAppActiveSection\(target\);[\s\S]*?\n  \}\);/)?.[0];
+  assert.ok(navigationClick, 'le gestionnaire des liens du menu doit être présent');
+  assert.match(navigationClick, /target === 'souvenirs' && navLinks\?\.contains\(link\)/);
+  assert.match(navigationClick, /setNavDrawerOpen\(false\);[\s\S]*?memoriesNotice\.showModal\(\);[\s\S]*?return;/);
+  assert.ok(navigationClick.indexOf('memoriesNotice.showModal()') < navigationClick.indexOf('setAppActiveSection(target)'));
+  assert.match(script, /Cette page n’est pas encore fonctionnelle\. Nous travaillons actuellement à son amélioration\. Elle sera disponible prochainement\. ❤️/);
+  assert.match(script, /data-memories-notice-close/);
 });
 
 test('les libellés du menu sont disponibles dans toutes les langues prises en charge', () => {

@@ -895,6 +895,10 @@ let deferredPrompt = null;
 let settingsPhotoDataUrl1 = null;
 let settingsPhotoDataUrl2 = null;
 let onboardingPhotoDataUrl = null;
+let onboardingFormDraft = null;
+let profileFormDraft = null;
+let dateFormDraft = null;
+let appFormDraftScopeKey = null;
 let mediaDb = null;
 let mediaDbScopeKey = null;
 let messageBackgroundDb = null;
@@ -1053,6 +1057,8 @@ let artworkCacheBlob = null;
 let artworkCachePromise = null;
 let playerArtworkDb = null;
 let playerArtworkDbPromise = null;
+const DEFAULT_PLAYER_ARTWORK_URL = '/assets/icons/app-icon-512.png';
+const PLAYER_ARTWORK_ONBOARDING_CUTOFF = Date.parse('2026-12-17T12:59:56Z');
 let customPlayerArtworkBlob = null;
 let customPlayerArtworkObjectUrl = null;
 let customPlayerArtworkObjectUrlBlob = null;
@@ -1061,6 +1067,9 @@ let customVinylCenterArtworkBlob = null;
 let customVinylCenterArtworkObjectUrl = null;
 let customVinylCenterArtworkObjectUrlBlob = null;
 let vinylCenterArtworkPreviewObjectUrl = null;
+let playerArtworkWelcomePreviewUrl = null;
+let playerArtworkWelcomeCandidate = null;
+let playerArtworkWelcomeObserver = null;
 
 function mediaSelectionText(key, values = {}) {
   return window.I18n?.t(`selection.${key}`, values) || key;
@@ -1362,7 +1371,7 @@ async function deleteSelectedMusic() {
     + (failed.length ? ` ${mediaSelectionText('failedFiles')} ${failed.join(', ')}` : ''));
   if (favoriteCleanupFailed) showToast(mediaSelectionText('favoritesCleanupFailed'));
 }
-let immersiveArtworkRequestId = 0;
+let immersiveProgressFrame = null;
 let vinylRotationAnimation = null;
 let vinylDecelerationFrame = null;
 let vinylDecelerationToken = 0;
@@ -1520,9 +1529,38 @@ function refreshGalleryForLocalScope() {
   return galleryReadyPromise;
 }
 
-async function handleLocalScopeTransition() {
+function clearUnsavedAppFormDrafts() {
+  memoryModalDrafts.clear();
+  activeMemoryModalDraftKey = null;
+  profileFormDraft = null;
+  dateFormDraft = null;
+  onboardingFormDraft = null;
+  onboardingPhotoDataUrl = null;
+  ['memoryModal', 'profileModal', 'dateModal', 'onboardingModal'].forEach(id => {
+    const modal = document.getElementById(id);
+    if (modal) modal.hidden = true;
+  });
+}
+
+async function handleLocalScopeTransition(user = null) {
   const context = window.LocalDataScope?.getContext?.();
   const scopeKey = context ? `${context.kind}:${context.userId}` : null;
+  if (appFormDraftScopeKey !== scopeKey) {
+    clearUnsavedAppFormDrafts();
+    appFormDraftScopeKey = scopeKey;
+  }
+  const previousWelcomeCandidate = playerArtworkWelcomeCandidate;
+  const sameWelcomeProfile = previousWelcomeCandidate && context
+    && previousWelcomeCandidate.scope.kind === context.kind
+    && previousWelcomeCandidate.scope.userId === context.userId;
+  if (sameWelcomeProfile) previousWelcomeCandidate.scope = context;
+  else {
+    playerArtworkWelcomeCandidate = null;
+    playerArtworkWelcomeObserver?.disconnect();
+    playerArtworkWelcomeObserver = null;
+    const welcomeDialog = document.getElementById('playerArtworkWelcomeDialog');
+    if (welcomeDialog?.open) welcomeDialog.close();
+  }
   if (mediaDb && mediaDbScopeKey !== scopeKey) {
     mediaDb.close();
     mediaDb = null;
@@ -1542,13 +1580,17 @@ async function handleLocalScopeTransition() {
   pendingMessageBackgroundFile = null;
   hasStoredMessageBackground = false;
   applyMessageBubbleColors();
-  if (!context) return false;
+  if (!context) {
+    resetPlayerArtworkForScope();
+    return false;
+  }
   const localScopeHealth = window.LocalDataScope?.checkHealth?.();
   if (!localScopeHealth?.ok || !window.LocalDataScope?.isCurrent?.(context)) {
     console.error('Les données locales du compte ne peuvent pas être validées. Le carnet reste verrouillé.', localScopeHealth);
     return false;
   }
   refreshLocalDataViews();
+  await refreshPlayerArtworkForScope(context, user);
   await applyMessageBackground();
   const [galleryReady, playlistReady] = await Promise.all([
     typeof galleryPhotosCache !== 'undefined' ? refreshGalleryForLocalScope() : true,
@@ -1951,7 +1993,11 @@ function getPlayerArtworkRecordId() {
   return scope ? `player-artwork:${encodeURIComponent(scope.userId)}` : null;
 }
 
-async function savePlayerArtwork(blob) {
+function getPlayerArtworkWelcomeRecordId(scope = window.LocalDataScope?.getContext?.()) {
+  return scope ? `player-artwork-welcome:${encodeURIComponent(scope.userId)}` : null;
+}
+
+async function savePlayerArtwork(blob, { markWelcomeSeen = false } = {}) {
   const scope = window.LocalDataScope?.getContext?.();
   const recordId = getPlayerArtworkRecordId();
   if (!scope || !recordId || !window.LocalDataScope.isCurrent(scope)) throw new Error('L’espace du lecteur est verrouillé.');
@@ -1966,7 +2012,20 @@ async function savePlayerArtwork(blob) {
       type: blob.type || 'image/*',
       updatedAt: Date.now()
     });
-    tx.oncomplete = () => resolve();
+    if (markWelcomeSeen) {
+      tx.objectStore('artworks').put({
+        id: getPlayerArtworkWelcomeRecordId(scope),
+        seen: true,
+        updatedAt: Date.now()
+      });
+    }
+    tx.oncomplete = () => {
+      if (!window.LocalDataScope.isCurrent(scope)) {
+        reject(new Error('Le compte a changé pendant l’enregistrement de l’illustration.'));
+        return;
+      }
+      resolve();
+    };
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new Error('Échec de l’enregistrement de la photo du lecteur.'));
   });
@@ -2000,6 +2059,68 @@ async function deletePlayerArtwork() {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new Error('Échec de la suppression de la photo du lecteur.'));
+  });
+}
+
+async function deleteAllPlayerArtworks() {
+  const scope = window.LocalDataScope?.getContext?.();
+  const playerRecordId = getPlayerArtworkRecordId();
+  const vinylRecordId = getVinylCenterArtworkRecordId();
+  if (!scope || !playerRecordId || !vinylRecordId || !window.LocalDataScope.isCurrent(scope)) {
+    throw new Error('L’espace du lecteur est verrouillé.');
+  }
+  const db = await getPlayerArtworkDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) throw new Error('Le compte a changé avant la réinitialisation de l’illustration.');
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('artworks', 'readwrite');
+    trackLocalDataTransaction(tx, scope);
+    const store = tx.objectStore('artworks');
+    store.delete(playerRecordId);
+    store.delete(vinylRecordId);
+    tx.oncomplete = () => {
+      if (!window.LocalDataScope.isCurrent(scope)) {
+        reject(new Error('Le compte a changé pendant la réinitialisation de l’illustration.'));
+        return;
+      }
+      resolve();
+    };
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Échec de la réinitialisation de l’illustration.'));
+  });
+}
+
+async function getPlayerArtworkWelcomeSeen(scope = window.LocalDataScope?.getContext?.()) {
+  const recordId = getPlayerArtworkWelcomeRecordId(scope);
+  if (!recordId || !scope) return false;
+  const db = await getPlayerArtworkDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) return false;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('artworks', 'readonly');
+    trackLocalDataTransaction(tx, scope);
+    const request = tx.objectStore('artworks').get(recordId);
+    request.onsuccess = () => resolve(window.LocalDataScope.isCurrent(scope) && request.result?.seen === true);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function markPlayerArtworkWelcomeSeen(scope = window.LocalDataScope?.getContext?.()) {
+  const recordId = getPlayerArtworkWelcomeRecordId(scope);
+  if (!recordId || !scope || !window.LocalDataScope.isCurrent(scope)) throw new Error('L’espace du lecteur est verrouillé.');
+  const db = await getPlayerArtworkDatabase();
+  if (!window.LocalDataScope.isCurrent(scope)) throw new Error('Le compte a changé avant la validation de la préférence.');
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('artworks', 'readwrite');
+    trackLocalDataTransaction(tx, scope);
+    tx.objectStore('artworks').put({ id: recordId, seen: true, updatedAt: Date.now() });
+    tx.oncomplete = () => {
+      if (!window.LocalDataScope.isCurrent(scope)) {
+        reject(new Error('Le compte a changé pendant la validation de la préférence.'));
+        return;
+      }
+      resolve();
+    };
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Impossible d’enregistrer la préférence de bienvenue.'));
   });
 }
 
@@ -6629,6 +6750,9 @@ async function initMessages() {
       setComposerQuickActionMenuOpen(composerArea, composerControls, composerQuickMenu, false);
     }, 160);
   };
+  window.CarnetComposer = Object.freeze({
+    closeQuickMenu: () => closeComposerQuickMenu(false)
+  });
   const openComposerQuickMenu = () => {
     const press = composerPress;
     if (!press || press.moved || press.longPressTriggered) return;
@@ -7780,13 +7904,14 @@ function openOnboardingModal() {
   const modal = document.getElementById('onboardingModal');
   const settings = getSettings();
   const savedProfile = load(STORAGE_KEYS.settings, {});
-
-  document.getElementById('onboardFirstName1').value = savedProfile.firstName1 || '';
-  document.getElementById('onboardFirstName2').value = savedProfile.firstName2 || '';
-  document.getElementById('onboardNickname1').value = settings.nickname1 || '';
-  document.getElementById('onboardNickname2').value = settings.nickname2 || '';
-  document.getElementById('onboardStartDate').value = settings.startDate || DEFAULT_SETTINGS.startDate;
-  onboardingPhotoDataUrl = settings.photo1 || settings.photo2 || settings.couplePhoto || DEFAULT_SETTINGS.photo1;
+  const draft = onboardingFormDraft;
+  document.getElementById('onboardFirstName1').value = draft?.firstName1 ?? savedProfile.firstName1 ?? '';
+  document.getElementById('onboardFirstName2').value = draft?.firstName2 ?? savedProfile.firstName2 ?? '';
+  document.getElementById('onboardNickname1').value = draft?.nickname1 ?? settings.nickname1 ?? '';
+  document.getElementById('onboardNickname2').value = draft?.nickname2 ?? settings.nickname2 ?? '';
+  document.getElementById('onboardStartDate').value = draft?.startDate ?? settings.startDate ?? DEFAULT_SETTINGS.startDate;
+  onboardingPhotoDataUrl = draft?.photoDataUrl
+    || settings.photo1 || settings.photo2 || settings.couplePhoto || DEFAULT_SETTINGS.photo1;
   const preview = document.querySelector('#onboardingPhotoPreview img');
   if (preview) preview.src = onboardingPhotoDataUrl;
 
@@ -7799,6 +7924,16 @@ function initOnboarding() {
   const photoInput = document.getElementById('onboardingPhotoInput');
   const photoBtn = document.getElementById('onboardingPhotoBtn');
   const preview = document.querySelector('#onboardingPhotoPreview img');
+  const saveDraft = () => {
+    onboardingFormDraft = {
+      firstName1: document.getElementById('onboardFirstName1').value,
+      firstName2: document.getElementById('onboardFirstName2').value,
+      nickname1: document.getElementById('onboardNickname1').value,
+      nickname2: document.getElementById('onboardNickname2').value,
+      startDate: document.getElementById('onboardStartDate').value,
+      photoDataUrl: onboardingPhotoDataUrl
+    };
+  };
 
   photoBtn.addEventListener('click', () => photoInput.click());
   photoInput.addEventListener('change', () => {
@@ -7808,6 +7943,7 @@ function initOnboarding() {
     reader.onload = (e) => {
       onboardingPhotoDataUrl = e.target.result;
       if (preview) preview.src = onboardingPhotoDataUrl;
+      saveDraft();
     };
     reader.readAsDataURL(file);
     photoInput.value = '';
@@ -7817,6 +7953,8 @@ function initOnboarding() {
 
   bindEnterToFormSubmit(form);
 
+  form.addEventListener('input', saveDraft);
+  form.addEventListener('change', saveDraft);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (onboardingSubmitInProgress) return;
@@ -7885,6 +8023,7 @@ function initOnboarding() {
         }
         renderCoupleInfo(getSettings());
         populateSettingsForm(getSettings());
+        onboardingFormDraft = null;
         modal.hidden = true;
         showToast(window.I18n?.t('profile.welcomeSaved') || 'Bienvenue ! Vos informations ont été enregistrées 💕');
         onboardingSubmitInProgress = false;
@@ -7944,6 +8083,7 @@ function initOnboarding() {
     }
     renderCoupleInfo(getSettings());
     populateSettingsForm(getSettings());
+    onboardingFormDraft = null;
     modal.hidden = true;
     showToast(window.I18n?.t('profile.welcomeSaved') || 'Bienvenue ! Vos informations ont été enregistrées 💕');
     onboardingSubmitInProgress = false;
@@ -8023,12 +8163,12 @@ function initDateModal() {
   const form = document.getElementById('dateForm');
 
   document.getElementById('editDateBtn').addEventListener('click', () => {
-    document.getElementById('startDate').value = getSettings().startDate;
+    document.getElementById('startDate').value = dateFormDraft ?? getSettings().startDate;
     modal.hidden = false;
   });
 
-  document.getElementById('closeDateModal').addEventListener('click', () => { modal.hidden = true; });
-  document.getElementById('cancelDateBtn').addEventListener('click', () => { modal.hidden = true; });
+  document.getElementById('closeDateModal').addEventListener('click', closeDateModal);
+  document.getElementById('cancelDateBtn').addEventListener('click', closeDateModal);
 
   bindEnterToFormSubmit(form);
 
@@ -8037,9 +8177,15 @@ function initDateModal() {
     const date = document.getElementById('startDate').value;
     saveSettings({ startDate: date });
     renderCoupleInfo(getSettings());
+    dateFormDraft = null;
     modal.hidden = true;
     showToast(window.I18n?.t('profile.startDateUpdated') || 'Date de rencontre mise à jour 💕');
   });
+}
+
+function closeDateModal() {
+  dateFormDraft = document.getElementById('startDate').value;
+  document.getElementById('dateModal').hidden = true;
 }
 
 /* ===== Couple Photo ===== */
@@ -8192,9 +8338,14 @@ function initSettingsNavigation() {
 }
 
 const APP_BACK_SENTINEL_KEY = '__notreCarnetBackSentinel';
+const APP_SECTION_HISTORY_KEY = '__notreCarnetSectionHistory';
 const VINYL_FULLSCREEN_HISTORY_KEY = '__notreCarnetVinylFullscreen';
+const APP_SECTION_HISTORY_LIMIT = 50;
 let appBackSentinelActive = false;
+let appSectionHistory = [];
 let appBackSurfaceObserver = null;
+let appBackSurfaceStack = [];
+let appLastBackSurfaceTrigger = null;
 let appLastHomeBackAt = 0;
 let appBackExitPending = false;
 let vinylImmersivePreviousHistoryState = null;
@@ -8207,6 +8358,39 @@ let vinylImmersivePreviousScrollOffsets = null;
 
 function getAppCurrentSection() {
   return document.querySelector('.section.active')?.id || 'accueil';
+}
+
+function normalizeAppSectionHistory(sections) {
+  const validSections = new Set(Array.from(document.querySelectorAll('.section'), section => section.id));
+  const normalized = [];
+  if (!Array.isArray(sections)) return normalized;
+  sections.forEach(section => {
+    if (!validSections.has(section) || normalized.at(-1) === section) return;
+    normalized.push(section);
+  });
+  return normalized.slice(-APP_SECTION_HISTORY_LIMIT);
+}
+
+function recordAppSectionNavigation(sections, currentSection, targetSection) {
+  let historyStack = normalizeAppSectionHistory(sections);
+  if (!historyStack.length) historyStack = [currentSection];
+  if (historyStack.at(-1) !== currentSection) {
+    const currentIndex = historyStack.lastIndexOf(currentSection);
+    historyStack = currentIndex >= 0 ? historyStack.slice(0, currentIndex + 1) : [currentSection];
+  }
+  if (targetSection !== currentSection) historyStack.push(targetSection);
+  return historyStack.slice(-APP_SECTION_HISTORY_LIMIT);
+}
+
+function popAppSectionHistory(sections, currentSection) {
+  let historyStack = normalizeAppSectionHistory(sections);
+  if (historyStack.at(-1) !== currentSection) {
+    const currentIndex = historyStack.lastIndexOf(currentSection);
+    historyStack = currentIndex >= 0 ? historyStack.slice(0, currentIndex + 1) : [currentSection];
+  }
+  if (historyStack.length < 2) return { history: historyStack, section: null };
+  historyStack.pop();
+  return { history: historyStack, section: historyStack.at(-1) || null };
 }
 
 function updateSmartNavigation(activeSection = getAppCurrentSection()) {
@@ -8258,7 +8442,62 @@ function setNavDrawerOpen(isOpen) {
   navBackdrop?.setAttribute('aria-hidden', String(!isOpen));
 }
 
+function getOpenBackSurfaceElements() {
+  const selectors = [
+    'dialog[open]',
+    '#appLockScreen:not([hidden])',
+    '#callScreen:not([hidden])',
+    '.modal-overlay:not([hidden])',
+    '.lightbox:not([hidden])',
+    '#galleryActionMenu:not([hidden])',
+    '#messageReactionPalette:not([hidden])',
+    '#composerQuickMenu:not([hidden])',
+    '#messagesSettingsPanel',
+    '.private-media-import-dialog:not([hidden])',
+    '.slideshow-overlay:not([hidden]):not(.is-closing)',
+    '[data-private-vault-screen]:not([hidden])',
+    '#navLinks.open',
+    'details[open]',
+    '.settings-category-page:not([hidden]):not([inert])',
+    '#playlistPlayer.is-vinyl-fullscreen'
+  ].join(', ');
+  const elements = Array.from(document.querySelectorAll(selectors));
+  const selectPortal = document.querySelector('.select-menu-portal');
+  if (selectPortal && !selectPortal.hidden) {
+    if (document.querySelector('.select-menu-trigger[aria-expanded="true"]')
+      || selectPortal.querySelector('.select-menu-panel.is-open')) {
+      elements.push(selectPortal);
+    }
+  }
+
+  return elements.filter(element => {
+    if (element.id === 'messagesSettingsPanel' && !element.closest('details[open]')) return false;
+    if (element.classList.contains('settings-category-page') && getAppCurrentSection() !== 'plus') return false;
+    if (element.id === 'onboardingModal') return !element.hidden;
+    return !element.parentElement?.closest('[hidden], [inert], .section:not(.active)');
+  });
+}
+
+function syncAppBackSurfaceStack() {
+  const openElements = getOpenBackSurfaceElements();
+  const openSet = new Set(openElements);
+  appBackSurfaceStack = appBackSurfaceStack.filter(surface => openSet.has(surface.element));
+
+  openElements.forEach(element => {
+    if (appBackSurfaceStack.some(surface => surface.element === element)) return;
+    const activeElement = document.activeElement;
+    const fallbackFocus = appLastBackSurfaceTrigger;
+    const returnFocus = activeElement && !element.contains(activeElement)
+      ? activeElement
+      : fallbackFocus && !element.contains(fallbackFocus)
+        ? fallbackFocus
+        : null;
+    appBackSurfaceStack.push({ element, returnFocus });
+  });
+}
+
 function getOpenBackSurface() {
+  syncAppBackSurfaceStack();
   const appLockScreen = document.getElementById('appLockScreen');
   if (appLockScreen && (
     document.documentElement.dataset.appLockBoot === 'locked' ||
@@ -8270,77 +8509,121 @@ function getOpenBackSurface() {
     return { type: 'app-lock-configuration', element: appLockScreen };
   }
 
-  const dialog = document.querySelector('dialog[open]');
-  if (dialog) return { type: 'dialog', element: dialog };
-
-  const galleryMenu = document.getElementById('galleryActionMenu');
-  if (galleryMenu && !galleryMenu.hidden) return { type: 'gallery-menu', element: galleryMenu };
-
-  const overlays = Array.from(document.querySelectorAll(
-    '.lightbox:not([hidden]):not(.is-closing), .modal-overlay:not([hidden])'
-  ));
-  if (overlays.length) {
-    overlays.sort((left, right) => {
-      const leftZ = Number.parseInt(getComputedStyle(left).zIndex, 10) || 0;
-      const rightZ = Number.parseInt(getComputedStyle(right).zIndex, 10) || 0;
-      return leftZ - rightZ;
-    });
-    return { type: 'overlay', element: overlays[overlays.length - 1] };
+  const element = appBackSurfaceStack.at(-1)?.element;
+  if (!element) return null;
+  if (element.matches('dialog[open]')) return { type: 'dialog', element };
+  if (element.id === 'callScreen') return { type: 'call-screen', element };
+  if (element.id === 'lightbox') {
+    return { type: element.classList.contains('is-closing') ? 'lightbox-closing' : 'lightbox', element };
   }
-
-  const navLinks = document.getElementById('navLinks');
-  if (navLinks?.classList.contains('open')) return { type: 'navigation', element: navLinks };
-
-  const openDetails = Array.from(document.querySelectorAll('details[open]'))
-    .filter(details => !details.closest('[hidden], [inert]'));
-  if (openDetails.length) return { type: 'details', element: openDetails[openDetails.length - 1] };
-
-  const settingsPage = getSettingsCategoryPage();
-  if (settingsPage && getAppCurrentSection() === 'plus') {
-    return { type: 'settings-category', element: settingsPage };
-  }
-
+  if (element.id === 'galleryActionMenu') return { type: 'gallery-menu', element };
+  if (element.id === 'messageReactionPalette') return { type: 'message-reactions', element };
+  if (element.id === 'composerQuickMenu') return { type: 'composer-menu', element };
+  if (element.id === 'messagesSettingsPanel') return { type: 'messages-settings', element };
+  if (element.matches('.private-media-import-dialog')) return { type: 'private-media-import', element };
+  if (element.matches('.slideshow-overlay')) return { type: 'slideshow', element };
+  if (element.matches('[data-private-vault-screen]')) return { type: 'private-vault', element };
+  if (element.matches('.select-menu-portal')) return { type: 'select-menu', element };
+  if (element.id === 'navLinks') return { type: 'navigation', element };
+  if (element.matches('details[open]')) return { type: 'details', element };
+  if (element.id === 'playlistPlayer') return { type: 'vinyl-fullscreen', element };
+  if (element.matches('.settings-category-page')) return { type: 'settings-category', element };
+  if (element.id === 'onboardingModal') return { type: 'onboarding', element };
+  if (element.classList.contains('modal-overlay')) return { type: 'overlay', element };
   return null;
 }
 
 function closeTopmostBackSurface() {
   const surface = getOpenBackSurface();
   if (!surface) return false;
+  const returnFocus = appBackSurfaceStack.find(item => item.element === surface.element)?.returnFocus;
 
   if (surface.type === 'dialog') {
     if (surface.element.id === 'profilePhotoDialog') {
       closeProfilePhotoDialog();
+    } else if (surface.element.id === 'playerArtworkWelcomeDialog') {
+      document.getElementById('playerArtworkWelcomeSkip')?.click();
+    } else if (surface.element.id === 'mediaSettingsDialog') {
+      document.getElementById('mediaSettingsClose')?.click();
     } else {
-      surface.element.close();
+      if (typeof surface.element.requestClose === 'function') {
+        surface.element.requestClose();
+      } else {
+        const cancelEvent = new Event('cancel', { cancelable: true });
+        if (surface.element.dispatchEvent(cancelEvent)) surface.element.close();
+      }
     }
   } else if (surface.type === 'app-lock') {
     return true;
   } else if (surface.type === 'app-lock-configuration') {
     document.getElementById('appLockCancel')?.click();
+  } else if (surface.type === 'call-screen') {
+    void window.CarnetCalls?.close?.();
+  } else if (surface.type === 'vinyl-fullscreen') {
+    toggleVinylFullscreen(false, { instant: true });
+  } else if (surface.type === 'lightbox') {
+    closeLightbox();
+  } else if (surface.type === 'lightbox-closing') {
+    return true;
   } else if (surface.type === 'gallery-menu') {
     closeGalleryActionMenu(true);
-  } else if (surface.type === 'overlay') {
-    if (surface.element.id === 'lightbox') {
-      closeLightbox();
-    } else {
-      surface.element.hidden = true;
+  } else if (surface.type === 'message-reactions') {
+    closeMessageReactionPalette(true, true);
+  } else if (surface.type === 'composer-menu') {
+    window.CarnetComposer?.closeQuickMenu?.();
+  } else if (surface.type === 'messages-settings') {
+    document.getElementById('messagesSettingsClose')?.click();
+  } else if (surface.type === 'private-media-import') {
+    if (window.confirm('Annuler cette importation ? Les fichiers sélectionnés ne seront pas ajoutés.')) {
+      surface.element.querySelector('[data-private-media-cancel]')?.click();
     }
+  } else if (surface.type === 'slideshow') {
+    surface.element.querySelector('[data-slide="close"]')?.click();
+  } else if (surface.type === 'private-vault') {
+    window.dispatchEvent(new Event('carnet:private-vault-close'));
+  } else if (surface.type === 'select-menu') {
+    window.CarnetSelectMenus?.close?.(true);
+  } else if (surface.type === 'overlay') {
+    if (surface.element.id === 'memoryModal') closeMemoryModal();
+    else if (surface.element.id === 'dateModal') closeDateModal();
+    else if (surface.element.id === 'profileModal') closeProfileModal();
+    else surface.element.hidden = true;
+  } else if (surface.type === 'onboarding') {
+    return true;
   } else if (surface.type === 'details') {
     surface.element.open = false;
   } else if (surface.type === 'settings-category') {
     closeSettingsCategoryPage();
-  } else {
+  } else if (surface.type === 'navigation') {
     setNavDrawerOpen(false);
+    document.getElementById('navToggle')?.focus();
+  } else if (surface.element.id === 'onboardingModal') {
+    return true;
   }
 
+  syncAppBackSurfaceStack();
+  const remainsOpen = appBackSurfaceStack.some(item => item.element === surface.element);
+  const activeElement = document.activeElement;
+  const focusNeedsRestore = !activeElement || activeElement === document.body || surface.element.contains(activeElement);
+  if (!remainsOpen && focusNeedsRestore && returnFocus?.isConnected) {
+    requestAnimationFrame(() => {
+      if (returnFocus.isConnected && !returnFocus.closest('[hidden], [inert]')) {
+        returnFocus.focus?.({ preventScroll: true });
+      }
+    });
+  }
   return true;
 }
 
-function setAppActiveSection(target) {
+function setAppActiveSection(target, options = {}) {
   if (!document.getElementById(target)?.classList.contains('section')) return;
-  if (target !== getAppCurrentSection() && window.CarnetCalls?.isVideoCallActive?.()) {
+  const currentSection = getAppCurrentSection();
+  if (target !== currentSection && window.CarnetCalls?.isVideoCallActive?.()) {
     window.CarnetCalls.notifyVideoNavigationBlocked?.();
     return;
+  }
+  if (options.recordNavigation !== false) {
+    appSectionHistory = recordAppSectionNavigation(appSectionHistory, currentSection, target);
   }
   const wasMessagesActive = document.getElementById('messages')?.classList.contains('active');
   appLastHomeBackAt = 0;
@@ -8370,6 +8653,7 @@ function setAppActiveSection(target) {
 
   setNavDrawerOpen(false);
   updateAllMediaSelectionUI();
+  if (options.syncHistory !== false) syncAppBackSentinel();
 }
 
 function initMediaPageNavigation() {
@@ -8384,6 +8668,7 @@ function initMediaPageNavigation() {
 
   const mediaNavigation = document.querySelector('#multimedia .media-navigation');
   const navigationSentinel = document.querySelector('#multimedia .media-navigation-sentinel');
+  const mediaSection = document.getElementById('multimedia');
   if ('IntersectionObserver' in window && mediaNavigation && navigationSentinel) {
     const stickyTop = getComputedStyle(mediaNavigation).top;
     const stickyObserver = new IntersectionObserver(([entry]) => {
@@ -8395,6 +8680,63 @@ function initMediaPageNavigation() {
   let activePage = 'photos';
   let pointerStart = null;
   let suppressSwipeClick = false;
+  let lastScrollY = window.scrollY;
+  let scrollDirection = 0;
+  let scrollDistance = 0;
+
+  const setMediaBarsHidden = hidden => {
+    document.body.classList.toggle('media-bars-hidden', hidden);
+    document.querySelector('.navbar')?.toggleAttribute('inert', hidden);
+    mediaNavigation?.toggleAttribute('inert', hidden);
+  };
+  const resetScrollDirection = () => {
+    lastScrollY = window.scrollY;
+    scrollDirection = 0;
+    scrollDistance = 0;
+  };
+  const handleMediaScroll = () => {
+    const currentScrollY = window.scrollY;
+    if (!mediaSection?.classList.contains('active')) {
+      if (document.body.classList.contains('media-bars-hidden')) setMediaBarsHidden(false);
+      resetScrollDirection();
+      return;
+    }
+    if (pointerStart?.axis === 'horizontal') {
+      lastScrollY = currentScrollY;
+      scrollDirection = 0;
+      scrollDistance = 0;
+      return;
+    }
+
+    const delta = currentScrollY - lastScrollY;
+    lastScrollY = currentScrollY;
+    if (currentScrollY <= 24) {
+      setMediaBarsHidden(false);
+      scrollDirection = 0;
+      scrollDistance = 0;
+      return;
+    }
+    if (Math.abs(delta) < 4) return;
+    const direction = Math.sign(delta);
+    if (direction !== scrollDirection) {
+      scrollDirection = direction;
+      scrollDistance = 0;
+    }
+    scrollDistance += Math.abs(delta);
+    if (direction > 0 && scrollDistance >= 24) setMediaBarsHidden(true);
+    else if (direction < 0 && scrollDistance >= 18) setMediaBarsHidden(false);
+  };
+  window.addEventListener('scroll', handleMediaScroll, { passive: true });
+
+  if (mediaSection && 'MutationObserver' in window) {
+    const sectionObserver = new MutationObserver(() => {
+      setMediaBarsHidden(false);
+      resetScrollDirection();
+    });
+    sectionObserver.observe(mediaSection, { attributes: true, attributeFilter: ['class'] });
+  }
+  setMediaBarsHidden(false);
+  resetScrollDirection();
 
   const updateViewportHeight = () => {
     const page = pages[activePage];
@@ -8424,6 +8766,7 @@ function initMediaPageNavigation() {
     });
     updateViewportHeight();
     updateAllMediaSelectionUI();
+    resetScrollDirection();
   };
 
   tabs.forEach(tab => tab.addEventListener('click', () => selectPage(tab.dataset.mediaPage)));
@@ -8438,37 +8781,82 @@ function initMediaPageNavigation() {
 
   viewport.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0 ||
-      event.target.closest('button, input, select, textarea, a, [contenteditable="true"], audio, video, [role="button"], [role="slider"], [data-media-selectable]')) return;
+      event.target.closest('button, input, select, textarea, a, [contenteditable="true"], audio, video, [role="slider"], .media-selection-check')) return;
     pointerStart = {
       id: event.pointerId,
       x: event.clientX,
       y: event.clientY,
-      target: event.target
+      axis: null
     };
-    if (event.pointerType === 'mouse') viewport.classList.add('is-dragging');
   });
 
-  window.addEventListener('pointerup', event => {
-    viewport.classList.remove('is-dragging');
+  window.addEventListener('pointermove', event => {
     if (!pointerStart || event.pointerId !== pointerStart.id) return;
     const deltaX = event.clientX - pointerStart.x;
     const deltaY = event.clientY - pointerStart.y;
-    if (Math.abs(deltaX) > 56 && Math.abs(deltaX) > Math.abs(deltaY) * 1.25) {
-      if (activePage === 'photos' && deltaX < 0) selectPage('music');
-      else if (activePage === 'music' && deltaX > 0) selectPage('photos');
-      else {
-        pointerStart = null;
+    const absX = Math.abs(deltaX);
+    const absY = Math.abs(deltaY);
+
+    if (!pointerStart.axis) {
+      if (absX < 8 && absY < 8) return;
+      if (absX > absY * 1.2) {
+        pointerStart.axis = 'horizontal';
+        track.classList.add('is-swiping');
+        viewport.classList.add('is-dragging');
+        setMediaBarsHidden(false);
+      } else if (absY > absX * 1.2) {
+        pointerStart.axis = 'vertical';
+      } else {
         return;
       }
+    }
+    if (pointerStart.axis !== 'horizontal') return;
+
+    const width = viewport.clientWidth || viewport.getBoundingClientRect().width;
+    if (!width) return;
+    const canNavigate = (activePage === 'photos' && deltaX < 0) || (activePage === 'music' && deltaX > 0);
+    const offset = canNavigate
+      ? Math.max(-width, Math.min(width, deltaX))
+      : Math.max(-width * 0.12, Math.min(width * 0.12, deltaX * 0.18));
+    const baseOffset = activePage === 'music' ? '-50%' : '0%';
+    track.style.transform = `translate3d(calc(${baseOffset} + ${offset}px), 0, 0)`;
+  });
+
+  window.addEventListener('pointerup', event => {
+    if (!pointerStart || event.pointerId !== pointerStart.id) return;
+    const gesture = pointerStart;
+    const deltaX = event.clientX - gesture.x;
+    const deltaY = event.clientY - gesture.y;
+    const threshold = Math.max(58, Math.min(96, (viewport.clientWidth || 320) * 0.18));
+    const shouldNavigate = gesture.axis === 'horizontal'
+      && Math.abs(deltaX) >= threshold
+      && Math.abs(deltaX) > Math.abs(deltaY) * 1.35;
+
+    if (gesture.axis === 'horizontal') {
+      track.classList.remove('is-swiping');
+      viewport.classList.remove('is-dragging');
+    }
+    pointerStart = null;
+    if (gesture.axis === 'horizontal' && Math.abs(deltaX) >= 12) {
       suppressSwipeClick = true;
       window.setTimeout(() => { suppressSwipeClick = false; }, 0);
     }
-    pointerStart = null;
+    if (shouldNavigate) {
+      if (activePage === 'photos' && deltaX < 0) selectPage('music');
+      else if (activePage === 'music' && deltaX > 0) selectPage('photos');
+    }
+    track.style.removeProperty('transform');
+    if (gesture.axis === 'horizontal') resetScrollDirection();
   });
 
   window.addEventListener('pointercancel', () => {
+    if (pointerStart?.axis === 'horizontal') {
+      track.classList.remove('is-swiping');
+      track.style.removeProperty('transform');
+      viewport.classList.remove('is-dragging');
+    }
     pointerStart = null;
-    viewport.classList.remove('is-dragging');
+    resetScrollDirection();
   });
 
   document.addEventListener('click', event => {
@@ -8485,9 +8873,15 @@ function initMediaPageNavigation() {
 }
 
 function ensureAppBackSentinel() {
-  if (appBackSentinelActive || !window.history?.pushState) return;
+  if (!window.history?.pushState) return;
   const state = history.state && typeof history.state === 'object' ? { ...history.state } : {};
+  if (appBackSentinelActive && state[APP_BACK_SENTINEL_KEY]) {
+    state[APP_SECTION_HISTORY_KEY] = normalizeAppSectionHistory(appSectionHistory);
+    history.replaceState(state, '', location.href);
+    return;
+  }
   state[APP_BACK_SENTINEL_KEY] = true;
+  state[APP_SECTION_HISTORY_KEY] = normalizeAppSectionHistory(appSectionHistory);
   history.pushState(state, '', location.href);
   appBackSentinelActive = true;
 }
@@ -8539,23 +8933,28 @@ function handleHomeBack() {
 }
 
 function navigateBackInApp() {
-  if (window.CarnetCalls?.isVideoCallActive?.()) {
-    window.CarnetCalls.notifyVideoNavigationBlocked?.();
-    syncAppBackSentinel();
-    return;
-  }
-  if (document.getElementById('playlistPlayer')?.classList.contains('is-vinyl-fullscreen')) {
-    toggleVinylFullscreen(false, { instant: true });
-    syncAppBackSentinel();
-    return;
-  }
   if (closeTopmostBackSurface()) {
     appLastHomeBackAt = 0;
     syncAppBackSentinel();
     return;
   }
-  if (getAppCurrentSection() !== 'accueil') {
-    setAppActiveSection('accueil');
+  if (window.CarnetCalls?.isVideoCallActive?.()) {
+    window.CarnetCalls.notifyVideoNavigationBlocked?.();
+    syncAppBackSentinel();
+    return;
+  }
+  const currentSection = getAppCurrentSection();
+  const previous = popAppSectionHistory(appSectionHistory, currentSection);
+  if (previous.section) {
+    appSectionHistory = previous.history;
+    setAppActiveSection(previous.section, { recordNavigation: false });
+    appLastHomeBackAt = 0;
+    syncAppBackSentinel();
+    return;
+  }
+  if (currentSection !== 'accueil') {
+    appSectionHistory = ['accueil'];
+    setAppActiveSection('accueil', { recordNavigation: false });
     syncAppBackSentinel();
     return;
   }
@@ -8568,14 +8967,53 @@ function initNavigation() {
   const navToggle = document.getElementById('navToggle');
   const navBackdrop = document.getElementById('navBackdrop');
   appBackSentinelActive = !!history.state?.[APP_BACK_SENTINEL_KEY];
+  appSectionHistory = normalizeAppSectionHistory(history.state?.[APP_SECTION_HISTORY_KEY]);
+  if (!appBackSentinelActive || !appSectionHistory.length) {
+    appSectionHistory = [getAppCurrentSection()];
+  } else {
+    const restoredSection = appSectionHistory.at(-1);
+    if (restoredSection !== getAppCurrentSection()) {
+      setAppActiveSection(restoredSection, { recordNavigation: false });
+    }
+  }
   setNavDrawerOpen(false);
   updateNavMenuForActiveSection();
   updateSmartNavigation();
   window.addEventListener('carnet:languagechange', () => updateSmartNavigation());
+  document.addEventListener('click', event => {
+    const target = event.target instanceof Element
+      ? event.target.closest('button, a, summary, [tabindex]:not([tabindex="-1"])')
+      : null;
+    if (target) appLastBackSurfaceTrigger = target;
+  }, true);
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+    if (!getOpenBackSurface()) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    closeTopmostBackSurface();
+    syncAppBackSentinel();
+  }, true);
 
   window.addEventListener('popstate', event => {
     const player = document.getElementById('playlistPlayer');
     if (player?.classList.contains('is-vinyl-fullscreen')) {
+      const topSurface = getOpenBackSurface();
+      if (topSurface && topSurface.type !== 'vinyl-fullscreen') {
+        appBackSentinelActive = !!event.state?.[APP_BACK_SENTINEL_KEY];
+        closeTopmostBackSurface();
+        if (!history.state?.[VINYL_FULLSCREEN_HISTORY_KEY]) {
+          if (!history.state?.[APP_BACK_SENTINEL_KEY]) ensureAppBackSentinel();
+          vinylImmersivePreviousHistoryState = history.state;
+          vinylImmersivePreviousUrl = location.href;
+          history.pushState(
+            { ...(history.state && typeof history.state === 'object' ? history.state : {}), [VINYL_FULLSCREEN_HISTORY_KEY]: true },
+            '',
+            location.href
+          );
+        }
+        return;
+      }
       appBackSentinelActive = !!event.state?.[APP_BACK_SENTINEL_KEY];
       toggleVinylFullscreen(false, { instant: true });
       if (!appBackSentinelActive) syncAppBackSentinel();
@@ -8597,12 +9035,32 @@ function initNavigation() {
       return;
     }
 
-    if (!appBackSentinelActive) {
-      if (appBackExitPending && event.state?.[APP_BACK_SENTINEL_KEY]) {
-        history.back();
-      } else if (event.state?.[APP_BACK_SENTINEL_KEY]) {
+    if (event.state?.[APP_BACK_SENTINEL_KEY]) {
+      const restoredHistory = normalizeAppSectionHistory(event.state[APP_SECTION_HISTORY_KEY]);
+      const restoredSection = restoredHistory.at(-1);
+      if (restoredSection && restoredSection !== getAppCurrentSection() && getOpenBackSurface()) {
         appBackSentinelActive = true;
+        closeTopmostBackSurface();
+        syncAppBackSentinel();
+        return;
       }
+      if (restoredSection && restoredSection !== getAppCurrentSection()
+        && window.CarnetCalls?.isVideoCallActive?.()) {
+        window.CarnetCalls.notifyVideoNavigationBlocked?.();
+        syncAppBackSentinel();
+        return;
+      }
+      appBackSentinelActive = true;
+      if (restoredHistory.length) appSectionHistory = restoredHistory;
+      if (restoredSection && restoredSection !== getAppCurrentSection()) {
+        setAppActiveSection(restoredSection, { recordNavigation: false });
+      } else {
+        syncAppBackSentinel();
+      }
+      return;
+    }
+
+    if (!appBackSentinelActive) {
       return;
     }
 
@@ -8611,22 +9069,38 @@ function initNavigation() {
   });
 
   if (!appBackSurfaceObserver && document.body) {
-    appBackSurfaceObserver = new MutationObserver(syncAppBackSentinel);
+    appBackSurfaceObserver = new MutationObserver(() => {
+      syncAppBackSurfaceStack();
+      syncAppBackSentinel();
+    });
     appBackSurfaceObserver.observe(document.body, {
       attributes: true,
       attributeFilter: ['class', 'hidden', 'open'],
+      childList: true,
       subtree: true
     });
   }
 
   syncAppBackSentinel();
 
+  const memoriesNotice = document.createElement('dialog');
+  memoriesNotice.className = 'memories-unavailable-dialog';
+  memoriesNotice.setAttribute('aria-labelledby', 'memoriesUnavailableTitle');
+  memoriesNotice.innerHTML = '<section class="memories-unavailable-shell"><span aria-hidden="true">♡</span><h2 id="memoriesUnavailableTitle">Souvenirs</h2><p>Cette page n’est pas encore fonctionnelle. Nous travaillons actuellement à son amélioration. Elle sera disponible prochainement. ❤️</p><button type="button" class="btn-primary" data-memories-notice-close>Compris</button></section>';
+  document.body.append(memoriesNotice);
+  memoriesNotice.querySelector('[data-memories-notice-close]').addEventListener('click', () => memoriesNotice.close());
+  memoriesNotice.addEventListener('close', () => navToggle?.focus());
+
   links.forEach(link => {
     link.addEventListener('click', (e) => {
       e.preventDefault();
       const target = link.dataset.section;
+      if (target === 'souvenirs' && navLinks?.contains(link)) {
+        setNavDrawerOpen(false);
+        memoriesNotice.showModal();
+        return;
+      }
       setAppActiveSection(target);
-      syncAppBackSentinel();
     });
   });
 
@@ -8766,10 +9240,16 @@ function initSettingsForm() {
 
   document.getElementById('editCoupleProfileBtn').addEventListener('click', () => {
     populateSettingsForm(getSettings());
+    if (profileFormDraft) {
+      document.getElementById('firstName1').value = profileFormDraft.firstName1;
+      document.getElementById('firstName2').value = profileFormDraft.firstName2;
+      document.getElementById('nickname1').value = profileFormDraft.nickname1;
+      document.getElementById('nickname2').value = profileFormDraft.nickname2;
+    }
     modal.hidden = false;
   });
-  document.getElementById('closeProfileModal').addEventListener('click', () => { modal.hidden = true; });
-  document.getElementById('cancelProfileBtn').addEventListener('click', () => { modal.hidden = true; });
+  document.getElementById('closeProfileModal').addEventListener('click', closeProfileModal);
+  document.getElementById('cancelProfileBtn').addEventListener('click', closeProfileModal);
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -8784,6 +9264,7 @@ function initSettingsForm() {
     saveSettings(settings);
     renderCoupleInfo(getSettings());
     populateSettingsForm(getSettings());
+    profileFormDraft = null;
     modal.hidden = true;
     showToast(window.I18n?.t('profile.coupleUpdated') || 'Informations du couple mises à jour 💕');
   });
@@ -8794,8 +9275,21 @@ function initSettingsForm() {
   });
 }
 
+function closeProfileModal() {
+  profileFormDraft = {
+    firstName1: document.getElementById('firstName1').value,
+    firstName2: document.getElementById('firstName2').value,
+    nickname1: document.getElementById('nickname1').value,
+    nickname2: document.getElementById('nickname2').value
+  };
+  document.getElementById('profileModal').hidden = true;
+}
+
 
 /* ===== Memories CRUD ===== */
+
+const memoryModalDrafts = new Map();
+let activeMemoryModalDraftKey = null;
 
 function getMemories() {
   return load(STORAGE_KEYS.memories, []);
@@ -8862,6 +9356,7 @@ function renderMemories(filter = '') {
 function openMemoryModal(id = null) {
   const modal = document.getElementById('memoryModal');
   const form = document.getElementById('memoryForm');
+  const draftKey = id ? `edit:${id}` : 'new';
   form.reset();
 
   if (id) {
@@ -8884,15 +9379,36 @@ function openMemoryModal(id = null) {
     document.getElementById('memoryDate').value = new Date().toISOString().split('T')[0];
   }
 
+  const draft = memoryModalDrafts.get(draftKey);
+  if (draft) {
+    document.getElementById('memoryId').value = draft.id;
+    document.getElementById('memoryTitle').value = draft.title;
+    document.getElementById('memoryDate').value = draft.date;
+    document.getElementById('memoryText').value = draft.text;
+    document.getElementById('memoryMood').value = draft.mood;
+    window.CarnetSelectMenus?.refresh('memoryMood');
+  }
+  activeMemoryModalDraftKey = draftKey;
   modal.hidden = false;
 }
 
 function closeMemoryModal() {
+  if (activeMemoryModalDraftKey !== null) {
+    memoryModalDrafts.set(activeMemoryModalDraftKey, {
+      id: document.getElementById('memoryId').value,
+      title: document.getElementById('memoryTitle').value,
+      date: document.getElementById('memoryDate').value,
+      text: document.getElementById('memoryText').value,
+      mood: document.getElementById('memoryMood').value
+    });
+  }
+  activeMemoryModalDraftKey = null;
   document.getElementById('memoryModal').hidden = true;
 }
 
 function deleteMemory(id) {
   if (!confirm(window.I18n?.t('memories.deleteConfirm') || 'Supprimer ce souvenir ?')) return;
+  memoryModalDrafts.delete(`edit:${id}`);
   const memories = getMemories().filter(m => m.id !== id);
   saveMemories(memories);
   renderMemories();
@@ -8928,7 +9444,9 @@ function initMemories() {
 
     saveMemories(memories);
     renderMemories();
-    closeMemoryModal();
+    memoryModalDrafts.delete(activeMemoryModalDraftKey);
+    activeMemoryModalDraftKey = null;
+    document.getElementById('memoryModal').hidden = true;
   });
 
   document.getElementById('memorySearch').addEventListener('input', (e) => {
@@ -9874,19 +10392,188 @@ function toggleCurrentTrackFavorite() {
   showToast(window.I18n?.t(wasFavorite ? 'media.favoriteRemoved' : 'media.favoriteAdded'));
 }
 
+function getEffectivePlayerArtworkBlob() {
+  return customPlayerArtworkBlob || customVinylCenterArtworkBlob || null;
+}
+
+function updatePlayerArtworkViews() {
+  const blob = getEffectivePlayerArtworkBlob();
+  if (blob && customPlayerArtworkObjectUrlBlob !== blob) {
+    if (customPlayerArtworkObjectUrl) URL.revokeObjectURL(customPlayerArtworkObjectUrl);
+    customPlayerArtworkObjectUrl = URL.createObjectURL(blob);
+    customPlayerArtworkObjectUrlBlob = blob;
+  } else if (!blob && customPlayerArtworkObjectUrl) {
+    URL.revokeObjectURL(customPlayerArtworkObjectUrl);
+    customPlayerArtworkObjectUrl = null;
+    customPlayerArtworkObjectUrlBlob = null;
+  }
+
+  const source = blob ? customPlayerArtworkObjectUrl : DEFAULT_PLAYER_ARTWORK_URL;
+  const applySource = image => {
+    if (!image) return;
+    image.onerror = blob
+      ? () => {
+        image.onerror = null;
+        image.src = DEFAULT_PLAYER_ARTWORK_URL;
+      }
+      : null;
+    image.src = source;
+    image.hidden = false;
+  };
+  applySource(document.getElementById('trackArtwork'));
+  applySource(document.getElementById('immersiveArtwork'));
+  applySource(document.getElementById('immersiveBackdropArtwork'));
+
+  const vinylImage = document.getElementById('vinylCenterArtwork');
+  if (vinylImage) {
+    vinylImage.hidden = true;
+    vinylImage.removeAttribute('src');
+  }
+  const label = document.getElementById('trackLabel');
+  if (label) label.hidden = true;
+  const cover = document.getElementById('trackCover');
+  if (cover) {
+    cover.setAttribute('aria-label', window.I18n?.t('mediaSettings.playerPhoto') || 'Illustration du lecteur musical');
+  }
+}
+
+function resetPlayerArtworkForScope() {
+  customPlayerArtworkBlob = null;
+  customVinylCenterArtworkBlob = null;
+  if (customPlayerArtworkObjectUrl) URL.revokeObjectURL(customPlayerArtworkObjectUrl);
+  customPlayerArtworkObjectUrl = null;
+  customPlayerArtworkObjectUrlBlob = null;
+  if (customVinylCenterArtworkObjectUrl) URL.revokeObjectURL(customVinylCenterArtworkObjectUrl);
+  customVinylCenterArtworkObjectUrl = null;
+  customVinylCenterArtworkObjectUrlBlob = null;
+  updatePlayerArtworkViews();
+  updatePlayerArtworkPreview(null);
+  updateVinylCenterArtworkPreview(null);
+}
+
+async function validatePlayerArtworkFile(file) {
+  if (!file || !file.type?.startsWith('image/') || !file.size) {
+    throw new Error('Choisissez un fichier image valide.');
+  }
+  const imageUrl = URL.createObjectURL(file);
+  try {
+    await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => image.naturalWidth > 0 && image.naturalHeight > 0
+        ? resolve()
+        : reject(new Error('Le fichier image ne peut pas être affiché.'));
+      image.onerror = () => reject(new Error('Le fichier image ne peut pas être affiché.'));
+      image.src = imageUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(imageUrl);
+  }
+  return file.slice(0, file.size, file.type);
+}
+
+function updatePlayerArtworkWelcomePreview(blob) {
+  const image = document.getElementById('playerArtworkWelcomePreview');
+  if (!image) return;
+  if (playerArtworkWelcomePreviewUrl) URL.revokeObjectURL(playerArtworkWelcomePreviewUrl);
+  playerArtworkWelcomePreviewUrl = blob ? URL.createObjectURL(blob) : null;
+  image.src = playerArtworkWelcomePreviewUrl || DEFAULT_PLAYER_ARTWORK_URL;
+}
+
+function showPendingPlayerArtworkWelcome() {
+  const candidate = playerArtworkWelcomeCandidate;
+  const dialog = document.getElementById('playerArtworkWelcomeDialog');
+  if (!candidate || !dialog || !window.LocalDataScope?.isCurrent?.(candidate.scope)) return;
+  const profileDialog = document.getElementById('onboardingModal');
+  if (profileDialog && !profileDialog.hidden) {
+    if (!playerArtworkWelcomeObserver) {
+      playerArtworkWelcomeObserver = new MutationObserver(() => {
+        if (profileDialog.hidden) {
+          playerArtworkWelcomeObserver?.disconnect();
+          playerArtworkWelcomeObserver = null;
+          showPendingPlayerArtworkWelcome();
+        }
+      });
+      playerArtworkWelcomeObserver.observe(profileDialog, { attributes: true, attributeFilter: ['hidden'] });
+    }
+    return;
+  }
+  if (!dialog.open) dialog.showModal();
+}
+
+async function preparePlayerArtworkWelcome(context, user) {
+  if (!context || !window.LocalDataScope?.isCurrent?.(context)) return;
+  try {
+    if (await getPlayerArtworkWelcomeSeen(context)) return;
+    if (!window.LocalDataScope?.isCurrent?.(context)) return;
+    if (customPlayerArtworkBlob || customVinylCenterArtworkBlob) {
+      await markPlayerArtworkWelcomeSeen(context);
+      return;
+    }
+    const accountCreatedAt = Date.parse(user?.created_at || '');
+    const isNewAccount = context.kind === 'account'
+      && Number.isFinite(accountCreatedAt)
+      && accountCreatedAt >= PLAYER_ARTWORK_ONBOARDING_CUTOFF;
+    const savedSettings = load(STORAGE_KEYS.settings, {});
+    const isNewGuest = context.kind === 'guest'
+      && (!savedSettings.firstName1?.trim() || !savedSettings.firstName2?.trim());
+    if (!isNewAccount && !isNewGuest) return;
+
+    playerArtworkWelcomeCandidate = { scope: context };
+    const appStartup = document.documentElement;
+    if (appStartup?.dataset.appStartup === 'ready') showPendingPlayerArtworkWelcome();
+    else window.addEventListener('carnet:app-ready', showPendingPlayerArtworkWelcome, { once: true });
+  } catch (error) {
+    console.error('Impossible de préparer la personnalisation initiale du lecteur :', error);
+    showToast(window.I18n?.t('media.playerPhotoError') || 'Impossible de charger la personnalisation du lecteur.');
+  }
+}
+
+async function refreshPlayerArtworkForScope(context, user) {
+  resetPlayerArtworkForScope();
+  try {
+    const [playerArtwork, vinylArtwork] = await Promise.all([
+      getPlayerArtwork(),
+      getVinylCenterArtwork()
+    ]);
+    if (!window.LocalDataScope?.isCurrent?.(context)) return;
+    customPlayerArtworkBlob = playerArtwork;
+    customVinylCenterArtworkBlob = vinylArtwork;
+    updatePlayerArtworkViews();
+    updatePlayerArtworkPreview(getEffectivePlayerArtworkBlob());
+    updateVinylCenterArtworkPreview(vinylArtwork);
+    await preparePlayerArtworkWelcome(context, user);
+  } catch (error) {
+    if (!window.LocalDataScope?.isCurrent?.(context)) return;
+    console.error('Impossible de charger la personnalisation du lecteur :', error);
+    showToast(window.I18n?.t('media.playerPhotoError') || 'Impossible de charger la personnalisation du lecteur.');
+  }
+}
+
 function updatePlayerArtworkPreview(blob) {
   const image = document.getElementById('mediaPlayerPhotoPreview');
   const placeholder = document.getElementById('mediaPlayerPhotoPlaceholder');
   const removeButton = document.getElementById('mediaPlayerPhotoRemove');
-  if (!image || !placeholder || !removeButton) return;
+  const chooseButton = document.getElementById('mediaPlayerPhotoChoose');
+  if (!image || !placeholder || !removeButton || !chooseButton) return;
 
   if (playerArtworkPreviewObjectUrl) URL.revokeObjectURL(playerArtworkPreviewObjectUrl);
-  playerArtworkPreviewObjectUrl = blob ? URL.createObjectURL(blob) : null;
-  image.hidden = !playerArtworkPreviewObjectUrl;
-  placeholder.hidden = Boolean(playerArtworkPreviewObjectUrl);
-  removeButton.disabled = !customPlayerArtworkBlob;
-  if (playerArtworkPreviewObjectUrl) image.src = playerArtworkPreviewObjectUrl;
-  else image.removeAttribute('src');
+  const previewBlob = blob ?? getEffectivePlayerArtworkBlob();
+  playerArtworkPreviewObjectUrl = previewBlob ? URL.createObjectURL(previewBlob) : null;
+  image.src = playerArtworkPreviewObjectUrl || DEFAULT_PLAYER_ARTWORK_URL;
+  image.onerror = playerArtworkPreviewObjectUrl
+    ? () => {
+      image.onerror = null;
+      image.src = DEFAULT_PLAYER_ARTWORK_URL;
+    }
+    : null;
+  image.hidden = false;
+  placeholder.hidden = true;
+  removeButton.disabled = !customPlayerArtworkBlob && !customVinylCenterArtworkBlob;
+  const chooseLabelKey = customPlayerArtworkBlob
+    ? 'mediaSettings.replacePlayerPhoto'
+    : 'mediaSettings.choosePlayerPhoto';
+  chooseButton.dataset.i18n = chooseLabelKey;
+  chooseButton.textContent = window.I18n?.t(chooseLabelKey) || 'Choisir une photo';
 }
 
 function setPlayerArtworkDraftState(isDraft) {
@@ -9961,16 +10648,17 @@ function initVinylCenterArtworkSetting() {
   };
 
   chooseButton.addEventListener('click', () => input.click());
-  input.addEventListener('change', () => {
+  input.addEventListener('change', async () => {
     const file = input.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
+    try {
+      pendingArtwork = await validatePlayerArtworkFile(file);
+    } catch (error) {
       input.value = '';
       showToast(window.I18n?.t('media.vinylPhotoInvalid') || 'Choisissez un fichier image valide.');
       return;
     }
 
-    pendingArtwork = file.slice(0, file.size, file.type);
     updateVinylCenterArtworkPreview(pendingArtwork);
     setVinylCenterArtworkDraftState(true);
   });
@@ -9981,7 +10669,8 @@ function initVinylCenterArtworkSetting() {
       await saveVinylCenterArtwork(pendingArtwork);
       customVinylCenterArtworkBlob = pendingArtwork;
       cancelDraft();
-      updateTrackArtwork(playlistTracks[currentTrackIndex]);
+      updatePlayerArtworkViews();
+      updatePlayerArtworkPreview(getEffectivePlayerArtworkBlob());
       showToast(window.I18n?.t('media.vinylPhotoSaved') || 'Photo du disque enregistrée.');
     } catch (error) {
       console.error('Erreur lors de l’enregistrement de la photo du disque :', error);
@@ -9995,7 +10684,8 @@ function initVinylCenterArtworkSetting() {
       await deleteVinylCenterArtwork();
       customVinylCenterArtworkBlob = null;
       cancelDraft();
-      updateTrackArtwork(playlistTracks[currentTrackIndex]);
+      updatePlayerArtworkViews();
+      updatePlayerArtworkPreview(getEffectivePlayerArtworkBlob());
       showToast(window.I18n?.t('media.vinylPhotoRemoved') || 'Photo du disque supprimée.');
     } catch (error) {
       console.error('Erreur lors de la suppression de la photo du disque :', error);
@@ -10003,16 +10693,6 @@ function initVinylCenterArtworkSetting() {
     }
   });
 
-  getVinylCenterArtwork()
-    .then(blob => {
-      customVinylCenterArtworkBlob = blob;
-      updateVinylCenterArtworkPreview(blob);
-      updateTrackArtwork(playlistTracks[currentTrackIndex]);
-    })
-    .catch(error => {
-      console.error('Erreur lors du chargement de la photo du disque :', error);
-      showToast(window.I18n?.t('media.vinylPhotoError') || 'Impossible de charger la photo du disque.');
-    });
 }
 
 function initPlayerArtworkSetting() {
@@ -10021,27 +10701,34 @@ function initPlayerArtworkSetting() {
   const saveButton = document.getElementById('mediaPlayerPhotoSave');
   const cancelButton = document.getElementById('mediaPlayerPhotoCancel');
   const removeButton = document.getElementById('mediaPlayerPhotoRemove');
-  if (!input || !chooseButton || !saveButton || !cancelButton || !removeButton) return;
+  const welcomeDialog = document.getElementById('playerArtworkWelcomeDialog');
+  const welcomeInput = document.getElementById('playerArtworkWelcomeInput');
+  const welcomeChooseButton = document.getElementById('playerArtworkWelcomeChoose');
+  const welcomeSaveButton = document.getElementById('playerArtworkWelcomeSave');
+  const welcomeSkipButton = document.getElementById('playerArtworkWelcomeSkip');
+  if (!input || !chooseButton || !saveButton || !cancelButton || !removeButton
+    || !welcomeDialog || !welcomeInput || !welcomeChooseButton || !welcomeSaveButton || !welcomeSkipButton) return;
 
   let pendingArtwork = null;
   const cancelDraft = () => {
     pendingArtwork = null;
     input.value = '';
-    updatePlayerArtworkPreview(customPlayerArtworkBlob);
+    updatePlayerArtworkPreview(getEffectivePlayerArtworkBlob());
     setPlayerArtworkDraftState(false);
   };
 
   chooseButton.addEventListener('click', () => input.click());
-  input.addEventListener('change', () => {
+  input.addEventListener('change', async () => {
     const file = input.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
+    try {
+      pendingArtwork = await validatePlayerArtworkFile(file);
+    } catch (error) {
       input.value = '';
       showToast(window.I18n?.t('media.playerPhotoInvalid') || 'Choisissez un fichier image valide.');
       return;
     }
 
-    pendingArtwork = file.slice(0, file.size, file.type);
     updatePlayerArtworkPreview(pendingArtwork);
     setPlayerArtworkDraftState(true);
   });
@@ -10049,10 +10736,11 @@ function initPlayerArtworkSetting() {
   saveButton.addEventListener('click', async () => {
     if (!pendingArtwork) return;
     try {
-      await savePlayerArtwork(pendingArtwork);
+      await savePlayerArtwork(pendingArtwork, { markWelcomeSeen: true });
       customPlayerArtworkBlob = pendingArtwork;
       cancelDraft();
-      updateImmersiveArtwork();
+      updatePlayerArtworkViews();
+      updatePlayerArtworkPreview(getEffectivePlayerArtworkBlob());
       showToast(window.I18n?.t('media.playerPhotoSaved') || 'Photo du lecteur enregistrée.');
     } catch (error) {
       console.error('Erreur lors de l’enregistrement de la photo du lecteur :', error);
@@ -10063,10 +10751,13 @@ function initPlayerArtworkSetting() {
   cancelButton.addEventListener('click', cancelDraft);
   removeButton.addEventListener('click', async () => {
     try {
-      await deletePlayerArtwork();
+      await deleteAllPlayerArtworks();
       customPlayerArtworkBlob = null;
+      customVinylCenterArtworkBlob = null;
       cancelDraft();
-      updateImmersiveArtwork();
+      updateVinylCenterArtworkPreview(null);
+      updatePlayerArtworkViews();
+      updatePlayerArtworkPreview(null);
       showToast(window.I18n?.t('media.playerPhotoRemoved') || 'Photo du lecteur supprimée.');
     } catch (error) {
       console.error('Erreur lors de la suppression de la photo du lecteur :', error);
@@ -10074,16 +10765,71 @@ function initPlayerArtworkSetting() {
     }
   });
 
-  getPlayerArtwork()
-    .then(blob => {
-      customPlayerArtworkBlob = blob;
-      updatePlayerArtworkPreview(blob);
-      updateImmersiveArtwork();
-    })
-    .catch(error => {
-      console.error('Erreur lors du chargement de la photo du lecteur :', error);
-      showToast(window.I18n?.t('media.playerPhotoError') || 'Impossible de charger la photo du lecteur.');
-    });
+  let welcomePendingArtwork = null;
+  const resetWelcomeDraft = () => {
+    welcomePendingArtwork = null;
+    welcomeInput.value = '';
+    welcomeSaveButton.hidden = true;
+    updatePlayerArtworkWelcomePreview(null);
+  };
+  const skipWelcome = async () => {
+    const candidate = playerArtworkWelcomeCandidate;
+    if (!candidate || !window.LocalDataScope?.isCurrent?.(candidate.scope)) return;
+    try {
+      await markPlayerArtworkWelcomeSeen(candidate.scope);
+      playerArtworkWelcomeCandidate = null;
+      playerArtworkWelcomeObserver?.disconnect();
+      playerArtworkWelcomeObserver = null;
+      resetWelcomeDraft();
+      welcomeDialog.close();
+    } catch (error) {
+      console.error('Impossible d’enregistrer le choix de reporter la personnalisation :', error);
+      showToast(window.I18n?.t('media.playerPhotoError') || 'Impossible d’enregistrer cette préférence.');
+    }
+  };
+
+  welcomeChooseButton.addEventListener('click', () => welcomeInput.click());
+  welcomeInput.addEventListener('change', async () => {
+    const file = welcomeInput.files?.[0];
+    if (!file) return;
+    try {
+      welcomePendingArtwork = await validatePlayerArtworkFile(file);
+      updatePlayerArtworkWelcomePreview(welcomePendingArtwork);
+      welcomeSaveButton.hidden = false;
+    } catch (error) {
+      welcomeInput.value = '';
+      showToast(window.I18n?.t('media.playerPhotoInvalid') || 'Choisissez un fichier image valide.');
+    }
+  });
+  welcomeSaveButton.addEventListener('click', async () => {
+    const candidate = playerArtworkWelcomeCandidate;
+    if (!welcomePendingArtwork || !candidate || !window.LocalDataScope?.isCurrent?.(candidate.scope)) return;
+    try {
+      await savePlayerArtwork(welcomePendingArtwork, { markWelcomeSeen: true });
+      customPlayerArtworkBlob = welcomePendingArtwork;
+      playerArtworkWelcomeCandidate = null;
+      resetWelcomeDraft();
+      updatePlayerArtworkViews();
+      updatePlayerArtworkPreview(getEffectivePlayerArtworkBlob());
+      welcomeDialog.close();
+      showToast(window.I18n?.t('media.playerPhotoSaved') || 'Photo du lecteur enregistrée.');
+    } catch (error) {
+      console.error('Erreur lors de l’enregistrement de la personnalisation initiale :', error);
+      showToast(window.I18n?.t('media.playerPhotoError') || 'Impossible d’enregistrer la photo du lecteur.');
+    }
+  });
+  welcomeSkipButton.addEventListener('click', () => { void skipWelcome(); });
+  welcomeDialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    void skipWelcome();
+  });
+  welcomeDialog.addEventListener('click', event => {
+    if (event.target === welcomeDialog) void skipWelcome();
+  });
+  welcomeDialog.addEventListener('close', resetWelcomeDraft);
+  updatePlayerArtworkViews();
+  updatePlayerArtworkPreview(null);
+  updatePlayerArtworkWelcomePreview(null);
 }
 
 function initMediaSettings() {
@@ -10091,12 +10837,15 @@ function initMediaSettings() {
   const openButton = document.getElementById('mediaSettingsOpen');
   const closeButton = document.getElementById('mediaSettingsClose');
   const doneButton = document.getElementById('mediaSettingsDone');
+  const playerArtworkSettingsButton = document.getElementById('settingsPlayerArtworkOpen');
   const tabs = Array.from(document.querySelectorAll('[data-media-settings-tab]'));
   if (!dialog || !openButton || !tabs.length) return;
 
+  if (dialog.parentElement?.id === 'multimedia') document.body.append(dialog);
   initPlayerArtworkSetting();
   initVinylCenterArtworkSetting();
   let activeCategory = 'general';
+  let returnFocusTarget = openButton;
   const selectCategory = (category, focus = false) => {
     activeCategory = category;
     tabs.forEach(tab => {
@@ -10131,16 +10880,24 @@ function initMediaSettings() {
   });
 
   openButton.addEventListener('click', () => {
+    returnFocusTarget = openButton;
     applyMediaPreferences();
     dialog.showModal();
     tabs.find(tab => tab.dataset.mediaSettingsTab === activeCategory)?.focus();
+  });
+  playerArtworkSettingsButton?.addEventListener('click', () => {
+    returnFocusTarget = playerArtworkSettingsButton;
+    selectCategory('music');
+    applyMediaPreferences();
+    dialog.showModal();
+    tabs.find(tab => tab.dataset.mediaSettingsTab === 'music')?.focus();
   });
   closeButton?.addEventListener('click', () => dialog.close());
   doneButton?.addEventListener('click', () => dialog.close());
   dialog.addEventListener('click', event => {
     if (event.target === dialog) dialog.close();
   });
-  dialog.addEventListener('close', () => openButton.focus());
+  dialog.addEventListener('close', () => returnFocusTarget?.focus());
 
   dialog.querySelectorAll('[data-media-setting]').forEach(control => {
     control.addEventListener('change', () => {
@@ -10390,6 +11147,7 @@ function updatePlayerPlaybackState() {
   const isPlaying = Boolean(playlistTracks[currentTrackIndex] && currentAudio && !currentAudio.paused);
   document.getElementById('playlistPlayer').classList.toggle('is-playing', isPlaying);
   updateVinylRotation(isPlaying);
+  syncImmersiveProgressAnimation();
   document.querySelectorAll('#playlistList .playlist-item').forEach((item, index) => {
     const isCurrent = index === currentTrackIndex;
     item.classList.toggle('is-current', isCurrent);
@@ -10410,6 +11168,78 @@ function updatePlayerPlaybackState() {
   }
 }
 
+function stopImmersiveProgressAnimation() {
+  if (immersiveProgressFrame !== null) cancelAnimationFrame(immersiveProgressFrame);
+  immersiveProgressFrame = null;
+}
+
+function updateImmersiveProgress() {
+  const ring = document.getElementById('immersiveProgressRing');
+  if (!ring) return;
+  const remainingDisplay = document.getElementById('immersiveRemainingTime');
+  const trail = document.getElementById('immersiveProgressTrail');
+  const dot = document.getElementById('immersiveProgressDot');
+
+  const duration = Number(currentAudio?.duration);
+  const rawTime = Number(currentAudio?.currentTime);
+  const validDuration = Number.isFinite(duration) && duration > 0;
+  const currentTime = !validDuration
+    ? 0
+    : currentAudio?.ended
+      ? duration
+      : Math.max(0, Math.min(Number.isFinite(rawTime) ? rawTime : 0, duration));
+  const progress = validDuration ? currentTime / duration : 0;
+  const remaining = validDuration ? Math.max(0, duration - currentTime) : 0;
+  ring.style.strokeDashoffset = String(100 * (1 - progress));
+  if (remainingDisplay) remainingDisplay.textContent = formatMediaTime(remaining);
+
+  const angle = (progress * Math.PI * 2) - (Math.PI / 2);
+  const pointX = 50 + (47 * Math.cos(angle));
+  const pointY = 50 + (47 * Math.sin(angle));
+  if (dot) {
+    dot.setAttribute('cx', String(pointX));
+    dot.setAttribute('cy', String(pointY));
+  }
+
+  if (trail) {
+    if (progress <= 0) {
+      trail.setAttribute('d', '');
+    } else {
+      const trailStart = Math.max(0, progress - 0.022);
+      const trailAngle = (trailStart * Math.PI * 2) - (Math.PI / 2);
+      const startX = 50 + (47 * Math.cos(trailAngle));
+      const startY = 50 + (47 * Math.sin(trailAngle));
+      trail.setAttribute('d', `M ${startX} ${startY} A 47 47 0 0 1 ${pointX} ${pointY}`);
+    }
+  }
+}
+
+function syncImmersiveProgressAnimation() {
+  const player = document.getElementById('playlistPlayer');
+  const audio = currentAudio;
+  if (!player?.classList.contains('is-vinyl-fullscreen')
+    || player.classList.contains('is-vinyl-immersive-exiting')
+    || !audio || audio.paused || audio.ended) {
+    stopImmersiveProgressAnimation();
+    updateImmersiveProgress();
+    return;
+  }
+  if (immersiveProgressFrame !== null) return;
+
+  const updateFrame = () => {
+    immersiveProgressFrame = null;
+    if (currentAudio !== audio || audio.paused || audio.ended
+      || !player.classList.contains('is-vinyl-fullscreen')
+      || player.classList.contains('is-vinyl-immersive-exiting')) {
+      updateImmersiveProgress();
+      return;
+    }
+    updateImmersiveProgress();
+    immersiveProgressFrame = requestAnimationFrame(updateFrame);
+  };
+  immersiveProgressFrame = requestAnimationFrame(updateFrame);
+}
+
 function getTrackMetadata(track) {
   const filename = (track?.name || '').replace(/\.[^.]+$/, '');
   const artistTitle = filename.match(/^(.+?)\s+[-–—]\s+(.+)$/);
@@ -10426,21 +11256,27 @@ function updatePlayerProgressDisplays() {
   const elapsedDisplay = document.getElementById('trackElapsed');
   const remainingDisplay = document.getElementById('trackRemaining');
   if (!trackTime || !elapsedDisplay || !remainingDisplay) return;
+  const isImmersive = document.getElementById('playlistPlayer')?.classList.contains('is-vinyl-fullscreen');
 
   const duration = currentAudio?.duration;
   if (!Number.isFinite(duration) || duration <= 0) {
     elapsedDisplay.textContent = '00:00';
-    remainingDisplay.textContent = '−00:00';
+    remainingDisplay.textContent = isImmersive ? '00:00' : '−00:00';
     trackTime.textContent = '00:00 / 00:00';
     if (trackProgress && !currentAudio) trackProgress.value = 0;
+    updateImmersiveProgress();
     return;
   }
 
-  const currentTime = Math.min(currentAudio.currentTime, duration);
+  const currentTime = currentAudio.ended
+    ? duration
+    : Math.max(0, Math.min(Number.isFinite(currentAudio.currentTime) ? currentAudio.currentTime : 0, duration));
+  const remainingTime = currentAudio.ended ? 0 : duration - currentTime;
   if (trackProgress) trackProgress.value = String((currentTime / duration) * 100);
   elapsedDisplay.textContent = formatMediaTime(currentTime);
-  remainingDisplay.textContent = `−${formatMediaTime(duration - currentTime)}`;
+  remainingDisplay.textContent = `${isImmersive ? '' : '−'}${formatMediaTime(remainingTime)}`;
   trackTime.textContent = `${formatMediaTime(currentTime)} / ${formatMediaTime(duration)}`;
+  updateImmersiveProgress();
 }
 
 function updatePlayerVolumeDisplay() {
@@ -10463,93 +11299,12 @@ function getTrackArtworkDataUrl(track) {
   return artworkCachePromise;
 }
 
-function updateImmersiveArtwork(track = playlistTracks[currentTrackIndex]) {
-  const image = document.getElementById('immersiveArtwork');
-  const backdrop = document.getElementById('immersiveBackdropArtwork');
-  const placeholder = document.getElementById('immersiveArtworkPlaceholder');
-  if (!image || !backdrop || !placeholder) return;
-
-  const requestId = ++immersiveArtworkRequestId;
-  const setSource = source => {
-    if (requestId !== immersiveArtworkRequestId) return;
-    if (source) {
-      image.src = source;
-      backdrop.src = source;
-      image.hidden = false;
-      placeholder.hidden = true;
-    } else {
-      image.removeAttribute('src');
-      backdrop.removeAttribute('src');
-      image.hidden = true;
-      placeholder.hidden = false;
-    }
-  };
-
-  if (customPlayerArtworkBlob) {
-    if (customPlayerArtworkObjectUrlBlob !== customPlayerArtworkBlob) {
-      if (customPlayerArtworkObjectUrl) URL.revokeObjectURL(customPlayerArtworkObjectUrl);
-      customPlayerArtworkObjectUrl = URL.createObjectURL(customPlayerArtworkBlob);
-      customPlayerArtworkObjectUrlBlob = customPlayerArtworkBlob;
-    }
-    setSource(customPlayerArtworkObjectUrl);
-    return;
-  }
-  if (customPlayerArtworkObjectUrl) URL.revokeObjectURL(customPlayerArtworkObjectUrl);
-  customPlayerArtworkObjectUrl = null;
-  customPlayerArtworkObjectUrlBlob = null;
-
-  if (!track?.artwork) {
-    setSource(null);
-    return;
-  }
-
-  getTrackArtworkDataUrl(track)
-    .then(setSource)
-    .catch(error => {
-      console.error('Erreur lors du chargement de la pochette immersive :', error);
-      setSource(null);
-    });
+function updateImmersiveArtwork() {
+  updatePlayerArtworkViews();
 }
 
-function updateTrackArtwork(track) {
-  const image = document.getElementById('trackArtwork');
-  const vinylImage = document.getElementById('vinylCenterArtwork');
-  const label = document.getElementById('trackLabel');
-  const cover = document.getElementById('trackCover');
-  if (!image || !label || !cover) return;
-
-  if (customVinylCenterArtworkBlob) {
-    image.hidden = true;
-    label.hidden = true;
-    if (vinylImage) {
-      updateVinylCenterArtwork();
-      cover.setAttribute('aria-label', window.I18n?.t('media.vinylCenterArtwork') || 'Photo personnalisée du disque');
-    }
-    return;
-  }
-  if (vinylImage) updateVinylCenterArtwork();
-  cover.setAttribute('aria-label', window.I18n?.t('media.trackArtworkFallback') || 'Illustration de la piste');
-
-  if (!track?.artwork) {
-    image.hidden = true;
-    image.removeAttribute('src');
-    label.hidden = false;
-    cover.setAttribute('aria-label', window.I18n?.t('media.trackArtworkFallback') || 'Illustration de la piste');
-    return;
-  }
-
-  getTrackArtworkDataUrl(track).then(dataUrl => {
-    if (!dataUrl || customVinylCenterArtworkBlob || playlistTracks[currentTrackIndex] !== track) return;
-    image.src = dataUrl;
-    image.hidden = false;
-    label.hidden = true;
-    cover.setAttribute('aria-label', window.I18n?.t('media.trackArtwork') || 'Pochette de la piste');
-  }).catch(error => {
-    console.error('Erreur lors du chargement de la pochette :', error);
-    if (customVinylCenterArtworkBlob || playlistTracks[currentTrackIndex] !== track) return;
-    image.hidden = true;
-    label.hidden = false;
-  });
+function updateTrackArtwork() {
+  updatePlayerArtworkViews();
 }
 
 function updateMediaSessionMetadata() {
@@ -10720,9 +11475,12 @@ function toggleVinylFullscreen(forceState, options = {}) {
     vinylImmersiveLastTap = null;
     lockVinylImmersiveScroll();
     player.classList.add('is-vinyl-fullscreen');
+    updatePlayerProgressDisplays();
+    syncImmersiveProgressAnimation();
   } else if (!isFullscreen && wasFullscreen) {
     if (player.classList.contains('is-vinyl-immersive-exiting')) return;
 
+    stopImmersiveProgressAnimation();
     if (history.state?.[VINYL_FULLSCREEN_HISTORY_KEY]) {
       history.replaceState(vinylImmersivePreviousHistoryState, '', vinylImmersivePreviousUrl || location.href);
       vinylImmersivePreviousHistoryState = null;
@@ -10731,6 +11489,7 @@ function toggleVinylFullscreen(forceState, options = {}) {
 
     const finishExit = () => {
       vinylImmersiveExitTimer = null;
+      stopImmersiveProgressAnimation();
       player.classList.remove('is-vinyl-fullscreen', 'is-vinyl-immersive-exiting');
       body.classList.remove('is-vinyl-immersive-exiting');
       restoreVinylImmersiveScroll();
@@ -10759,6 +11518,8 @@ function toggleVinylFullscreen(forceState, options = {}) {
     player.classList.remove('is-vinyl-immersive-exiting');
     body.classList.remove('is-vinyl-immersive-exiting');
     if (!history.state?.[VINYL_FULLSCREEN_HISTORY_KEY]) pushVinylFullscreenHistoryEntry();
+    updatePlayerProgressDisplays();
+    syncImmersiveProgressAnimation();
   } else {
     return;
   }
@@ -10855,7 +11616,10 @@ function updateVinylRotation(isPlaying) {
 function getAudioPlayer() {
   if (!currentAudio) {
     currentAudio = new Audio();
-    currentAudio.addEventListener('ended', () => playNextTrack(true));
+    currentAudio.addEventListener('ended', () => {
+      updatePlayerProgressDisplays();
+      playNextTrack(true);
+    });
     currentAudio.addEventListener('play', updatePlayerPlaybackState);
     currentAudio.addEventListener('pause', updatePlayerPlaybackState);
     currentAudio.addEventListener('volumechange', updatePlayerVolumeDisplay);
@@ -10872,6 +11636,9 @@ function getAudioPlayer() {
         document.getElementById('trackAlbum').textContent = metadata.album;
       }
       updateMediaSessionPosition();
+    });
+    ['durationchange', 'seeking', 'seeked'].forEach(eventName => {
+      currentAudio.addEventListener(eventName, updatePlayerProgressDisplays);
     });
   }
   return currentAudio;
@@ -11460,6 +12227,7 @@ function initSelectMenus() {
   });
   observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'selected', 'label', 'aria-label'] });
   window.CarnetSelectMenus = Object.freeze({
+    close: (returnFocus = false) => close(returnFocus),
     refresh(selectOrId) {
       const select = typeof selectOrId === 'string' ? document.getElementById(selectOrId) : selectOrId;
       if (select instanceof HTMLSelectElement) sync(select);
@@ -11599,7 +12367,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       if (currentGeneration !== startupGeneration) return;
       const prepared = prepareLocalDataScope({ status: 'valid', session });
-      const dataReady = prepared && await handleLocalScopeTransition();
+      const dataReady = prepared && await handleLocalScopeTransition(session.user);
       if (currentGeneration !== startupGeneration) return;
       if (!dataReady || window.MessageModule?.getState?.().userId !== session.user.id) {
         window.LocalDataScope?.lock('account-local-data-not-ready');
@@ -11710,7 +12478,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       await window.MessageModule?.initialize?.();
       if (initialGeneration !== startupGeneration) return;
       const prepared = prepareLocalDataScope(authResult);
-      const dataReady = prepared && await handleLocalScopeTransition();
+      const dataReady = prepared && await handleLocalScopeTransition(authResult.session.user);
       if (initialGeneration !== startupGeneration) return;
       if (dataReady && window.MessageModule?.getState?.().userId === authResult.session.user.id) {
         ensureOnboardingProfileConfigured();

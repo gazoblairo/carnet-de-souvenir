@@ -487,7 +487,77 @@
     void renderSlideshowCollection();
   }
   let slideshowPreviewUrls=[];let slideshowRenderToken=0;
-  async function renderSlideshowCollection() { const host=$('savedSlideshowCollection'),library=document.querySelector('[data-slideshow-library]'),empty=document.querySelector('[data-slideshow-empty]');if(!host||!library||!empty)return;const scope=scopeApi()?.getContext?.();if(!scope)return;const slides=Array.isArray(read().slideshows)?read().slideshows:[],token=++slideshowRenderToken;slideshowPreviewUrls.forEach(url=>URL.revokeObjectURL(url));slideshowPreviewUrls=[];empty.hidden=slides.length>0;library.hidden=slides.length===0;host.innerHTML=slides.map(slide=>`<button type="button" class="saved-slideshow-card" data-open-saved-slideshow="${esc(slide.id)}"><span class="saved-slideshow-cover" data-slideshow-cover="${esc(slide.id)}"><span aria-hidden="true">🎞️</span></span><span class="saved-slideshow-copy"><strong>Diaporama ${esc(slide.number||1)}</strong><small>${Number(slide.photoCount||slide.photoIds?.length||0)} photos · ${Number(slide.duration)||5} s par photo</small>${slide.audioId?'<small class="saved-slideshow-music">♫ Musique associée</small>':''}</span><span class="saved-slideshow-open" aria-hidden="true">Ouvrir →</span></button>`).join('');for(const slide of slides){try{const firstId=slide.photoIds?.[0]||`${slide.id}:0`;const record=await loadSlideshowPhoto(firstId);if(token!==slideshowRenderToken||!scopeApi()?.isCurrent?.(scope))return;if(!record?.blob)continue;const cover=[...host.querySelectorAll('[data-slideshow-cover]')].find(item=>item.dataset.slideshowCover===String(slide.id));if(!cover)continue;const url=URL.createObjectURL(record.blob);slideshowPreviewUrls.push(url);const image=document.createElement('img');image.src=url;image.alt='';cover.replaceChildren(image);}catch(error){/* Keep the numbered card available if a preview cannot be loaded. */}} }
+  async function renderSlideshowCollection() {
+    const host=$('savedSlideshowCollection'),library=document.querySelector('[data-slideshow-library]'),empty=document.querySelector('[data-slideshow-empty]');
+    if(!host||!library||!empty)return;
+    const scope=scopeApi()?.getContext?.();
+    if(!scope)return;
+    const slides=Array.isArray(read().slideshows)?read().slideshows:[],token=++slideshowRenderToken;
+    slideshowPreviewUrls.forEach(url=>URL.revokeObjectURL(url));slideshowPreviewUrls=[];
+    empty.hidden=slides.length>0;library.hidden=slides.length===0;
+    host.innerHTML=slides.map(slide=>`<article class="saved-slideshow-card"><button type="button" class="saved-slideshow-play" data-open-saved-slideshow="${esc(slide.id)}"><span class="saved-slideshow-cover" data-slideshow-cover="${esc(slide.id)}"><span aria-hidden="true">🎞️</span></span><span class="saved-slideshow-copy"><strong>Diaporama ${esc(slide.number||1)}</strong><small>${Number(slide.photoCount||slide.photoIds?.length||0)} photos · ${Number(slide.duration)||5} s par photo</small>${slide.audioId?'<small class="saved-slideshow-music">♫ Musique associée</small>':''}</span><span class="saved-slideshow-open" aria-hidden="true">Ouvrir →</span></button><button type="button" class="saved-slideshow-delete" data-delete-saved-slideshow="${esc(slide.id)}" aria-label="Supprimer le diaporama ${esc(slide.number||1)}">Supprimer</button></article>`).join('');
+    for(const slide of slides){
+      try{
+        const firstId=slide.photoIds?.[0]||`${slide.id}:0`,record=await loadSlideshowPhoto(firstId);
+        if(token!==slideshowRenderToken||!scopeApi()?.isCurrent?.(scope))return;
+        if(!record?.blob)continue;
+        const cover=[...host.querySelectorAll('[data-slideshow-cover]')].find(item=>item.dataset.slideshowCover===String(slide.id));
+        if(!cover)continue;
+        const url=URL.createObjectURL(record.blob);slideshowPreviewUrls.push(url);
+        const image=document.createElement('img');image.src=url;image.alt='';cover.replaceChildren(image);
+      }catch(error){/* Keep the numbered card available if a preview cannot be loaded. */}
+    }
+  }
+  async function readSlideshowStore(database,storeName) {
+    return new Promise((resolve,reject)=>{
+      const request=database.transaction(storeName).objectStore(storeName).getAll();
+      request.onsuccess=()=>resolve(request.result||[]);
+      request.onerror=()=>reject(request.error||new Error('Impossible de lire les médias du diaporama.'));
+    });
+  }
+  async function changeSlideshowRecords(database,photos,audio,restore=false) {
+    return new Promise((resolve,reject)=>{
+      const tx=database.transaction(['slideshowPhotos','slideshowAudio'],'readwrite');
+      const photoStore=tx.objectStore('slideshowPhotos'),audioStore=tx.objectStore('slideshowAudio');
+      for(const entry of photos)photoStore[restore?'put':'delete'](restore?entry:entry.id);
+      for(const entry of audio)audioStore[restore?'put':'delete'](restore?entry:entry.id);
+      tx.oncomplete=resolve;
+      tx.onerror=()=>reject(tx.error||new Error('Impossible de mettre à jour les médias du diaporama.'));
+      tx.onabort=()=>reject(tx.error||new Error('La mise à jour des médias du diaporama a été interrompue.'));
+    });
+  }
+  async function deleteSavedSlideshow(slideshowId,context) {
+    if(!scopeApi()?.isCurrent?.(context))throw new Error('Le compte a changé. La suppression a été annulée.');
+    const current=read(),slides=Array.isArray(current.slideshows)?current.slideshows:[],slide=slides.find(item=>String(item.id)===String(slideshowId));
+    if(!slide)throw new Error('Ce diaporama n’est plus disponible.');
+    const database=await db();
+    if(!scopeApi()?.isCurrent?.(context))throw new Error('Le compte a changé. La suppression a été annulée.');
+    const [allPhotos,allAudio]=await Promise.all([readSlideshowStore(database,'slideshowPhotos'),readSlideshowStore(database,'slideshowAudio')]);
+    if(!scopeApi()?.isCurrent?.(context))throw new Error('Le compte a changé. La suppression a été annulée.');
+    const latestBeforeDelete=read(),latestSlides=Array.isArray(latestBeforeDelete.slideshows)?latestBeforeDelete.slideshows:[];
+    if(!latestSlides.some(item=>String(item.id)===String(slideshowId)))throw new Error('Ce diaporama n’est plus disponible.');
+    const remaining=latestSlides.filter(item=>String(item.id)!==String(slideshowId));
+    const isReferenced=(entry,field)=>remaining.some(item=>item[field]===entry.id||(Array.isArray(item.photoIds)&&item.photoIds.includes(entry.id)));
+    const photos=allPhotos.filter(entry=>String(entry.slideshowId)===String(slideshowId)&&!isReferenced(entry,'photoId'));
+    const audio=allAudio.filter(entry=>String(entry.slideshowId)===String(slideshowId)&&!isReferenced(entry,'audioId'));
+    await changeSlideshowRecords(database,photos,audio);
+    try {
+      if(!scopeApi()?.isCurrent?.(context))throw new Error('Le compte a changé. La suppression a été annulée.');
+      const latest=read(),latestSlides=Array.isArray(latest.slideshows)?latest.slideshows:[];
+      if(!latestSlides.some(item=>String(item.id)===String(slideshowId)))throw new Error('Ce diaporama n’est plus disponible.');
+      if(!scopeApi()?.write('mediaFeatures',{...latest,slideshows:latestSlides.filter(item=>String(item.id)!==String(slideshowId))})) {
+        if(!scopeApi()?.write('mediaFeatures',latest))throw new Error('Impossible d’enregistrer la suppression ou de restaurer la liste des diaporamas.');
+        throw new Error('Impossible d’enregistrer la suppression du diaporama.');
+      }
+    } catch(error) {
+      try {
+        await changeSlideshowRecords(database,photos,audio,true);
+      } catch(restoreError) {
+        throw new Error(`${error.message} Les médias n’ont pas pu être restaurés automatiquement : ${restoreError.message}`);
+      }
+      throw error;
+    }
+  }
   async function loadSlideshowPhoto(photoId) { const database=await db();return new Promise((resolve,reject)=>{const request=database.transaction('slideshowPhotos').objectStore('slideshowPhotos').get(String(photoId));request.onsuccess=()=>resolve(request.result||null);request.onerror=()=>reject(request.error);}); }
   function addSlides() {
     const host=$('savedSlideshowCollection'),photoPicker=document.querySelector('[data-slideshow-photo-picker]'),audioPicker=document.querySelector('[data-slideshow-audio-picker]'),config=document.querySelector('[data-slideshow-config]'),emptyCreate=$('startSlideshow');if(!host||!photoPicker||!audioPicker||!config||!emptyCreate)return;
@@ -496,12 +566,39 @@
     const updateConfig=()=>{configCountNode.textContent=`${chosenFiles.length} photo${chosenFiles.length===1?'':'s'} sélectionnée${chosenFiles.length===1?'':'s'}`;selectedList.innerHTML=chosenFiles.slice(0,30).map((file,index)=>`<li><span>${index+1}.</span> ${esc(file.name||`Photo ${index+1}`)}</li>`).join('')+(chosenFiles.length>30?`<li class="slideshow-more-photos">… et ${chosenFiles.length-30} autres photos, dans leur ordre de sélection</li>`:'');audioName.textContent=chosenAudio?`Musique choisie : ${chosenAudio.name||'fichier audio'}`:'Aucune musique choisie';audioRemove.hidden=!chosenAudio;};
     const resetDraft=()=>{chosenFiles=[];chosenAudio=null;photoPicker.value='';audioPicker.value='';updateConfig();};
     const closeConfig=()=>{if(config.open)config.close();resetDraft();};
-    const openPicker=()=>photoPicker.click();emptyCreate.addEventListener('click',openPicker);document.querySelector('[data-add-saved-slideshow]').addEventListener('click',openPicker);
+    const dismissConfig=()=>{if(config.open)config.close();};
+    const slideshowCard=document.querySelector('[data-personal-feature-card="slideshow"]');
+    const status=document.createElement('p');status.className='saved-slideshow-status';status.setAttribute('role','status');status.setAttribute('aria-live','polite');status.hidden=true;slideshowCard.insertBefore(status,document.querySelector('[data-slideshow-empty]'));
+    const deleteDialog=document.createElement('dialog');deleteDialog.className='saved-slideshow-delete-dialog';deleteDialog.setAttribute('aria-labelledby','savedSlideshowDeleteTitle');deleteDialog.innerHTML='<section class="saved-slideshow-delete-shell"><span class="saved-slideshow-delete-icon" aria-hidden="true">⌫</span><h2 id="savedSlideshowDeleteTitle">Supprimer ce diaporama ?</h2><p data-slideshow-delete-description>Cette action supprimera uniquement ce diaporama et ses copies de médias.</p><footer><button type="button" class="btn-secondary" data-slideshow-delete-cancel>Annuler</button><button type="button" class="btn-danger" data-slideshow-delete-confirm>Supprimer</button></footer></section>';document.body.append(deleteDialog);
+    let pendingDeleteId=null,lastDeleteTrigger=null;
+    deleteDialog.querySelector('[data-slideshow-delete-cancel]').addEventListener('click',()=>deleteDialog.close());
+    deleteDialog.addEventListener('cancel',()=>{pendingDeleteId=null;});
+    deleteDialog.addEventListener('close',()=>{pendingDeleteId=null;lastDeleteTrigger?.focus();lastDeleteTrigger=null;});
+    deleteDialog.addEventListener('click',event=>{if(event.target===deleteDialog)deleteDialog.close();});
+    const closeDeleteDialog=()=>{pendingDeleteId=null;if(deleteDialog.open)deleteDialog.close();};
+    window.addEventListener('carnet:local-data-scope',closeDeleteDialog);
+    window.addEventListener('carnet:local-data-locked',closeDeleteDialog);
+    deleteDialog.querySelector('[data-slideshow-delete-confirm]').addEventListener('click',async event=>{
+      if(!pendingDeleteId)return;
+      const button=event.currentTarget,slideshowId=pendingDeleteId,scope=scopeApi()?.getContext?.();
+      if(!scope){showError(new Error('Connectez-vous pour supprimer ce diaporama.'));return;}
+      button.disabled=true;
+      try{
+        await deleteSavedSlideshow(slideshowId,scope);
+        deleteDialog.close();
+        await renderSlideshowCollection();
+        status.textContent='Diaporama supprimé avec succès.';status.hidden=false;
+        const focusTarget=document.querySelector('[data-slideshow-library]')?.hidden?emptyCreate:document.querySelector('[data-add-saved-slideshow]');
+        focusTarget?.focus();
+      }catch(error){showError(error);}
+      finally{button.disabled=false;}
+    });
+    const openPicker=()=>{if(chosenFiles.length){config.showModal();return;}photoPicker.click();};emptyCreate.addEventListener('click',openPicker);document.querySelector('[data-add-saved-slideshow]').addEventListener('click',openPicker);
     photoPicker.addEventListener('change',()=>{chosenFiles=[...(photoPicker.files||[])];photoPicker.value='';if(!chosenFiles.length)return;chosenAudio=null;updateConfig();config.showModal();});
     document.querySelector('[data-slideshow-audio-choose]').addEventListener('click',()=>audioPicker.click());
     audioPicker.addEventListener('change',()=>{chosenAudio=audioPicker.files?.[0]||null;audioPicker.value='';updateConfig();});
     audioRemove.addEventListener('click',()=>{chosenAudio=null;updateConfig();});
-    config.querySelectorAll('[data-slideshow-config-close],[data-slideshow-config-cancel]').forEach(button=>button.addEventListener('click',closeConfig));config.addEventListener('cancel',event=>{event.preventDefault();closeConfig();});config.addEventListener('click',event=>{if(event.target===config)closeConfig();});
+    config.querySelectorAll('[data-slideshow-config-close],[data-slideshow-config-cancel]').forEach(button=>button.addEventListener('click',closeConfig));config.addEventListener('cancel',event=>{event.preventDefault();dismissConfig();});config.addEventListener('click',event=>{if(event.target===config)dismissConfig();});
     createButton.addEventListener('click',async()=>{if(!chosenFiles.length)return showError(new Error('Sélectionnez au moins une photo pour créer le diaporama.'));const scope=scopeApi()?.getContext?.();if(!scope)return showError(new Error('Connectez-vous pour enregistrer ce diaporama.'));const selected=[...chosenFiles],audio=chosenAudio,duration=Number(document.querySelector('[data-slideshow-duration]').value)||5,transition=document.querySelector('[data-slideshow-transition]').value||'fade',data=read(),existing=Array.isArray(data.slideshows)?data.slideshows:[],number=existing.reduce((max,item)=>Math.max(max,Number(item.number)||0),0)+1,slideshowId=id();createButton.disabled=true;try{const saved=await saveSlideshowMedia(slideshowId,selected,audio);if(!scopeApi()?.isCurrent?.(scope))throw new Error('Le compte a changé. Le diaporama n’a pas été associé.');const latest=read();latest.slideshows=[...(Array.isArray(latest.slideshows)?latest.slideshows:[]),{id:slideshowId,number,photoCount:saved.photoCount,duration,transition,audioId:saved.audioId,createdAt:Date.now()}];write(latest);closeConfig();render();}catch(error){showError(error);}finally{createButton.disabled=false;}});
 
     const overlay=document.createElement('div');overlay.className='slideshow-overlay';overlay.hidden=true;overlay.innerHTML='<img alt="Photographie du diaporama"/><div class="slideshow-status"><span data-slide-count></span><button type="button" data-slide-audio-toggle hidden>♫ Pause musique</button><button type="button" data-slide-listen hidden>Écouter la musique</button></div><div class="slideshow-controls" aria-label="Commandes du diaporama"><button type="button" data-slide="prev" aria-label="Photo précédente"><span aria-hidden="true">‹</span><small>Précédente</small></button><button type="button" data-slide="toggle" aria-label="Mettre en pause"><span aria-hidden="true">Ⅱ</span><small>Pause</small></button><button type="button" data-slide="next" aria-label="Photo suivante"><span aria-hidden="true">›</span><small>Suivante</small></button><button type="button" data-slide="fullscreen" aria-label="Plein écran"><span aria-hidden="true">⛶</span><small>Plein écran</small></button><button type="button" data-slide="close" class="slideshow-quit" aria-label="Quitter le diaporama"><span aria-hidden="true">×</span><small>Quitter</small></button></div><audio data-slide-audio hidden></audio>';
@@ -512,7 +609,7 @@
     const startTimer=()=>{clearInterval(timer);timer=setInterval(()=>{index=(index+1)%photos.length;show();},duration*1000);};
     const stop=()=>{clearInterval(timer);clearTimeout(controlsTimer);timer=null;controlsTimer=null;paused=true;openingToken++;overlay.hidden=true;overlay.classList.remove('controls-visible');overlay.querySelector('.slideshow-transition-layer')?.remove();if(imageUrl)URL.revokeObjectURL(imageUrl);imageUrl=null;image.removeAttribute('src');if(activeAudio){activeAudio.pause();activeAudio.currentTime=0;activeAudio.removeAttribute('src');activeAudio.load();activeAudio=null;}if(audioUrl)URL.revokeObjectURL(audioUrl);audioUrl=null;audioToggle.hidden=true;listenButton.hidden=true;if(document.fullscreenElement)document.exitFullscreen?.();};
     const openSaved=async slideshowId=>{const token=++openingToken,scope=scopeApi()?.getContext?.(),slide=(read().slideshows||[]).find(item=>item.id===slideshowId);if(!scope||!slide)return;try{photos=await loadSlideshowPhotos(slide.id);if(token!==openingToken||!scopeApi()?.isCurrent?.(scope))return;if(!photos.length)throw new Error('Les photos de ce diaporama ne sont plus disponibles.');index=0;duration=Math.max(1,Number(slide.duration)||5);paused=false;overlay.dataset.transition=slide.transition||'fade';overlay.hidden=false;overlay.classList.add('controls-visible');showControls();show();playButton.innerHTML='<span aria-hidden="true">Ⅱ</span><small>Pause</small>';playButton.setAttribute('aria-label','Mettre en pause');if(slide.audioId){const audioRecord=await loadSlideshowAudio(slide.audioId);if(token!==openingToken||!scopeApi()?.isCurrent?.(scope)||overlay.hidden)return;if(audioRecord?.blob){audioUrl=URL.createObjectURL(audioRecord.blob);audioElement.src=audioUrl;activeAudio=audioElement;audioToggle.hidden=false;audioToggle.textContent='♫ Pause musique';listenButton.hidden=true;audioElement.volume=.8;audioElement.play().then(()=>{audioToggle.hidden=false;listenButton.hidden=true;}).catch(()=>{audioToggle.hidden=true;listenButton.hidden=false;showControls();});}}startTimer();}catch(error){if(token===openingToken){stop();showError(error);}}};
-    host.addEventListener('click',event=>{const card=event.target.closest('[data-open-saved-slideshow]');if(card)void openSaved(card.dataset.openSavedSlideshow);});
+    host.addEventListener('click',event=>{const deleteButton=event.target.closest('[data-delete-saved-slideshow]');if(deleteButton){event.preventDefault();pendingDeleteId=deleteButton.dataset.deleteSavedSlideshow;lastDeleteTrigger=deleteButton;const slide=(read().slideshows||[]).find(item=>String(item.id)===String(pendingDeleteId));if(!slide)return;deleteDialog.querySelector('[data-slideshow-delete-description]').textContent=`Voulez-vous vraiment supprimer le diaporama ${slide.number||1} ? Seules ses copies de médias seront supprimées.`;deleteDialog.showModal();return;}const card=event.target.closest('[data-open-saved-slideshow]');if(card)void openSaved(card.dataset.openSavedSlideshow);});
     overlay.addEventListener('pointerdown',()=>showControls());
     overlay.addEventListener('mousemove',()=>{if(!overlay.hidden)showControls();},{passive:true});
     overlay.addEventListener('click',async event=>{showControls();const action=event.target.closest('[data-slide]')?.dataset.slide;if(action==='close')return stop();if(action==='next'||action==='prev'){index=(index+(action==='next'?1:photos.length-1))%photos.length;show();return;}if(action==='toggle'){paused=!paused;playButton.innerHTML=paused?'<span aria-hidden="true">▶</span><small>Lecture</small>':'<span aria-hidden="true">Ⅱ</span><small>Pause</small>';playButton.setAttribute('aria-label',paused?'Reprendre le diaporama':'Mettre en pause');if(paused){clearInterval(timer);timer=null;activeAudio?.pause();if(activeAudio)audioToggle.textContent='♫ Reprendre la musique';}else{startTimer();if(activeAudio)try{await activeAudio.play();audioToggle.textContent='♫ Pause musique';}catch{listenButton.hidden=false;audioToggle.hidden=true;}}return;}if(action==='fullscreen'){if(!document.fullscreenElement)await overlay.requestFullscreen?.();else await document.exitFullscreen?.();return;}if(event.target.closest('[data-slide-audio-toggle]')){if(!activeAudio)return;if(activeAudio.paused){try{await activeAudio.play();audioToggle.textContent='♫ Pause musique';}catch{audioToggle.hidden=true;listenButton.hidden=false;}}else{activeAudio.pause();audioToggle.textContent='♫ Reprendre la musique';}return;}if(event.target.closest('[data-slide-listen]')){if(!activeAudio)return;try{await activeAudio.play();listenButton.hidden=true;audioToggle.hidden=false;audioToggle.textContent='♫ Pause musique';}catch{listenButton.hidden=false;}}});
