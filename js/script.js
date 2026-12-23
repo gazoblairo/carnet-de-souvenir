@@ -11525,6 +11525,57 @@ function toggleVinylFullscreen(forceState, options = {}) {
   }
 }
 
+function initVinylExpandGesture() {
+  const player = document.getElementById('playlistPlayer');
+  const handle = document.getElementById('vinylExpandHandle');
+  if (!player || !handle) return;
+
+  const maxDragDistance = 120;
+  let activePointerId = null;
+  let startY = 0;
+  let dragDistance = 0;
+  const canExpand = () => playlistTracks[currentTrackIndex]
+    && !player.classList.contains('is-vinyl-fullscreen')
+    && !player.classList.contains('is-vinyl-immersive-exiting');
+  const resetDrag = () => {
+    activePointerId = null;
+    dragDistance = 0;
+    player.classList.remove('is-vinyl-dragging');
+    handle.classList.remove('is-vinyl-dragging');
+    player.style.removeProperty('--vinyl-drag-scale');
+    handle.style.removeProperty('--vinyl-drag-offset');
+  };
+  const finishDrag = (event, cancelled = false) => {
+    if (event.pointerId !== activePointerId) return;
+    const shouldExpand = !cancelled && dragDistance >= maxDragDistance && canExpand();
+    resetDrag();
+    if (shouldExpand) toggleVinylFullscreen(true);
+  };
+
+  handle.addEventListener('pointerdown', event => {
+    if (!canExpand() || event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    activePointerId = event.pointerId;
+    startY = event.clientY;
+    dragDistance = 0;
+    player.classList.add('is-vinyl-dragging');
+    handle.classList.add('is-vinyl-dragging');
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener('pointermove', event => {
+    if (event.pointerId !== activePointerId) return;
+    dragDistance = Math.min(maxDragDistance, Math.max(0, startY - event.clientY));
+    player.style.setProperty('--vinyl-drag-scale', String(1 + (dragDistance / maxDragDistance) * 0.75));
+    handle.style.setProperty('--vinyl-drag-offset', `${-dragDistance}px`);
+  });
+  handle.addEventListener('pointerup', event => finishDrag(event));
+  handle.addEventListener('pointercancel', event => finishDrag(event, true));
+  handle.addEventListener('lostpointercapture', event => finishDrag(event, true));
+  handle.addEventListener('click', event => {
+    if (event.detail === 0 && canExpand()) toggleVinylFullscreen(true);
+  });
+}
+
 function handleVinylImmersivePointerDown(event) {
   const player = document.getElementById('playlistPlayer');
   if (!player || event.button !== 0 || !event.isPrimary) return;
@@ -11825,6 +11876,7 @@ async function initMedia() {
   trackFavoriteButton?.addEventListener('click', toggleCurrentTrackFavorite);
   window.addEventListener('carnet:languagechange', updateCurrentTrackFavoriteSetting);
   document.addEventListener('pointerdown', handleVinylImmersivePointerDown, true);
+  initVinylExpandGesture();
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') toggleVinylFullscreen(false);
   });

@@ -62,7 +62,7 @@
   <link rel="icon" type="image/x-icon" href="/assets/icons/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261220f">
+  <link rel="stylesheet" href="css/style.css?v=20261223b">
 </head>
 <body>
   <section class="app-startup-screen" id="appStartupScreen" role="status" aria-live="polite" aria-busy="true">
@@ -1904,6 +1904,12 @@
       </section>
     </main>
 
+    <button class="vinyl-expand-handle" id="vinylExpandHandle" type="button" aria-label="Glisse vers le haut pour agrandir le disque">
+      <span class="vinyl-expand-handle__grip" aria-hidden="true"></span>
+      <span class="vinyl-expand-handle__arrows" aria-hidden="true">⌃<span>⌃</span></span>
+      <span class="vinyl-expand-handle__label">Glisse vers le haut pour agrandir le disque</span>
+    </button>
+
     <section class="call-screen" id="callScreen" role="dialog" aria-modal="true" aria-labelledby="callPartnerName" aria-describedby="callStatus" data-call-state="outgoing" data-call-type="audio" hidden>
       <div class="call-screen-card">
         <div class="call-background" aria-hidden="true">
@@ -2524,7 +2530,7 @@
     </div>
   </section>
 
-  <script src="js/script.js?v=20261220f"></script>
+  <script src="js/script.js?v=20261223b"></script>
   <script src="js/personal-media.js?v=20261217a"></script>
   <script src="js/personal-media-floating.js?v=20261213a"></script>
   <script src="js/calls.js?v=20261211c"></script>

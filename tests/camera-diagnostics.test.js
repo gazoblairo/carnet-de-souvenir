@@ -29,11 +29,11 @@ test('les commandes médias normales et l’ouverture caméra restent présentes
 });
 
 test('le service worker précache les versions corrigées sans le diagnostic', () => {
-  assert.match(html, /css\/style\.css\?v=20261220f/);
-  assert.match(html, /js\/script\.js\?v=20261220f/);
-  assert.match(worker, /CACHE_NAME = 'carnet-v186'/);
-  assert.match(worker, /'\/css\/style\.css\?v=20261220f'/);
-  assert.match(worker, /'\/js\/script\.js\?v=20261220f'/);
+  assert.match(html, /css\/style\.css\?v=20261223b/);
+  assert.match(html, /js\/script\.js\?v=20261223b/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v188'/);
+  assert.match(worker, /'\/css\/style\.css\?v=20261223b'/);
+  assert.match(worker, /'\/js\/script\.js\?v=20261223b'/);
   assert.doesNotMatch(worker, /camera-diagnostics\.js/);
 });
 

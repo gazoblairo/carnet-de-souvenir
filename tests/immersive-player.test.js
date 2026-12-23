@@ -156,6 +156,103 @@ test('the expanded artwork is a gradient countdown face with an outer progress r
   assert.doesNotMatch(script, /immersiveDial/);
 });
 
+test('the music page exposes its dedicated upward expansion handle', () => {
+  assert.equal((html.match(/id="vinylExpandHandle"/g) || []).length, 1);
+  assert.match(html, /<\/main>\s*<button class="vinyl-expand-handle" id="vinylExpandHandle"/);
+  assert.match(html, /id="vinylExpandHandle"[^>]*aria-label="Glisse vers le haut pour agrandir le disque"/);
+  assert.match(html, /vinyl-expand-handle__grip/);
+  assert.match(html, /vinyl-expand-handle__arrows/);
+  assert.match(html, /vinyl-expand-handle__label">Glisse vers le haut pour agrandir le disque</);
+  assert.match(css, /#vinylExpandHandle\s*\{[^}]*position:\s*fixed/s);
+  assert.match(css, /#vinylExpandHandle\s*\{[^}]*bottom:\s*0/s);
+  assert.match(css, /safe-area-inset-bottom/);
+  assert.match(css, /body:has\(#multimedia\.active #mediaPagesTrack\[data-active-page="music"\]\) #vinylExpandHandle\s*\{\s*display:\s*flex;/);
+  assert.match(css, /body\.is-vinyl-immersive #vinylExpandHandle\s*\{\s*display:\s*none;/);
+  assert.match(css, /#multimedia \.playlist-list\s*\{[^}]*padding-bottom:\s*calc\(/s);
+  assert.match(css, /@keyframes vinylExpandArrows/);
+  assert.match(css, /@keyframes vinylExpandGripGlow/);
+  assert.match(css, /#vinylExpandHandle\s*\{[^}]*touch-action:\s*none/s);
+});
+
+test('the dedicated upward drag expands only after reaching its threshold', () => {
+  const listeners = new Map();
+  const classes = new Set();
+  const style = {
+    values: new Map(),
+    setProperty(name, value) { this.values.set(name, value); },
+    removeProperty(name) { this.values.delete(name); }
+  };
+  const handle = {
+    style,
+    classList: {
+      values: new Set(),
+      add(name) { this.values.add(name); },
+      remove(name) { this.values.delete(name); },
+      contains(name) { return this.values.has(name); }
+    },
+    addEventListener(name, listener) { listeners.set(name, listener); },
+    setPointerCapture(id) { this.capturedPointer = id; }
+  };
+  const player = {
+    style: { ...style, values: new Map() },
+    classList: {
+      contains(name) { return classes.has(name); },
+      add(name) { classes.add(name); },
+      remove(name) { classes.delete(name); }
+    }
+  };
+  let expansions = 0;
+  const context = vm.createContext({
+    currentTrackIndex: 0,
+    playlistTracks: [{ name: 'Chanson.mp3' }],
+    document: {
+      getElementById(id) {
+        return id === 'playlistPlayer' ? player : id === 'vinylExpandHandle' ? handle : null;
+      }
+    },
+    toggleVinylFullscreen(open) {
+      assert.equal(open, true);
+      expansions += 1;
+    }
+  });
+  vm.runInContext(sourceBetween('function initVinylExpandGesture() {', '\nfunction handleVinylImmersivePointerDown('), context);
+  vm.runInContext('initVinylExpandGesture()', context);
+
+  const pointer = (name, clientY) => listeners.get(name)({
+    pointerId: 7,
+    button: 0,
+    isPrimary: true,
+    clientY,
+    detail: 1,
+    preventDefault() {}
+  });
+  pointer('pointerdown', 400);
+  pointer('pointermove', 345);
+  assert.equal(player.style.values.get('--vinyl-drag-scale'), '1.34375');
+  assert.equal(handle.style.values.get('--vinyl-drag-offset'), '-55px');
+  assert.equal(handle.classList.contains('is-vinyl-dragging'), true);
+  pointer('pointerup', 345);
+  assert.equal(expansions, 0, 'a short drag returns without opening the large player');
+  assert.equal(classes.has('is-vinyl-dragging'), false);
+  assert.equal(handle.classList.contains('is-vinyl-dragging'), false);
+  assert.equal(player.style.values.has('--vinyl-drag-scale'), false);
+  assert.equal(handle.style.values.has('--vinyl-drag-offset'), false);
+
+  pointer('pointerdown', 400);
+  pointer('pointermove', 260);
+  listeners.get('pointercancel')({
+    pointerId: 7,
+    detail: 1
+  });
+  assert.equal(expansions, 0, 'cancelling an active gesture does not open the large player');
+  assert.equal(classes.has('is-vinyl-dragging'), false);
+
+  pointer('pointerdown', 400);
+  pointer('pointermove', 280);
+  pointer('pointerup', 280);
+  assert.equal(expansions, 1, 'a drag reaching the threshold opens the existing large player');
+});
+
 test('audio events synchronize countdown, ring, trailing segment and moving point', () => {
   const fixture = createAudioFixture();
   const { audio, elements, pendingFrames, runNextFrame } = fixture;

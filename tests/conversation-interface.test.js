@@ -840,11 +840,11 @@ test('le menu et l’écran d’appel utilisent WebRTC audio et vidéo', () => {
 });
 
 test('les fichiers mis à jour sont inclus dans le cache hors ligne versionné', () => {
-  for (const asset of ['css/style.css?v=20261220f', 'js/phone-auth.js?v=20261211a', 'js/script.js?v=20261220f', 'js/personal-media.js?v=20261217a', 'js/personal-media-floating.js?v=20261213a', 'js/calls.js?v=20261211c', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261220f', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/app-lock.js?v=20261211a', 'js/notifications.js?v=20261211a', 'js/sounds.js?v=20261211a', 'js/share-target.js?v=20261213a']) {
+  for (const asset of ['css/style.css?v=20261223b', 'js/phone-auth.js?v=20261211a', 'js/script.js?v=20261223b', 'js/personal-media.js?v=20261217a', 'js/personal-media-floating.js?v=20261213a', 'js/calls.js?v=20261211c', 'js/local-data-scope.js?v=20261207b', 'js/i18n.js?v=20261220f', 'js/messages.js?v=20261206b', 'js/realtime.js?v=20261203c', 'js/stickers.js?v=20261205a', 'js/app-lock.js?v=20261211a', 'js/notifications.js?v=20261211a', 'js/sounds.js?v=20261211a', 'js/share-target.js?v=20261213a']) {
     assert.ok(html.includes(asset), `index.html doit charger ${asset}`);
     assert.ok(worker.includes(`/${asset}`), `le service worker doit précacher ${asset}`);
   }
-  assert.match(worker, /CACHE_NAME = 'carnet-v186'/);
+  assert.match(worker, /CACHE_NAME = 'carnet-v188'/);
   assert.match(worker, /new URL\(event\.request\.url\)\.origin !== self\.location\.origin\) return/);
 });
 
